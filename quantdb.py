@@ -91,7 +91,7 @@ CREATE TABLE IF NOT EXISTS ledger(
   code TEXT, sig_date TEXT, chk_date TEXT, horizon TEXT DEFAULT 'T1',
   level TEXT, buy_hit INTEGER, tp1_hit INTEGER, sl_hit INTEGER,
   ret_pct REAL, entry_px REAL, fee_pct REAL, note TEXT,
-  gap_pct REAL, lookahead INTEGER DEFAULT 0,
+  gap_pct REAL, lookahead INTEGER DEFAULT 0, score_raw REAL,
   UNIQUE(code, sig_date, chk_date, horizon)
 );
 """
@@ -329,6 +329,12 @@ def _migrate(c):
                 c.execute(f'ALTER TABLE screen_picks ADD COLUMN {name} {typ}')
             except Exception:
                 pass
+    # ledger 分数快照列（v4：结论 upsert 改写分数时，台账样本不被污染）
+    try:
+        if 'score_raw' not in _cols(c, 'ledger'):
+            c.execute('ALTER TABLE ledger ADD COLUMN score_raw REAL')
+    except Exception:
+        pass
     # sim_pos 费用列
     sim = _cols(c, 'sim_pos')
     for name, typ in (('fee', 'REAL DEFAULT 0'),):
@@ -723,10 +729,11 @@ def save_ledger(db, **kw):
     kw.setdefault('entry_px', None)
     kw.setdefault('fee_pct', None)
     kw.setdefault('gap_pct', None)
+    kw.setdefault('score_raw', None)
     db.execute('INSERT OR REPLACE INTO ledger(code,sig_date,chk_date,horizon,level,buy_hit,'
-               'tp1_hit,sl_hit,ret_pct,entry_px,fee_pct,note,gap_pct,lookahead) '
+               'tp1_hit,sl_hit,ret_pct,entry_px,fee_pct,note,gap_pct,lookahead,score_raw) '
                'VALUES(:code,:sig_date,:chk_date,:horizon,:level,:buy_hit,:tp1_hit,:sl_hit,'
-               ':ret_pct,:entry_px,:fee_pct,:note,:gap_pct,:lookahead)', kw)
+               ':ret_pct,:entry_px,:fee_pct,:note,:gap_pct,:lookahead,:score_raw)', kw)
     db.commit()
 
 

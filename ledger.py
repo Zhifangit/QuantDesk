@@ -115,7 +115,8 @@ def _judge_one(db, c, fee, now=None):
         return dict(code=code, sig_date=sig_date, chk_date=sub[-1]['date'], horizon=horizon,
                     level=c['level'], buy_hit=buy_h, tp1_hit=tph, sl_hit=slh,
                     ret_pct=r, entry_px=round(entry, 3), fee_pct=fee,
-                    note=note, gap_pct=gap, lookahead=look)
+                    note=note, gap_pct=gap, lookahead=look,
+                    score_raw=c.get('score_raw'))   # v4：信号当时的分数快照，结论改写不污染台账
 
     # T+1 = 次日开盘买 → 再下一个交易日收盘（A股当日买入不可卖）
     r1 = _row(1, 'T1')
@@ -228,7 +229,8 @@ def _mean(xs):
 def health_report(db):
     """台账概览（v3：只做事实描述，不给参数建议——周/月报表由 AI 读导出日志生成）"""
     rows = [dict(r) for r in db.execute(
-        "SELECT l.*, c.score_raw, c.basalt_view, c.confidence, c.features, c.engine_version "
+        "SELECT l.*, COALESCE(l.score_raw, c.score_raw) AS score_raw, "
+        "c.basalt_view, c.confidence, c.features, c.engine_version "
         "FROM ledger l LEFT JOIN conclusions c ON c.id=("
         "  SELECT MAX(id) FROM conclusions WHERE code=l.code AND date=l.sig_date "
         "  AND session='postmarket') WHERE l.horizon='T1'")]

@@ -574,16 +574,26 @@ def finalize_today_from_tencent(db, force=False):
     return n
 
 
-_LAST_SNAP = {'ts': 0.0}
+_LAST_SNAP = {'ts': 0.0, 'tag': ''}
+
+
+def _snap_tag():
+    """快照时段标签：同一交易日 + 同一时段才可复用（v4/P2-5：凌晨隔夜快照
+    不能在开盘后被当作新鲜数据；跨时段必须强制刷新）"""
+    now = datetime.datetime.now()
+    h = now.hour
+    sess = 'pre' if h < 9 else 'am' if h < 11 else 'noon' if h < 13 else 'pm' if h < 15 else 'night'
+    return f'{now.date().isoformat()}|{sess}'
 
 
 def spot_snapshot(db, timeout=45, min_interval=0):
     """全市场实时快照（新浪），入库 spot 表
 
-    min_interval>0 时：距上次成功快照不足该秒数则直接复用，返回 0（v2.1 去重）
+    min_interval>0 时：距上次成功快照不足该秒数**且同时段同交易日**则直接复用，返回 0（v2.1 去重）
     """
     import time as _time
-    if min_interval and (_time.time() - _LAST_SNAP['ts'] < min_interval):
+    tag = _snap_tag()
+    if min_interval and _LAST_SNAP['tag'] == tag and (_time.time() - _LAST_SNAP['ts'] < min_interval):
         return 0
     import akshare as ak
     df = _call(ak.stock_zh_a_spot, timeout)
@@ -617,4 +627,5 @@ def spot_snapshot(db, timeout=45, min_interval=0):
         pass
     db.commit()
     _LAST_SNAP['ts'] = _time.time()
+    _LAST_SNAP['tag'] = tag
     return len(rows)

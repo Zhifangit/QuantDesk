@@ -1,0 +1,47 @@
+{
+  "_说明": "LLM 通道配置。改完重启服务生效。环境变量 QUANTDESK_LLM_URL / QUANTDESK_LLM_MODEL / QUANTDESK_LLM_KEY 优先级更高。不配也能跑：自动降级到公式档位（数据同步、筛选、价位线、台账、回测都不受影响，只是没有自然语言解读）。",
+  "enabled": true,
+  "timeout": 60,
+  "max_tokens": 1200,
+  "temperature": 0.3,
+  "retry": 2,
+  "min_interval": 3,
+  "fallback": "formula",
+  "_providers_说明": "按数组顺序降级：每个供应商是独立限流池，一个 429 不会连累另一个。api_key 留占位符的供应商会被自动跳过，不会去撞 401。默认通道（不写 providers 时）走 url/models/api_key 三件套，本机默认 http://127.0.0.1:8080/v1（本地 basalt）。",
+  "providers": [
+    {
+      "name": "本地basalt",
+      "url": "http://127.0.0.1:8080/v1/chat/completions",
+      "models": ["qwen4-35b-a3b"],
+      "api_key": ""
+    },
+    {
+      "name": "DeepSeek",
+      "url": "https://api.deepseek.com/chat/completions",
+      "models": ["deepseek-chat"],
+      "api_key": "在这里填你的DeepSeek Key（sk-开头）",
+      "thinking": "disabled"
+    }
+  ],
+  "_其他免费通道_备用": [
+    {
+      "name": "魔搭",
+      "url": "https://api-inference.modelscope.cn/v1/chat/completions",
+      "models": ["Qwen/Qwen3-8B"],
+      "api_key": "如使用请填自己的Key"
+    },
+    {
+      "name": "百度千帆",
+      "url": "https://qianfan.baidubce.com/v2/chat/completions",
+      "models": ["ernie-speed-8k"],
+      "api_key": "如使用请填自己的Key"
+    },
+    {
+      "name": "腾讯混元",
+      "url": "https://api.hunyuan.cloud.tencent.com/v1/chat/completions",
+      "models": ["hunyuan-lite"],
+      "api_key": "如使用请填自己的Key"
+    }
+  ],
+  "_安全提示": "本文件为模板，不包含任何真实密钥；填完 Key 再启动服务。未填 Key 会自动降级到公式档位。"
+}

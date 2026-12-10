@@ -22,7 +22,8 @@ def _mem_db_with_bars():
       PRIMARY KEY(code, date));
     CREATE TABLE ledger(id INTEGER PRIMARY KEY, code TEXT, sig_date TEXT, chk_date TEXT,
       horizon TEXT, level TEXT, buy_hit INT, tp1_hit INT, sl_hit INT, ret_pct REAL,
-      entry_px REAL, fee_pct REAL, note TEXT, gap_pct REAL, lookahead INT DEFAULT 0);
+      entry_px REAL, fee_pct REAL, note TEXT, gap_pct REAL, lookahead INT DEFAULT 0,
+      score_raw REAL);
     CREATE TABLE conclusions(id INTEGER PRIMARY KEY, code TEXT, date TEXT, session TEXT,
       level TEXT, close_px REAL, buy_lo REAL, buy_hi REAL, tp1 REAL, sl REAL,
       lookahead INT DEFAULT 0, engine_version TEXT);

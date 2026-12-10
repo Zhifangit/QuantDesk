@@ -17,6 +17,7 @@ import logging.handlers
 import os
 import sys
 import threading
+import time
 import traceback
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -594,14 +595,11 @@ def healthz():
             out['last_task'] = dict(r) if r else None
     except Exception as e:
         out.update(ok=False, db=False, db_error=str(e)[:200])
+    # v4：多通道探活（带缓存）；LLM 不可用不再拖垮 healthz——公式兜底保证服务可用
     try:
-        import urllib.request
-        req = urllib.request.Request(basalt_brain.BASALT_URL.replace('/chat/completions', '/models'))
-        with urllib.request.urlopen(req, timeout=3) as r:
-            out['basalt'] = r.status == 200
+        out['basalt'] = basalt_brain.probe(timeout=3)
     except Exception:
         out['basalt'] = False
-        out['ok'] = False
     if STATE['running'] and STATE['started_at']:
         try:
             mins = (datetime.datetime.now() - datetime.datetime.fromisoformat(STATE['started_at']))\
@@ -613,6 +611,28 @@ def healthz():
         except Exception:
             pass
     return JSONResponse(out)
+
+
+@app.get('/api/llm')
+def llm_status():
+    """LLM 通道状态（脱敏，不回 Key）"""
+    return JSONResponse(basalt_brain.describe())
+
+
+@app.post('/api/llm/test')
+def llm_test():
+    """真发一次最小请求，确认 Key/模型可用"""
+    if not basalt_brain.is_configured():
+        return JSONResponse(dict(ok=False, model=None,
+                                 error='未配置 LLM：请在 llm_config.json 填 api_key 后重启服务',
+                                 reply='', seconds=0))
+    t0 = time.time()
+    txt, model, err = basalt_brain.chat_text(
+        [{'role': 'system', 'content': '只输出 JSON，不要其他文字。'},
+         {'role': 'user', 'content': '输出 {"ok":1}'}], max_tokens=64, timeout=30)
+    return JSONResponse(dict(ok=bool(txt.strip()), model=model,
+                             error=None if txt.strip() else (err or '空回复'),
+                             reply=txt[:200], seconds=round(time.time() - t0, 2)))
 
 
 @app.get('/api/dataquality')
