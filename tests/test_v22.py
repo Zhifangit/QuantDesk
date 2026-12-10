@@ -39,6 +39,28 @@ def test_ytd_rule_default_off():
     assert screener.ytd_allowed(None, 2) is True
 
 
+def test_industry_mapping():
+    """v3：ind_member 板块名 → 申万一级近似（仅展示用）"""
+    import sqlite3 as _s
+    db = _s.connect(':memory:')
+    db.row_factory = _s.Row
+    db.executescript("CREATE TABLE ind_member(code TEXT, name TEXT, board TEXT);")
+    db.executemany("INSERT INTO ind_member VALUES(?,?,?)", [
+        ('600436', '片仔癀', '医药制造业'), ('600436', '片仔癀', '生物制药'),
+        ('603345', '安井食品', '农副食品加工业'),
+        ('000596', '古井贡酒', '酿酒行业'),
+        ('601100', '恒立液压', '专用设备制造业'),
+        ('600048', '保利发展', '房地产')])
+    assert qdb.industry_of_code(db, '600436')['ind'] == '医药生物'
+    assert qdb.industry_of_code(db, '603345')['ind'] == '食品饮料'
+    assert qdb.industry_of_code(db, '000596')['ind'] == '食品饮料'
+    assert qdb.industry_of_code(db, '601100')['ind'] == '机械设备'
+    assert qdb.industry_of_code(db, '600048')['ind'] == '房地产'
+    assert qdb.industry_of_code(db, '999999')['ind'] == '未分类'
+    m = qdb.industry_map(db, ['600436', '000596'])
+    assert m['600436']['ind'] == '医药生物' and m['000596']['ind'] == '食品饮料'
+
+
 def test_fee_portfolio_caliber():
     """组合单仓 36,667 元的费率应与股价无关，约 0.13%（含最低 5 元佣金）"""
     db = sqlite3.connect(':memory:')

@@ -18,7 +18,7 @@ import math
 
 import pandas as pd
 
-VERSION = 'v2.3'
+VERSION = 'v3.0'
 
 # 赔率口径常量（v2.2：action 与 final_level 共用同一组数字，避免多处硬编码漂移）
 RR_ACTION = 2.0        # v3：现价入场赔率 ≥2.0 才说'现价可买'（旧 1.4 因止损口径几乎恒真）
@@ -127,6 +127,14 @@ def compute_features(kline, min_bars=MIN_BARS):
         pct_chg=_r((close / _f(prev['close'], close) - 1) * 100, 2),
         chg20=_r(chg20, 2),
     )
+    # v3.0：趋势维需要 MA20 斜率（5 个交易日），与「完全多头排列」分开计分
+    try:
+        _ma20_prev5 = _f(df['ma20'].iloc[-6]) if len(df) >= 6 else 0.0
+        f['ma20_prev5'] = _r(_ma20_prev5, 3)
+        f['ma20_slope5'] = _r((f['ma20'] / _ma20_prev5 - 1) * 100, 2) if _ma20_prev5 else 0.0
+    except Exception:
+        f['ma20_prev5'] = 0.0
+        f['ma20_slope5'] = 0.0
     f['atr_pct'] = _r(f['atr20'] / close * 100, 2) if close else 0.0
     f['pos_in_250d'] = _r((close - lo250) / max(1e-9, hi250 - lo250), 3)
     f['pos_in_60d'] = _r((close - lo60) / max(1e-9, hi60 - lo60), 3)
@@ -157,52 +165,51 @@ def compute_features(kline, min_bars=MIN_BARS):
 
 
 def quant_score(f):
-    """四维原始分 0~100：趋势 25 + 动能 25 + 量能 25 + 位置 25
+    """四维原始分 0~100：趋势 25 + 动能 25 + 量能 25 + 位置 25（v3.0）
 
-    v2.2：量能维补满 25（放量 12 + 放量上涨 8 + 收盘强势 5），四维实际满分回到 100。
+    设计原则：一个事实只给一次分；每维内部不再出现「A 成立必然导致 B 成立」的重复计分。
     """
     d, s = {}, 0.0
-    # ---- 趋势 25 ----
+    # ---- 趋势 25：完全多头 12 + MA20 斜率 7 + 收盘在 MA20 上方 6（完全多头时降为 2）----
     t = 0.0
-    if f['close'] > f['ma20']:
-        t += 8
-    if f['ma20'] > f['ma60']:
+    bull_all = bool(f['ma5'] > f['ma10'] > f['ma20'] > f['ma60'])
+    if bull_all:
+        t += 12
+    if _f(f.get('ma20_slope5'), 0.0) > 0:
         t += 7
-    if f['ma5'] > f['ma10'] > f['ma20']:
-        t += 10
-    d['trend'] = t
+    if f['close'] > f['ma20']:
+        t += 6
+    t = min(25.0, t)
+    d['trend'] = round(t, 1)
     s += t
-    # ---- 动能 25：MACD 12 + RSI 13（v1 里 hist>0 与 dif>dea 等价，重复给了 18 分）----
+    # ---- 动能 25：DIF>DEA 10 + 柱体放大 7（仅正柱 3）+ RSI12 健康 8，红柱衰减扣分 ----
     m = 0.0
     if f['dif'] > f['dea']:
-        m += 8
-    if f.get('hist_expand'):
-        m += 4
-    if f['dif'] > 0:
-        m += 4
-    r12 = f['rsi12']
-    if 50 < r12 < 75:
-        m += 9
-    elif 45 <= r12 <= 50 or 75 <= r12 <= 82:
-        m += 4
-    # v2.3/P0-15：红柱衰减扣分。原实现只在 hist_expand=True 时 +4，收缩时不扣分，
-    # 导致高位动能明显衰减的票仍拿 21/25（瑞芯微 12-10 红柱 3.389→1.303 缩 61%）。
-    # 修正：红柱为正但未扩张且较前值缩超 30% 扣 5 分，缩 10~30% 扣 2 分。
-    m_pen = 0.0
-    hh, hp = _f(f['macd_hist']), _f(f.get('hist_prev'))
+        m += 10
+    hh, hp = _f(f.get('macd_hist')), _f(f.get('hist_prev'))
+    if f.get('hist_expand') and hh > 0:
+        m += 7
+    elif hh > 0:
+        m += 3
+    pen = 0.0
     if hh > 0 and hp > 0 and not f.get('hist_expand'):
         shrink = 1 - hh / hp
         if shrink >= 0.30:
-            m_pen = 5.0
+            pen = 5.0
         elif shrink >= 0.10:
-            m_pen = 2.0
-    m = max(0.0, m - m_pen)
-    d['momentum'] = m
-    d['momentum_decay_pen'] = m_pen
+            pen = 2.0
+    r12 = f['rsi12']
+    if 50 < r12 < 75:
+        m += 8
+    elif 45 <= r12 <= 50 or 75 <= r12 <= 82:
+        m += 4
+    m = max(0.0, min(25.0, m - pen))
+    d['momentum'] = round(m, 1)
+    d['momentum_decay_pen'] = pen
     s += m
-    # ---- 量能 25（v2.2：原实现上限只有 18，四维实际满分 93，满仓 80 线被隐性抬高）----
+    # ---- 量能 25：量比档 12/10/7/4 + 放量上涨 8 + 收盘强势 5 - 放量下跌 4 + 缩量回踩 3/4 ----
     v = 0.0
-    vr = f['vol_ratio']
+    vr, pct = f['vol_ratio'], f['pct_chg']
     if vr >= 1.5:
         v += 12
     elif vr >= 1.2:
@@ -211,23 +218,20 @@ def quant_score(f):
         v += 7
     elif vr >= 0.85:
         v += 4
-    if f['pct_chg'] > 0 and vr >= 1.2:
+    if pct > 0 and vr >= 1.2:
         v += 8            # 放量上涨：资金真进
-    if f['pct_chg'] > 0 and f.get('day_close_pos', 0.5) >= 0.6:
-        v += 5            # 收盘收在当日振幅上半部：量价配合（补满 25 分的第三项）
-    if f['pct_chg'] < 0 and vr >= 1.5:
+    if pct > 0 and f.get('day_close_pos', 0.5) >= 0.6:
+        v += 5            # 收盘收在当日振幅上半部
+    if pct < 0 and vr >= 1.5:
         v -= 4            # 放量下跌：出货嫌疑
-    if vr < 0.85 and (f['ma5'] > f['ma10'] > f['ma20']):
-        v += 4            # 多头缩量回调：洗盘非出货
-    # v2.3/P0-16：温和缩量回踩不再硬归零。原实现量比<0.85 且多头排列不成立时得 0 分，
-    # 把「弱势缩量回踩 MA20 未破位」当成最坏的「放量破位」。修正：量比 0.6~0.9、
-    # 价在 MA20 上方、且非多头排列时给 3 分低分。
     if 0.6 <= vr < 0.9 and f['close'] >= f['ma20'] and not (f['ma5'] > f['ma10'] > f['ma20']):
-        v += 3
-    v = max(0.0, v)
-    d['volume'] = min(25.0, v)
-    s += d['volume']
-    # ---- 位置 25：距20日高平滑 15 + MA20乖离健康 5 + 52周位置 5 ----
+        v += 3            # 温和缩量回踩 MA20 未破
+    if vr < 0.85 and (f['ma5'] > f['ma10'] > f['ma20']):
+        v += 4            # 多头缩量回调：洗盘
+    v = max(0.0, min(25.0, v))
+    d['volume'] = round(v, 1)
+    s += v
+    # ---- 位置 25：贴近关键位 15（取近者）+ MA20 乖离健康 5（仅①用距20日高时）+ 52周位置 5 ----
     pd_ = position_breakdown(f)
     p = pd_['total']
     d['position'] = round(p, 1)
@@ -310,11 +314,10 @@ def conf_offband(f, conf, tol=5.0):
 
 
 def position_breakdown(f):
-    """位置维 25 分的逐项拆解（**只用于展示**，实际打分也是这一套口径）
+    """位置维 25 分的逐项拆解（v3.0：与 quant_score 同一口径，避免重复计分）
 
-    ① 贴近关键位 15 分：取「距20日高」与「距MA20」较近者（5% 窗口线性到 0）；
-       v2.3 修互斥：破位票不给贴近分（贴近 MA20 只在价在 MA20 上方时计分）
-    ② MA20 乖离健康 5 分：0~10% 给满，超 10% 不给
+    ① 贴近关键位 15 分：dist = min(距20日高, 距MA20且价在MA20上方)，5% 窗口线性到 0
+    ② MA20 乖离健康 5 分：仅当 ① 用的是「距20日高」时给（0~15%），否则与①同源、不给分
     ③ 52 周位置 5 分：30%~95% 给满；<30%（深跌）与 >95%（追高）都不给
     """
     close = _f(f.get('close'))
@@ -322,32 +325,55 @@ def position_breakdown(f):
     ma20 = _f(f.get('ma20'), 0)
     dev = _f(f.get('ma20_dev'), 99)
     pos250 = _f(f.get('pos_in_250d'), -1)
-    dist_pct = ((hi20 - close) / hi20 * 100) if hi20 > 0 else None
-    # v2.3/P1-2 修互斥：原实现 ① 只认「距20日高」，而贴 20 日高的票 MA20 乖离中位数 23.8%，
-    # 导致 ① 满分与 ② 得分在数学上不可能同时拿到，位置维 25 分里有 15 分是结构性死分。
-    # 改为取「距20日高」与「距MA20」两者中**较近者**：突破新高的票仍拿满分，
-    # 回踩到 MA20 附近的票也能拿满分。贴近 MA20 只在「价在 MA20 上方」时计分（破位不给分）。
-    p_hi = 0.0
-    prox_src = '无'
-    if hi20 > 0 and close > 0:
-        d_hi = max(0.0, (hi20 - close) / hi20)
-        d_ma = (close - ma20) / ma20 if (ma20 > 0 and close >= ma20) else 9.9
-        if d_ma < d_hi:
-            prox_src, dist = 'MA20', d_ma
-        else:
-            prox_src, dist = '20日高', d_hi
-        prox = 1 - max(0.0, min(1.0, dist / 0.05))
-        p_hi = 15 * prox
-    # ② 乖离健康区从 0~10% 放宽到 0~15%：原 10% 上限与 ① 的贴高要求互相拉扯
-    p_dev = 5.0 if 0.0 <= dev <= 15.0 else 0.0
-    p_250 = 5.0 if 0.30 <= pos250 <= 0.95 else 0.0
-    return dict(total=round(p_hi + p_dev + p_250, 1),
+    dist_hi = ((hi20 - close) / hi20) if hi20 > 0 else 9.9
+    dist_hi = max(0.0, dist_hi)
+    dist_ma = ((close - ma20) / ma20) if (ma20 > 0 and close >= ma20) else 9.9
+    if dist_ma < dist_hi:
+        prox_src, dist = 'MA20', dist_ma
+    else:
+        prox_src, dist = '20日高', dist_hi
+    prox = 1 - max(0.0, min(1.0, dist / 0.05))
+    p_hi = 15 * prox
+    p_dev = 5.0 if (prox_src == '20日高' and 0.0 <= dev <= 15.0) else 0.0
+    # v3.1：60日位置≥95%（贴顶追高）时不给 52 周位置分，与过热口径对齐
+    p_250 = 5.0 if (0.30 <= pos250 <= 0.95 and _f(f.get('pos_in_60d'), 0) < 0.95) else 0.0
+    return dict(total=round(min(25.0, p_hi + p_dev + p_250), 1),
                 p_hi=round(p_hi, 1), p_dev=round(p_dev, 1), p_250=round(p_250, 1),
                 prox_src=prox_src,
-                dist_hi_pct=round(dist_pct, 2) if dist_pct is not None else None,
+                dist_hi_pct=round(dist_hi * 100, 2) if hi20 > 0 else None,
                 ma20_dev=round(dev, 2) if dev != 99 else None,
                 pos250=round(pos250, 3) if pos250 >= 0 else None,
-                cap=25)
+                pos60=round(_f(f.get('pos_in_60d'), 0), 3))
+
+
+def is_overheat(f):
+    """过热判定（唯一口径）：RSI6>=80 或 60日位置>=95% 或 20日涨幅>=25%。返回 (bool, reasons[])"""
+    rsi6 = _f(f.get('rsi6'), 0.0)
+    pos60 = _f(f.get('pos_in_60d'), 0.0)
+    chg20 = _f(f.get('chg20'), 0.0)
+    reasons = []
+    if rsi6 >= 80:      # 与 resonance 的过热项(RSI6>=80)同口径
+        reasons.append(f'RSI6={rsi6:.1f}')
+    if pos60 >= 0.95:
+        reasons.append(f'60日位置{pos60:.0%}')
+    if chg20 >= 25:
+        reasons.append(f'20日涨幅{chg20:.0f}%')
+    return bool(reasons), reasons
+
+
+def full_gates(f, thr_full_score=82):
+    """盘后满仓闸门（唯一口径）：分数达标 + 机器档位上限>=85 + 大盘>-6 + 未过热。
+
+    v3.1：档位上限≥85 = 三条共振全中且 60日位置<70%、RSI6<80；
+    「成立两条」的 70~84 档最多轻仓，不再给满仓（12-11 定）。
+    """
+    band = f.get('conf_band') or [None, None]
+    band_hi = band[1] if isinstance(band, (list, tuple)) and len(band) > 1 else None
+    over, _ = is_overheat(f)
+    return bool((_f(f.get('score_raw'), 0) >= _f(thr_full_score, 82))
+                and (band_hi is not None and _f(band_hi, 0) >= 85)
+                and (_f(f.get('mkt_adj'), 0) > -6)
+                and not over)
 
 
 def price_zones(f):
@@ -503,10 +529,9 @@ def final_level(quant_score_v, basalt_view, confidence, risk, below_sl,
     view = basalt_view or '中性'
     conf = _f(confidence, 0)
     rk = _f(risk, 0.6)
-    # 机器档位闸（v2.2）：LLM 信心再高，若按共振/过热事实算出来的档位上限 < 70
-    # （= 共振不足两条，或过热/矛盾 ≥2 条），不给满仓。实测 LLM 在过热票上会给出 62~72，
-    # 单靠 conf≥70 会把「本应 0~39」的票放进满仓。
-    if band_hi is not None and _f(band_hi, 100) < 70:
+    # 机器档位闸（v3.1）：档位上限 < 85 不给满仓——只有「三条共振全中且 60日位置<70%、
+    # RSI6<80」的干净形态才配满仓；「成立两条」（70~84）最多轻仓。
+    if band_hi is not None and _f(band_hi, 100) < 85:
         pass
     elif (quant_score_v >= thr_full_score and view == '乐观' and conf >= thr_full_conf
             and rk <= 0.55 and rr_now >= thr_full_rr and _f(mkt_adj, 0) > -6):

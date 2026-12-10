@@ -1,20 +1,27 @@
 # -*- coding: utf-8 -*-
-"""竞价策略 v2：9:25–9:30 时间窗守卫 + 买区必须上下沿同时满足
+"""竞价策略 v3：统一走 signals.price_verdict 判定（三模块重构·规格第2节）
 
-v1 的问题
+v2 的问题
 - 没有时间窗：收盘后跑「竞价策略」，用的是全天成交额，却显示成「竞价量/前日额 117%」，
   结论照常输出"出手/观望"——看起来正确，含义完全错误
 - `in_zone` 只判买区上沿（px<=buy_hi），603667 竞价 49.84 已跌破买区 50.48~50.93 仍判"回踩进买区→出手"
 - 大盘情绪读的是 `spot` 表（可能是前一交易日的快照）
-v2
-- in_window()：9:25–9:30 才算有效；超窗时 verdict 统一标注「非竞价时段·仅供参考」，量能列置空
-- in_zone：buy_lo ≤ px < buy_hi 且未跌破前收 97%（破位不算回踩）
-- 大盘情绪用本次拉取的新鲜快照现算
+v3（本次重构）
+- 判定矩阵收敛为一次 signals.price_verdict() 调用；删除不可达的 gap_ok 分支
+  （buy_hi=信号收盘×1.005，高开≥thr_lo 必然已越沿，旧 gap_ok 分支永远走不到）
+- verdict 映射保持现有词表：zone_full→出手；zone_light / over_buy追强→谨慎出手；其余→观望；
+  量能未知（vr=None）时 price_verdict 不给 zone_full，故不会出「出手」
+- 盘后闸门 gates_ok = score_raw>=thr_full_score 且 conf_band[1]>=70 且 mkt_adj>-6
+  （从 conclusions 的 features/列取；取不到时 gates_ok=False）
+- 竞价窗口 9:25–9:30、window_msg、check_auction 返回结构 (rows, sentiment) 不变
 """
 import datetime
+import json
 import urllib.request
 
+import engine
 import quantdb as qdb
+import signals
 
 WINDOW = ((9, 25), (9, 30))   # v4：上界收紧到 9:30（审查报告口径；旧代码误为 9:35）
 
@@ -55,26 +62,58 @@ def _spot_now(db):
     return out, dict(up=up, down=dn, limit_down=dt, ts=datetime.datetime.now().strftime('%H:%M'))
 
 
-def auction_verdict(gap, in_zone, over_buy, vr, thr_lo, thr_hi, thr_vol):
-    """竞价判定（纯函数，便于测试）。返回 (verdict, tag)
+def _gates_ok(c, thr_full_score):
+    """盘后闸门：统一口径 engine.full_gates（分数/机器档位/大盘/过热）。
+    features 取不到时按空 dict 处理，缺项自然不达标（保守）。"""
+    try:
+        f = json.loads(c.get('features') or '{}')
+    except Exception:
+        f = {}
+    f['score_raw'] = c.get('score_raw')
+    f['mkt_adj'] = c.get('mkt_adj')
+    return engine.full_gates(f, thr_full_score)
 
-    v2.2：与盘中重估口径对齐——现价越过买区上沿时不再给"出手"：
-      越沿 + 放量 → 谨慎出手（追强，轻仓口径）；越沿 + 缩量/未知 → 观望（等回踩）。
-    原因：buy_hi = 信号收盘 × 1.005，而"高开≥2%"必然已经越沿，旧逻辑等于在上沿之上追高。
+
+def _map_signals(r):
+    """signals.price_verdict 结果 → 竞价词表：zone_full→出手；
+    zone_light / over_buy追强（轻仓尝试）→谨慎出手；其余→观望。"""
+    tag = r['tag']
+    if tag == 'zone_full':
+        return '出手'
+    if tag == 'zone_light' or (tag == 'over_buy' and r['verdict'] == '轻仓尝试'):
+        return '谨慎出手'
+    return '观望'
+
+
+def auction_verdict(gap, in_zone, over_buy, vr, thr_lo, thr_hi, thr_vol):
+    """竞价判定薄封装（旧签名兼容，便于测试）：内部走 signals.price_verdict。
+
+    用代表性买区 [100,101)、止损 90、止盈 110、满仓档合成价格场景，
+    结果映射回旧词表/旧 tag：zone_full→出手(in_zone)；zone_light→谨慎出手(in_zone)；
+    over_buy追强→谨慎出手(over_buy_vol)，否则观望(over_buy_novol)；
+    gap>=thr_hi→观望(gap_hi)；区下/平开→观望(flat/low)。旧 gap_ok 分支不可达，已删除。
     """
     if gap >= thr_hi:
         return '观望', 'gap_hi'
+    lo, hi, sl, tp1 = 100.0, 101.0, 90.0, 110.0
     if in_zone:
-        return ('谨慎出手' if (vr is not None and vr < thr_vol) else '出手'), 'in_zone'
-    if over_buy:
-        if vr is not None and vr >= thr_vol:
-            return '谨慎出手', 'over_buy_vol'
-        return '观望', 'over_buy_novol'
-    if gap >= thr_lo:
-        return ('谨慎出手' if (vr is not None and vr < thr_vol) else '出手'), 'gap_ok'
-    if gap > -thr_lo:
-        return '观望', 'flat'
-    return '观望', 'low'
+        px, pct = 100.5, 1.0            # 区内上半部+上涨 → strong，量能定 full/light
+    elif over_buy:
+        px, pct = hi + 0.5, max(gap, 0.1)   # 越沿追强：只看 vr>=vr_strong(=thr_vol)
+    else:
+        px, pct = lo - 0.5, gap         # 区下/平开低开 → 观望
+    r = signals.price_verdict('满仓猛干', px, lo, hi, sl, tp1,
+                              pct=pct, vr=vr, vr_ok=thr_vol, vr_strong=thr_vol,
+                              gates_ok=True, is_holding=False)
+    tag = r['tag']
+    if tag == 'zone_full':
+        return '出手', 'in_zone'
+    if tag == 'zone_light':
+        return '谨慎出手', 'in_zone'
+    if tag == 'over_buy':
+        return (('谨慎出手', 'over_buy_vol') if r['verdict'] == '轻仓尝试'
+                else ('观望', 'over_buy_novol'))
+    return '观望', ('flat' if gap > -thr_lo else 'low')
 
 
 def _tencent_open(codes):
@@ -106,6 +145,8 @@ def check_auction(db):
     v3（2026-12-10 老大钦定）：对象范围改为并集语义——自选池的票无论结论是
     满仓/轻仓还是观望/止损，都进竞价检查（结论列显示真实档位）；筛选榜标的
     仍只取满仓/轻仓。自选但无结论的票跳过（没有买区/止损可判）。
+    v3 重构：判定统一走 signals.price_verdict；vr=竞价额/前日全天额；
+    gates_ok=盘后闸门（features.score_raw/conf_band + mkt_adj）。
     """
     import engine as _engine
     conclusions = qdb.latest_conclusions(db, engine_version=_engine.VERSION)
@@ -128,16 +169,13 @@ def check_auction(db):
     today = datetime.date.today().isoformat()
     thr_lo = qdb.get_number(db, 'auction_open_lo', 2.0)
     thr_hi = qdb.get_number(db, 'auction_open_hi', 7.0)
-    # v4 修（A2 残留）：vr 基准已改为「今日竞价额/前日竞价额」（≈1.0=持平），
-    # 阈值应直接是倍数 1.0；旧版残留的 /100 是「占前日全天额百分比」时代的口径，
-    # 会把达标线压到 0.01 → 量能闸形同虚设（任何竞价额都"达标"）。
-    thr_vol = qdb.get_number(db, 'auction_vol_ratio', 1.0)
+    thr_full_score = qdb.get_number(db, 'thr_full_score', 85)
     results = []
     import ledger as _led
     for c in hot:
         code = c['code']
         s = spot.get(code)
-        base = db.execute('SELECT date, close FROM kline WHERE code=? AND date<? '
+        base = db.execute('SELECT date, close, amount FROM kline WHERE code=? AND date<? '
                           'ORDER BY date DESC LIMIT 1', (code, today)).fetchone()
         base_px = float(base['close']) if base else float(c.get('close_px') or 0)
         base_date = base['date'] if base else c.get('date')
@@ -151,16 +189,14 @@ def check_auction(db):
             results.append(row)
             continue
         px = opens.get(code) or s['price']
-        pct_conf = float(s.get('pct') or 0)      # 竞价时点涨跌幅（相对前收）
         gap = (px / base_px - 1) * 100 if base_px else 0
-        # 竞价量能（v4/A2）：基准改为「前日竞价额」（旧口径是前日全天额，阈值无法标定）。
-        # 只在有效时段内计算；同时把今日竞价额落库，供次日当基准。
+        # 竞价量能：vr = 今日竞价额 / 前日全天成交额（规格第2节口径）。
+        # 同时把今日竞价额落库 auction_hist，供后续复盘。
         vr = None
         if valid:
-            pa = db.execute('SELECT amount FROM auction_hist WHERE code=? AND date<? '
-                            'ORDER BY date DESC LIMIT 1', (code, today)).fetchone()
-            if pa and pa['amount']:
-                vr = s['amount'] / float(pa['amount'])
+            prev_amt = float(base['amount']) if base and base['amount'] else None
+            if prev_amt and s['amount']:
+                vr = s['amount'] / prev_amt
             try:
                 db.execute('INSERT OR REPLACE INTO auction_hist(code,date,amount) '
                            'VALUES(?,?,?)', (code, today, s['amount']))
@@ -168,59 +204,38 @@ def check_auction(db):
                 pass
         vol_note = ''
         if vr is not None:
-            vol_note = (f'竞价量/前日竞价额{vr * 100:.1f}%' +
-                        ('✓' if vr >= thr_vol else '（缩量减分）'))
+            vol_note = (f'竞价额/前日全天额{vr * 100:.2f}%' +
+                        ('✓' if vr >= 1.0 else '（缩量减分）'))
         elif valid:
             vol_note = '竞价量能未知'
         else:
             vol_note = '非竞价时段·量能不可用'
-        # 买区：必须上下沿同时满足；破位（跌破前收 3%）不算回踩
-        in_zone = bool(c['buy_lo'] and c['buy_hi'] and c['buy_lo'] <= px < c['buy_hi']
-                       and px >= base_px * 0.97)
-        # v3：平开/低开落在买区下半部只算「弱回踩」，不能给出手（与盘中重估口径对齐）
-        _span = (c['buy_hi'] - c['buy_lo']) if (c['buy_hi'] and c['buy_lo']) else 0
-        _zp = ((px - c['buy_lo']) / _span) if _span > 0 else 1.0
-        weak_zone = bool(in_zone and (pct_conf <= 0 or _zp < 0.5))
         key = '⭐' if c['level'] == '满仓猛干' else ''
         over_buy = bool(c['buy_hi'] and px >= c['buy_hi'])
+        gates_ok = _gates_ok(c, thr_full_score)
         if not valid:
-            verdict, tag = '非竞价时段', 'no_window'
+            verdict, tag, r = '非竞价时段', 'no_window', None
+        elif gap >= thr_hi:
+            verdict, tag, r = '观望', 'gap_hi', None
         else:
-            verdict, tag = auction_verdict(gap, in_zone and not weak_zone, over_buy, vr,
-                                           thr_lo, thr_hi, thr_vol)
-            # v3 审计修（P2-3）：覆写加守卫——买区较宽时「高开≥7% 但仍在买区下半部」会先判
-            # 观望(gap_hi)，旧版被 weak_zone 无条件覆写成「谨慎出手」，对 7%+ 高开给了买入档。
-            if weak_zone and tag != 'gap_hi':
-                verdict = '观望' if pct_conf <= 0 else '谨慎出手'
-                tag = 'zone_weak'
-        over_txt = (f'（已越买区上沿{c["buy_hi"]:.2f} {(px / c["buy_hi"] - 1) * 100:+.1f}%）'
-                    if over_buy else '')
+            r = signals.price_verdict(c['level'], px, c['buy_lo'], c['buy_hi'],
+                                      c['sl'], c.get('tp1'), pct=gap, vr=vr,
+                                      vr_ok=thr_vol, vr_strong=thr_vol * 1.5,
+                                      gates_ok=gates_ok, is_holding=False)
+            tag = r['tag']
+            verdict = _map_signals(r)
+        head = (f'{key}结论:{c["level"]}，买区 {c["buy_lo"]}~{c["buy_hi"]}，'
+                f'止损 {c["sl"]}')
         if tag == 'no_window':
             note = (f'{key}非竞价时段（9:25–9:30）拉取，仅展示价格。'
                     f'高开{gap:+.1f}%，买区 {c["buy_lo"]}~{c["buy_hi"]}，止损 {c["sl"]}')
         elif tag == 'gap_hi':
-            note = (f'{key}高开{gap:+.1f}%>{thr_hi:.0f}% 追高不追，'
-                    f'等回踩 {c["buy_hi"]} 再考虑（结论:{c["level"]}） {vol_note}')
-        elif tag == 'zone_weak':
-            note = (f'{key}竞价{px:.2f}在买区但偏下半部/未上涨（位置{_zp * 100:.0f}%），'
-                    f'弱回踩不追，等站上 {c["buy_hi"]} 或转强再看（结论:{c["level"]}） {vol_note}')
-        elif tag == 'in_zone':
-            note = (f'{key}竞价{px:.2f}回踩进买区 {c["buy_lo"]}~{c["buy_hi"]}，'
-                    f'止损 {c["sl"]}（结论:{c["level"]}） {vol_note}')
-        elif tag == 'over_buy_vol':
-            note = (f'{key}高开{gap:+.1f}%且放量{over_txt}——买区上沿是计划成本上限，'
-                    f'只能按「追强·轻仓」对待（与盘中重估同口径），止损 {c["sl"]} {vol_note}')
-        elif tag == 'over_buy_novol':
-            note = (f'{key}高开{gap:+.1f}%{over_txt}但竞价缩量/量能未知——不追，'
-                    f'等回踩 {c["buy_hi"]} 或放量转强再看（结论:{c["level"]}） {vol_note}')
-        elif tag == 'gap_ok':
-            note = (f'{key}竞价达标：高开{gap:+.1f}%，买区 {c["buy_lo"]}~{c["buy_hi"]}，'
-                    f'止损 {c["sl"]}（结论:{c["level"]}） {vol_note}')
-        elif tag == 'flat':
-            note = (f'{key}平开{gap:+.1f}%时机未到：回踩买区 {c["buy_lo"]}~{c["buy_hi"]} '
-                    f'或放量转强(高开{thr_lo:.0f}%+) 再考虑（结论:{c["level"]}） {vol_note}')
+            note = (f'{key}高开{gap:+.1f}%>{thr_hi:.0f}% 追高不追，等回踩再考虑。'
+                    f'{head} {vol_note}')
         else:
-            note = f'{key}低开{gap:+.1f}% 走弱不出手（结论:{c["level"]}，等企稳） {vol_note}'
+            over_txt = (f'（已越买区上沿{c["buy_hi"]:.2f} {(px / c["buy_hi"] - 1) * 100:+.1f}%）'
+                        if over_buy else '')
+            note = (f'{head}{over_txt}；' + '；'.join(r['reasons']) + f' {vol_note}')
         row['verdict'] = verdict
         row['note'] = note
         row.update(auction_px=px, gap_pct=round(gap, 2), over_buy=int(over_buy),

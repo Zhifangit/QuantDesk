@@ -531,7 +531,7 @@ function accRow(c, opts) {
   div.innerHTML = `
     <div class="acc-head" onclick="this.parentNode.classList.toggle('open')">
       <span class="arrow">▶</span>
-      <span class="nm">${esc(nm)}</span><span class="cd">${esc(code)}</span>
+      <span class="nm">${esc(nm)}</span><span class="cd">${esc(code)}</span>${c.industry && c.industry.ind && c.industry.ind!=='未分类' ? `<span class="cd" style="color:#0369a1">${esc(c.industry.ind)}</span>` : ''}
       ${c.data_stale===1?'<span class="chip" style="background:#eef1f6;color:#64748b;border-color:var(--line2)">⚠ 数据非最新</span>':''}${c.engine_mismatch===1?`<span class="chip" style="background:#fef3c7;color:#92400e;border-color:#fcd34d">⚠ 旧版口径 ${esc(c.engine_version||'')}</span>`:''}
       ${opts.addBtn ? (inWl
           ? `<button class="addwl" style="background:rgba(148,163,184,.10);color:#6b7280;cursor:default;border:1px solid var(--line);font-weight:400">✓ 已在自选</button>`
@@ -981,7 +981,7 @@ async function openDetail(code) {
         return `<div style="margin-top:4px;font-size:12.5px;color:#6b7280">
           📐 位置维 <b>${fmt(pd.total,1)}</b>/25 = 距20日高 <b>${fmt(pd.p_hi,1)}</b>/15（${pd.dist_hi_pct==null?'—':fmt(pd.dist_hi_pct,2)+'%'}）
           + MA20乖离 <b>${fmt(pd.p_dev,1)}</b>/5（${pd.ma20_dev==null?'—':fmt(pd.ma20_dev,2)+'%'}）
-          + 52周位置 <b>${fmt(pd.p_250,1)}</b>/5（${pd.pos250==null?'—':fmt(pd.pos250*100,0)+'%'}）
+          + 52周位置 <b>${fmt(pd.p_250,1)}</b>/5（${pd.pos250==null?'—':fmt(pd.pos250*100,0)+'%'}）${(pd.pos60 != null && pd.pos60 >= 0.95 && pd.p_250 === 0) ? ' <span style="color:#b45309">（60日位置≥95%，高位不追）</span>' : ''}
           ${pd.p_hi===0?' · <span style="color:#b45309">距20日高已超5%，该项为0</span>':''}
           ${pd.p_250===0&&pd.pos250!=null&&pd.pos250<0.30?' · <span style="color:#b45309">52周位置<30%（深跌起步）不得分</span>':''}
         </div>`;
@@ -1023,13 +1023,13 @@ async function openDetail(code) {
       (ov?.conf_band && num(ov.conf_band[1]) < 70 ? `<div style="margin-top:2px;font-size:12.5px;font-weight:700;color:#b45309">🚦 机器档位闸：档位上限 ${num(ov.conf_band[1])} &lt;70 → 不给满仓</div>` : '') +
       (ov?.conf_band && num(ov.conf_band[1]) < 40 ? `<div style="margin-top:2px;font-size:12.5px;font-weight:700;color:#dc2626">🚦 过热/矛盾≥2条 → 最多观望</div>` : '') +
       (oSeg ? `<div style="margin-top:2px;font-size:12.5px;font-weight:700;color:#d97706">🔥 过热降级触发：满仓降轻仓</div>` : '') +
-      `<div style="margin-top:6px;font-size:13.5px;font-weight:800;color:${col}">→ 终评：${esc(ov?.level||'—')}${vw === '悲观' ? '（悲观否决覆盖）' : full ? '（满仓路径）' : light ? '（轻仓路径）' : '（观望路径）'}${ov?.level === '满仓猛干' ? ` · 建议仓位 ${T.pos_full_pct ?? 100}%` : ov?.level === '轻仓尝试' ? ` · 建议仓位 ${T.pos_light_pct ?? 50}%` : ' · 建议仓位 0%'}</div>`;
+      `<div style="margin-top:6px;font-size:13.5px;font-weight:800;color:${col}">→ 终评：${esc(ov?.level||'—')}${vw === '悲观' ? '（悲观否决覆盖）' : full ? '（满仓路径）' : light ? '（轻仓路径）' : '（观望路径）'}${ov?.level === '满仓猛干' ? ' · 单票全仓（只买这一支）' : ov?.level === '轻仓尝试' ? ` · 单票半仓（${T.pos_light_pct ?? 50}%）` : ' · 建议仓位 0%'}</div>`;
   } catch (e) { derHtml = ''; }
   document.getElementById('mdetail').innerHTML = `
     <div style="padding:2px 0 4px;border-bottom:1px solid #eef1f6">
       <div style="display:flex;align-items:baseline;gap:16px;flex-wrap:wrap">
         <span style="font-size:24px;font-weight:800;color:${col}">${esc(ov?.level||'—')}</span>
-        <span style="font-size:13px;color:#374151">原始分 <b style="font-size:16px">${fmt(ov?.score_raw,1)}</b> · 综合 <b>${fmt(ov?.score_adj,1)}</b>${ov?.revised===1 ? `<span style="color:#b45309;font-weight:700"> ⚠已修订(前${fmt(ov.score_prev,1)})</span>` : ''}${ov?.fallback===1 ? `<span style="color:#dc2626;font-weight:700"> ⚠量化兜底</span>` : ''}
+        <span style="font-size:13px;color:#374151">${(ov?.industry && ov.industry.ind && ov.industry.ind!=='未分类') ? '行业 '+esc(ov.industry.ind)+' · ' : ''}原始分 <b style="font-size:16px">${fmt(ov?.score_raw,1)}</b> · 综合 <b>${fmt(ov?.score_adj,1)}</b>${ov?.eps_bonus ? ' <span style="color:#6b7280;font-size:12px">（含EPS软加分+1）</span>' : ''}${ov?.revised===1 ? `<span style="color:#b45309;font-weight:700"> ⚠已修订(前${fmt(ov.score_prev,1)})</span>` : ''}${ov?.fallback===1 ? `<span style="color:#dc2626;font-weight:700"> ⚠量化兜底</span>` : ''}
           · basalt <b>${esc(ov?.basalt_view||'—')}</b> 信心${Math.round(num(ov?.confidence))}% · 风险 ${fmt(ov?.risk)}</span>
       </div>
       <div style="margin-top:6px;font-size:13px;color:#374151">
@@ -1291,7 +1291,7 @@ async function loadSettings() {
                   ['screen_amount_min','筛选·成交额下限(亿)'],['screen_top_n','筛选·深析数量'],
                   ['screen_ytd_max','筛选·年内涨幅上限(0=不限,2=翻倍剔除)'],
                   ['screen_big_day_min','筛选·20日内大阳门槛%(0=关闭)'],
-                  ['pos_full_pct','仓位·满仓档%'],['pos_light_pct','仓位·轻仓档%'],
+                  ['pos_full_pct','仓位·满仓档%（单票全仓）'],['pos_light_pct','仓位·轻仓档%（单票半仓）'],
                   ['price_min','筛选·股价下限(元)'],['price_max','筛选·股价上限(元)'],
                   ['fmv_min','筛选·流通市值下限(亿)'],['fmv_max','筛选·流通市值上限(亿)'],
                   ['turnover_min','筛选·换手率下限%'],['turnover_max','筛选·换手率上限%'],
@@ -1305,7 +1305,7 @@ async function loadSettings() {
   for (const [k,label] of fields) html += `<label>${label}</label><input id="set_${k}" value="${esc(s[k]??'')}"><br>`;
   html += `<br><button class="btn" onclick="saveSettings()">保存</button> <span id="set-msg" style="margin-left:12px;font-size:12px;color:#16a34a"></span></div>
   <div class="form"><b>自选池</b><div id="wl"></div>
-  <br><input id="newcode" placeholder="代码" style="width:110px"> <input id="newname" placeholder="名称" style="width:130px">
+  <br><input id="newcode" placeholder="代码或名称（如 603893 / 片仔癀）" style="width:250px">
   <button class="btn" onclick="addCode()">添加</button></div>`;
   document.getElementById('page-settings').innerHTML = html;
   const wl = (OVERVIEW?.watchlist)||[];
@@ -1327,10 +1327,12 @@ async function saveSettings(){
   }
 }
 async function addCode(){
-  const code=document.getElementById('newcode').value.trim(); if(!code)return;
+  const q=document.getElementById('newcode').value.trim(); if(!q)return;
   try {
-    await api('/api/watchlist',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,name:document.getElementById('newname').value.trim()})});
-  } catch (e) { return; }
+    const r=await api('/api/watchlist',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:q})});
+    document.getElementById('newcode').value='';
+    if (r && r.code) console.log('已加入自选:', r.code, r.name||'');
+  } catch (e) { alert('加入失败：' + ((e && e.message) || e)); return; }
   loadBoard(); loadSettings();
 }
 async function delCode(code){

@@ -24,6 +24,7 @@ if /i "%~1"=="test" (
   "%PY%" -X utf8 "%BASE%tests\test_v23.py" || exit /b 1
   "%PY%" -X utf8 "%BASE%tests\test_llm_multichannel.py" || exit /b 1
   "%PY%" -X utf8 "%BASE%tests\test_audit_1210.py" || exit /b 1
+  "%PY%" -X utf8 "%BASE%tests\test_signals.py" || exit /b 1
   exit /b 0
 )
 if "%~1"=="" (
