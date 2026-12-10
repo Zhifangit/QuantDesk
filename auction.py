@@ -16,7 +16,7 @@ import urllib.request
 
 import quantdb as qdb
 
-WINDOW = ((9, 25), (9, 35))
+WINDOW = ((9, 25), (9, 30))   # v4：上界收紧到 9:30（审查报告口径；旧代码误为 9:35）
 
 
 def in_window(now=None):
@@ -25,7 +25,7 @@ def in_window(now=None):
         return False
     if now.weekday() >= 5:
         return False
-    # v3：上界改为开区间，9:30:00 起进入连续竞价，不再算竞价时段
+    # v4：上界开区间，9:30:00 起进入连续竞价，不再算竞价时段
     return WINDOW[0] <= (now.hour, now.minute) < WINDOW[1]
 
 
@@ -33,24 +33,19 @@ def window_msg(now=None):
     now = now or datetime.datetime.now()
     if in_window(now):
         return '竞价时段 9:25–9:30，数据有效'
-    return (f'当前 {now.strftime("%H:%M")} 不在竞价时段（仅 9:25–9:35 有效）：'
-            f'“竞价量/前日额”是全天成交额口径，判定仅供参考')
+    return (f'当前 {now.strftime("%H:%M")} 不在竞价时段（仅 9:25–9:30 有效）：'
+            f'“竞价量/前日竞价额”为竞价口径，判定仅供参考')
 
 
 def _spot_now(db):
-    """全市场快照 → (map, 涨跌家数统计)"""
-    import akshare as ak
+    """全市场快照 → (map, 涨跌家数统计)。v4：读缓存快照（A4）；涨跌家数只统计主板 00/60（老大：不看 300/688/北交所）"""
     import datalayer
-    df = datalayer._call(ak.stock_zh_a_spot, 40)
-    out, up, dn, dt = {}, 0, 0, 0
-    for r in df.rename(columns=str.lower).itertuples(index=False):
-        raw = str(getattr(r, '代码', '') or '')
-        code = raw[2:8] if raw[:2] in ('sh', 'sz', 'bj') else raw[:6]
-        pct = float(getattr(r, '涨跌幅', 0) or 0)
-        out[code] = dict(
-            price=float(getattr(r, '最新价', 0) or 0),
-            pct=pct,
-            amount=float(getattr(r, '成交额', 0) or 0))
+    out = datalayer.spot_map_cached(db)
+    up, dn, dt = 0, 0, 0
+    for code, v in out.items():
+        if not (code.startswith('00') or code.startswith('60')):
+            continue   # 情绪只统计主板（账户只买主板）
+        pct = v.get('pct') or 0
         if pct > 0:
             up += 1
         elif pct < 0:
@@ -155,16 +150,22 @@ def check_auction(db):
         px = opens.get(code) or s['price']
         pct_conf = float(s.get('pct') or 0)      # 竞价时点涨跌幅（相对前收）
         gap = (px / base_px - 1) * 100 if base_px else 0
-        # 竞价量能：只在有效时段内展示（否则是全天成交额口径，等于错误指标）
+        # 竞价量能（v4/A2）：基准改为「前日竞价额」（旧口径是前日全天额，阈值无法标定）。
+        # 只在有效时段内计算；同时把今日竞价额落库，供次日当基准。
         vr = None
-        if valid and base_date:
-            prev = db.execute('SELECT amount FROM kline WHERE code=? AND date=?',
-                              (code, base_date)).fetchone()
-            if prev and prev['amount']:
-                vr = s['amount'] / float(prev['amount'])
+        if valid:
+            pa = db.execute('SELECT amount FROM auction_hist WHERE code=? AND date<? '
+                            'ORDER BY date DESC LIMIT 1', (code, today)).fetchone()
+            if pa and pa['amount']:
+                vr = s['amount'] / float(pa['amount'])
+            try:
+                db.execute('INSERT OR REPLACE INTO auction_hist(code,date,amount) '
+                           'VALUES(?,?,?)', (code, today, s['amount']))
+            except Exception:
+                pass
         vol_note = ''
         if vr is not None:
-            vol_note = (f'竞价量/前日额{vr * 100:.1f}%' +
+            vol_note = (f'竞价量/前日竞价额{vr * 100:.1f}%' +
                         ('✓' if vr >= thr_vol else '（缩量减分）'))
         elif valid:
             vol_note = '竞价量能未知'

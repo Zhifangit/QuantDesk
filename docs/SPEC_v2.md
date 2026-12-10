@@ -42,7 +42,7 @@ buy_lo = max(ma10, close-1.2*N, close*0.96, sl*1.005)   # 回踩买区，不超�
 if buy_lo >= buy_hi: buy_lo = close*0.985
 rr_now  = (tp1-close)/(close-sl)
 rr_zone = min(20, (tp1-buy_lo)/(buy_lo-sl))   # 封顶，防噪声值
-action  = '现价可买' if rr_now>=1.4 else ('等回踩 %.2f 再买' % buy_lo if rr_zone>=1.4 else '不参与')
+action  = '现价可买' if rr_now>=2.0 else ('等回踩 %.2f 再买' % buy_lo if rr_zone>=2.0 else '不参与')   # v4：与代码 RR_ACTION/RR_ZONE_ACTION=2.0 对齐
 ```
 
 ### final_level(score_raw, view, conf, risk, below_sl, rr_now, rr_zone, mkt_adj, thresholds)
@@ -50,7 +50,7 @@ action  = '现价可买' if rr_now>=1.4 else ('等回踩 %.2f 再买' % buy_lo i
 if below_sl: 立即止损
 if view=='悲观': 观望（持仓则立即止损）
 满仓猛干: score≥thr_full_score 且 乐观 且 conf≥thr_full_conf 且 risk≤0.55 且 rr_now≥thr_full_rr 且 mkt_adj>-6
-轻仓尝试: (乐观 或 score≥thr_light_score) 且 (rr_now≥thr_light_rr 或 rr_zone≥1.4)
+轻仓尝试: (乐观 或 score≥thr_light_score) 且 (rr_now≥thr_light_rr 或 rr_zone≥2.0)   # v4：与代码 RR_ZONE_ACTION=2.0 对齐
 其余观望
 ```
 新增设置项：`thr_full_rr=1.4`、`thr_light_rr=0.9`、`reassess_vr30=8`（8→量能达标 1.0×）
@@ -78,7 +78,7 @@ if view=='悲观': 观望（持仓则立即止损）
 
 | 模块 | 窗口 | 超窗行为 |
 |---|---|---|
-| auction | 9:25–9:35 | **v2.2 与重估对齐**：高开≥2% 必然已越买区上沿(收盘×1.005)，此时不给「出手」——放量→「谨慎出手(追强·轻仓)」，缩量/量能未知→「观望」；回踩进买区才「出手」；超窗 `window_ok=false`，行保留但 verdict 标注"非竞价时段·仅供参考"，量能列置空 |
+| auction | 9:25–9:30 | **v2.2 与重估对齐**：高开≥2% 必然已越买区上沿(收盘×1.005)，此时不给「出手」——放量→「谨慎出手(追强·轻仓)」，缩量/量能未知→「观望」；回踩进买区才「出手」；超窗 `window_ok=false`，行保留但 verdict 标注"非竞价时段·仅供参考"，量能列置空 |
 | reassess | 9:30–11:30 / 13:00–15:00 | **B 方案**：现价 + 时点修正量能 + 位置×强弱；量能达标线由 `reassess_vr30` 推导（`vr_ok=clamp(setting/8,0.6,2.5)`，`vr_strong=1.5×vr_ok`，默认 8 → 1.0/1.5）；买区内 强势+vr≥vr_ok+现价赔率≥thr_full_rr 可升满仓；超窗 `window_ok=false` 且不给 verdict |
 | rescreen | 任意（标注数据日） | 返回 `bar_date`（打分实际用的日K日期），前端显式提示"打分基于 X 收盘" |
 
