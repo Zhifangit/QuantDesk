@@ -106,16 +106,27 @@ def _tencent_open(codes):
 
 
 def check_auction(db):
-    """对 自选+最新筛选的满仓/轻仓标的做竞价检查。返回 (rows, sentiment)"""
+    """对 自选(全档位)+最新筛选的满仓/轻仓标的做竞价检查。返回 (rows, sentiment)
+
+    v3（2026-12-10 老大钦定）：对象范围改为并集语义——自选池的票无论结论是
+    满仓/轻仓还是观望/止损，都进竞价检查（结论列显示真实档位）；筛选榜标的
+    仍只取满仓/轻仓。自选但无结论的票跳过（没有买区/止损可判）。
+    """
     import engine as _engine
     conclusions = qdb.latest_conclusions(db, engine_version=_engine.VERSION)
-    hot = [c for c in conclusions if c['level'] in ('满仓猛干', '轻仓尝试')]
-    keep = {r['code'] for r in db.execute('SELECT code FROM codes')}
+    by_code = {c['code']: c for c in conclusions}
+    watch = {r['code'] for r in db.execute('SELECT code FROM codes')}
     pk = db.execute('SELECT MAX(date) d FROM screen_picks').fetchone()
-    if pk and pk['d']:
-        keep |= {r['code'] for r in db.execute(
-            'SELECT code FROM screen_picks WHERE date=?', (pk['d'],))}
-    hot = [c for c in hot if c['code'] in keep]
+    picks = ({r['code'] for r in db.execute(
+        'SELECT code FROM screen_picks WHERE date=?', (pk['d'],))}
+        if pk and pk['d'] else set())
+    hot = []
+    for code in sorted(watch | picks):
+        c = by_code.get(code)
+        if c is None:
+            continue
+        if code in watch or c['level'] in ('满仓猛干', '轻仓尝试'):
+            hot.append(c)
     spot, sentiment = _spot_now(db)
     opens = _tencent_open([c['code'] for c in hot])
     valid = in_window()
