@@ -33,6 +33,7 @@ LLM 深度分析走本地 Basalt 服务（OpenAI 兼容，`http://127.0.0.1:8080
 | 前端 | 四色推导补机器档位/过热闸；DQ 横幅改用 title/body；台账页导出按钮；A 股红涨绿跌配色（模拟盘资金曲线同色系） |
 | 其他 | 模拟盘名称补全（601727→上海电气）；服务版本 v2.2，healthz 正常 |
 | 保险 | **看门狗**（watchdog.py，12-10 老大钦定）：每 2 分钟查 healthz，服务崩溃自动拉起（py_mini_racer 随机崩溃已出现两次）；随启动脚本后台启动，`-stop` 连它一起停；竞价对象改为自选全档位进竞价 |
+| 移动止损 | **移动止损**（trailing-stop，12-10 老大钦定）：持仓走对后上移止损保护利润。`engine.trailing_stop()` 两模式——`breakeven`（涨幅达 `trailing_trigger_pct%` 后止损抬到成本价，棘轮不回退）/ `atr`（止损=入场以来最高价−`trailing_atr_mult`×ATR，只上不下）。设置项：`trailing_stop`(开关)/`trailing_mode`/`trailing_trigger_pct`/`trailing_atr_mult`（设置页可改）。模拟盘页新增「移动止损」列（触发后红显+「↑已抬」，悬停看说明）；base_sl 取该股最新结论（任意 source）。**属仓位管理覆盖层，不改评分/结论，无需升 engine.VERSION**。已启用默认 breakeven/5%。二期候选：接入盘中再评估、手动持仓(holdings)支持（需补买入价） |
 
 ## 4. 待办（按优先级，摘自审查报告 §二/§五）
 

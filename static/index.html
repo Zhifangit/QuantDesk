@@ -1035,13 +1035,13 @@ async function loadSim() {
   html += `<div class="sec-title">📌 持仓 <small>四色由盘后跑批跟随分析生成</small></div>`;
   if (!hold.length) html += `<div class="toolbar">暂无持仓 · 上方输入代码买入</div>`;
   else {
-    html += `<table><tr><th>标的</th><th>买入日</th><th>买价</th><th>股数</th><th>成本</th><th>现价</th><th>涨跌%</th><th>浮动盈亏</th><th>四色</th><th>结论日</th><th>理由</th><th>操作</th></tr>`;
+    html += `<table><tr><th>标的</th><th>买入日</th><th>买价</th><th>股数</th><th>成本</th><th>现价</th><th>涨跌%</th><th>浮动盈亏</th><th>移动止损</th><th>四色</th><th>结论日</th><th>理由</th><th>操作</th></tr>`;
     for (const r of hold) {
       const nm = (r.name&&r.name.trim())?r.name:r.code;
       html += `<tr><td><b>${esc(nm)}</b> <span style="color:#6b7280;font-size:11px">${esc(r.code)}</span></td>
         <td>${esc(r.buy_date)}</td><td>${fmt(r.buy_price)}</td><td>${num(r.shares)}</td><td>${fmt(r.cost,0)}</td>
         <td>${r.price?fmt(r.price):'—'}</td><td>${r.updown!=null?`<span style="color:${num(r.updown)>=0?'#dc2626':'#16a34a'}">${num(r.updown)>=0?'+':''}${fmt(r.updown)}%</span>`:'—'}</td>
-        <td>${pnlCol(r.pnl_amt)}</td><td>${lvChip(r)}</td><td>${esc(r.concl_date||'—')}</td>
+        <td>${pnlCol(r.pnl_amt)}</td><td title="${esc(r.trail_info||'')}">${r.trail_sl!=null?`<b style="color:${r.trail_raised?'#dc2626':'#6b7280'}">${fmt(r.trail_sl)}</b>${r.trail_raised?' <small style="color:#dc2626">↑已抬</small>':''}`:'—'}</td><td>${lvChip(r)}</td><td>${esc(r.concl_date||'—')}</td>
         <td style="max-width:320px;font-size:11px;color:#6b7280">${esc(r.rationale||'')}</td>
         <td><button class="btn ghost" onclick="simSell('${esc(jsq(r.code))}')">卖出</button></td></tr>`;
     }
@@ -1241,7 +1241,8 @@ async function loadSettings() {
                   ['reassess_vr30','重估·量能达标倍率(8=1.0倍)'],
                   ['ledger_pos_amount','台账·单仓金额(元,费用口径)'],
                   ['comm_rate','费用·佣金率(万一=0.0001)'],['comm_min','费用·单笔最低佣金(元·不免5)'],
-                  ['holdings','持仓代码(逗号分隔)']];
+                  ['holdings','持仓代码(逗号分隔)'],
+                  ['trailing_stop','移动止损·启用(1=开,0=关)'],['trailing_mode','移动止损·模式(breakeven=保本/atr=跟踪)'],['trailing_trigger_pct','移动止损·触发涨幅%(保本模式)'],['trailing_atr_mult','移动止损·ATR倍数(跟踪模式)']];
   let html = `<div class="form"><b>评级与筛选阈值</b><br>`;
   for (const [k,label] of fields) html += `<label>${label}</label><input id="set_${k}" value="${esc(s[k]??'')}"><br>`;
   html += `<br><button class="btn" onclick="saveSettings()">保存</button> <span id="set-msg" style="margin-left:12px;font-size:12px;color:#16a34a"></span></div>
@@ -1255,7 +1256,7 @@ async function loadSettings() {
       <td><button class="btn ghost" onclick="delCode('${esc(jsq(c.code))}')">移除</button></td></tr>`).join('')+'</table>';
 }
 async function saveSettings(){
-  const keys=['thr_full_score','thr_full_conf','thr_full_rr','thr_light_score','thr_light_rr','screen_amount_min','screen_top_n','auction_open_lo','auction_open_hi','auction_vol_ratio','comm_rate','comm_min','holdings','price_min','price_max','fmv_min','fmv_max','turnover_min','turnover_max'];
+  const keys=['thr_full_score','thr_full_conf','thr_full_rr','thr_light_score','thr_light_rr','screen_amount_min','screen_top_n','auction_open_lo','auction_open_hi','auction_vol_ratio','comm_rate','comm_min','holdings','price_min','price_max','fmv_min','fmv_max','turnover_min','turnover_max','trailing_stop','trailing_mode','trailing_trigger_pct','trailing_atr_mult'];
   const body={}; keys.forEach(k=>{ const el=document.getElementById('set_'+k); body[k]=el?el.value:''; });
   const msg = document.getElementById('set-msg');
   if (msg) msg.textContent = '';

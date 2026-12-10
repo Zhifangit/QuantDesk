@@ -210,6 +210,46 @@ def test_hot_stock_not_full_position():
     assert f['pos_in_60d'] > 0.8
 
 
+def test_trailing_stop_breakeven():
+    """移动止损-保本模式：触发线前不动，触发后抬到成本价，且棘轮不回退"""
+    # 未触发：最高 10.3 < 触发线 10.5（成本10、5%）→ 保持原止损
+    eff, raised, info = engine.trailing_stop(
+        entry_px=10.0, base_sl=9.0, high_since=10.3, cur_px=10.2, atr_N=0.5,
+        mode='breakeven', trigger_pct=5.0)
+    assert eff == 9.0 and raised is False
+    # 触发：最高 10.6 ≥ 10.5 → 止损抬到成本 10.0
+    eff, raised, info = engine.trailing_stop(
+        entry_px=10.0, base_sl=9.0, high_since=10.6, cur_px=10.1, atr_N=0.5,
+        mode='breakeven', trigger_pct=5.0)
+    assert eff == 10.0 and raised is True and '保本' in info
+    # 棘轮：价格回落到 9.8 但最高价已触触发线 → 仍生效（不因回落而解除）
+    eff, raised, info = engine.trailing_stop(
+        entry_px=10.0, base_sl=9.0, high_since=10.6, cur_px=9.8, atr_N=0.5,
+        mode='breakeven', trigger_pct=5.0)
+    assert eff == 10.0 and raised is True
+
+
+def test_trailing_stop_atr_mode():
+    """移动止损-ATR跟踪模式：止损=最高-mult×ATR，只上移不下移"""
+    # 最高 12、ATR 0.5、mult 1.6 → 跟踪线 11.2 > 原止损 9 → 上移
+    eff, raised, info = engine.trailing_stop(
+        entry_px=10.0, base_sl=9.0, high_since=12.0, cur_px=11.5, atr_N=0.5,
+        mode='atr', atr_mult=1.6)
+    assert abs(eff - 11.2) < 1e-6 and raised is True
+    # 跟踪线低于原止损（最高价回落）→ 保持原止损不下移
+    eff, raised, info = engine.trailing_stop(
+        entry_px=10.0, base_sl=9.0, high_since=9.5, cur_px=9.3, atr_N=0.5,
+        mode='atr', atr_mult=1.6)
+    assert eff == 9.0 and raised is False
+
+
+def test_trailing_stop_edge():
+    """移动止损-边界：输入不全返回 None"""
+    assert engine.trailing_stop(0, 9.0, 10.0, 10.0, 0.5)[0] is None
+    assert engine.trailing_stop(10.0, None, 10.0, 10.0, 0.5)[0] is None
+    assert engine.trailing_stop(10.0, 9.0, None, None, None, mode='atr')[0] == 9.0
+
+
 if __name__ == '__main__':
     n = 0
     for name, fn in sorted(globals().items()):

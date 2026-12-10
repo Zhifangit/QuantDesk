@@ -356,6 +356,57 @@ def price_zones(f):
                 target_pct=round((tp1 / close - 1) * 100, 2))
 
 
+def trailing_stop(entry_px, base_sl, high_since, cur_px, atr_N,
+                 mode='breakeven', trigger_pct=5.0, atr_mult=1.6):
+    """移动止损（老大 12-10 钦定）：持仓走对后把止损上移，保护利润。
+
+    背景：系统止损是静态的（信号时点 close - 1.6×ATR），设计口径 1~5 日波段。
+    老大诉求：怕「涨不到止盈位还一直拿着、跌破成本价才跑路」→ 分阶段移动：
+    - breakeven 模式（默认）：涨幅达 trigger_pct% 后，止损抬到成本价 entry_px
+      （锁定「不亏」；触发前仍用原止损给呼吸空间，避免被正常回调洗出去）
+    - atr 模式：止损 = 入场以来最高价 - atr_mult×ATR，只上移不下移（锁利润、让利润奔跑）
+    返回 (effective_sl, raised, info)；输入不全返回 (None, False, '')。
+    注：high_since 用 kline 的 MAX(high)；合成 bar 的 high=当时现价，盘中冲高回落
+    可能未完整捕捉（数据层限制，非逻辑 bug）。
+    """
+    try:
+        entry_px = float(entry_px)
+        base_sl = float(base_sl)
+    except (TypeError, ValueError):
+        return None, False, ''
+    if entry_px <= 0 or base_sl <= 0:
+        return None, False, ''
+    if str(mode).lower() == 'atr':
+        try:
+            high_since = float(high_since)
+            atr_N = float(atr_N)
+        except (TypeError, ValueError):
+            return base_sl, False, ''
+        if high_since <= 0 or atr_N <= 0:
+            return base_sl, False, ''
+        eff = max(base_sl, high_since - atr_mult * atr_N)
+        raised = eff > base_sl + 1e-9
+        info = (f'ATR跟踪：最高 {high_since:.2f} − {atr_mult}×ATR → 止损 {eff:.2f}'
+                if raised else '')
+        return eff, raised, info
+    # breakeven 模式（默认）：触发线 = 成本 × (1 + trigger_pct%)
+    trigger_px = entry_px * (1.0 + trigger_pct / 100.0)
+    try:
+        hs = float(high_since) if high_since else float(cur_px)
+    except (TypeError, ValueError):
+        hs = float(cur_px) if cur_px else 0.0
+    if hs and hs >= trigger_px:
+        eff = max(base_sl, entry_px)
+        raised = eff > base_sl + 1e-9
+        if raised:
+            info = (f'保本锁定：涨幅已达 {trigger_pct}% 触发线({trigger_px:.2f})，'
+                    f'止损抬至成本 {entry_px:.2f}')
+        else:
+            info = f'已达触发线但成本 {entry_px:.2f} ≤ 原止损 {base_sl:.2f}，无需上移'
+        return eff, raised, info
+    return base_sl, False, ''
+
+
 LEVEL_COLORS = {'满仓猛干': '#16a34a', '轻仓尝试': '#ca8a04', '观望': '#6b7280', '立即止损': '#dc2626'}
 
 
