@@ -84,24 +84,13 @@ def time_adjusted_vr(amount_now, avg_amount_5d, now=None):
     return round((amount_now / avg_amount_5d) / frac, 2)
 
 
-def _spot_map():
-    try:
-        import akshare as ak
-        import datalayer
-        df = datalayer._call(ak.stock_zh_a_spot, 40)
-    except Exception:
-        return {}
-    out = {}
-    for r in df.rename(columns=str.lower).itertuples(index=False):
-        raw = str(getattr(r, '代码', ''))
-        c = raw[2:8] if raw[:2] in ('sh', 'sz', 'bj') else raw[:6]
-        try:
-            out[c] = {'price': float(getattr(r, '最新价', 0) or 0),
-                      'pct': float(getattr(r, '涨跌幅', 0) or 0),
-                      'amount': float(getattr(r, '成交额', 0) or 0)}   # 量能维度（B 方案）
-        except Exception:
-            continue
-    return out
+def _spot_map(db=None):
+    """v4/A4：改读缓存快照（竞价/再评估/重筛共用，避免一次页面加载拉两遍全市场）"""
+    import datalayer
+    if db is None:
+        with datalayer.qdb.db_ctx() as _d:
+            db = _d
+    return datalayer.spot_map_cached(db)
 
 
 def reassess_all(db, progress=None):
@@ -141,7 +130,7 @@ def reassess_all(db, progress=None):
                 pass
         return code
     names = {c['code']: (c.get('name') or _nm(c['code'])) for c in hot}
-    spot = _spot_map() if hot else {}
+    spot = _spot_map(db) if hot else {}
     def judge(c):
         code = c['code']
         row = dict(code=code, name=names.get(code, code), level=c['level'],

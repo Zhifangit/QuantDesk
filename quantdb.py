@@ -70,6 +70,8 @@ CREATE TABLE IF NOT EXISTS ind_member(
 CREATE TABLE IF NOT EXISTS sna_daily(
   date TEXT, board TEXT, pct REAL, leader TEXT, PRIMARY KEY(date, board));
 CREATE TABLE IF NOT EXISTS bench_daily(date TEXT PRIMARY KEY, close REAL);
+CREATE TABLE IF NOT EXISTS auction_hist(code TEXT, date TEXT, amount REAL,
+  PRIMARY KEY(code, date));
 CREATE TABLE IF NOT EXISTS sim_pos(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   code TEXT, name TEXT, buy_date TEXT, buy_price REAL, shares INT, cost REAL,
@@ -329,6 +331,12 @@ def _migrate(c):
                 c.execute(f'ALTER TABLE screen_picks ADD COLUMN {name} {typ}')
             except Exception:
                 pass
+    # auction_hist 竞价额历史（v4/A2：竞价量能基准=前日竞价额）——建表即可，无旧数据迁移
+    try:
+        c.execute('CREATE TABLE IF NOT EXISTS auction_hist(code TEXT, date TEXT, amount REAL, '
+                  'PRIMARY KEY(code, date))')
+    except Exception:
+        pass
     # ledger 分数快照列（v4：结论 upsert 改写分数时，台账样本不被污染）
     try:
         if 'score_raw' not in _cols(c, 'ledger'):

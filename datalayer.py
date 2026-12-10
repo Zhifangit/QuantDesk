@@ -575,6 +575,47 @@ def finalize_today_from_tencent(db, force=False):
 
 
 _LAST_SNAP = {'ts': 0.0, 'tag': ''}
+_SNAP_MAP_CACHE = {'ts': 0.0, 'map': None}
+
+
+def spot_map_cached(db, ttl=60):
+    """全市场快照的进程内缓存读取（v4/A4）：竞价/再评估/重筛共用，避免一次页面加载拉两遍全市场。
+
+    读 spot 表（刚被 spot_snapshot 刷过）；表内无数据或过期则现拉一次。返回 {code:{price,pct,amount}}。
+    """
+    import time as _t
+    c = _SNAP_MAP_CACHE
+    if c['map'] and (_t.time() - c['ts']) < ttl:
+        return c['map']
+    try:
+        rows = db.execute('SELECT code,price,pct,amount FROM spot WHERE price>0').fetchall()
+        m = {r['code']: dict(price=float(r['price'] or 0), pct=float(r['pct'] or 0),
+                             amount=float(r['amount'] or 0)) for r in rows}
+        if m:
+            c.update({'ts': _t.time(), 'map': m})
+            return m
+    except Exception:
+        pass
+    # 表空/异常 → 现拉一次并回填缓存
+    try:
+        import akshare as ak
+        df = _call(ak.stock_zh_a_spot, 40).rename(columns=str.lower)
+        m = {}
+        for r in df.itertuples(index=False):
+            raw = str(getattr(r, '代码', '') or '')
+            code = raw[2:8] if raw[:2] in ('sh', 'sz', 'bj') else raw[:6]
+            if not (len(code) == 6 and code.isdigit()):
+                continue
+            try:
+                m[code] = dict(price=float(getattr(r, '最新价', 0) or 0),
+                               pct=float(getattr(r, '涨跌幅', 0) or 0),
+                               amount=float(getattr(r, '成交额', 0) or 0))
+            except Exception:
+                continue
+        c.update({'ts': _t.time(), 'map': m})
+        return m
+    except Exception:
+        return c['map'] or {}
 
 
 def _snap_tag():
