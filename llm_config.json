@@ -10,6 +10,11 @@
   "_providers_说明": "按数组顺序降级：每个供应商是独立限流池，一个 429 不会连累另一个。api_key 留占位符的供应商会被自动跳过，不会去撞 401。",
   "providers": [
     {
+      "name": "本地基座",
+      "url": "http://127.0.0.1:8080/v1/chat/completions",
+      "models": ["qwen4-35b-a3b"]
+    },
+    {
       "name": "DeepSeek",
       "url": "https://api.deepseek.com/chat/completions",
       "models": [
