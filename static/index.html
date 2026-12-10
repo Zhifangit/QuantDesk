@@ -352,7 +352,7 @@ async function loadAuction(force) {
   let html = '';
   if (win) html += `<div style="background:#fee2e2;border:1px solid #fca5a5;color:#991b1b;border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:13px;font-weight:600">⛔ ${esc(d.window_msg||'当前不在竞价可交易时段')}</div>`;
   html += `<div class="toolbar"><button class="btn" onclick="loadAuction(true)">🕘 ${d.cached?'重新验真':'验真竞价'}</button> <span style="margin-left:10px">🕐 数据时点 ${esc(d.now||'')}${d.cached?'（今日缓存）':''} · 对象：自选+最新筛选的满仓/轻仓标的 · 大盘情绪: 涨${se.up!=null?num(se.up):'?'}/跌${se.down!=null?num(se.down):'?'}，近跌停${se.limit_down!=null?num(se.limit_down):'?'}家 → <b>${esc(se.mood||'?')}</b> · 规则：高开2%~7%且放量，或回踩进买区 → 出手</span></div>
-  <table><tr><th>标的</th><th>结论</th><th>前收</th><th>竞价价</th><th>竞价涨幅</th><th>竞价量/前日额</th><th>判定</th><th>说明</th></tr>`;
+  <table><tr><th>标的</th><th>结论</th><th>前收</th><th>竞价价</th><th>竞价涨幅</th><th>竞价量/前日竞价额</th><th>判定</th><th>说明</th></tr>`;
   for (const r of d.rows) {
     const nm = (r.name&&r.name.trim())?r.name:r.code;
     const gapN = r.gap_pct!=null ? Number(r.gap_pct) : null;
@@ -953,13 +953,15 @@ async function openDetail(code) {
       <span style="width:20px;font-weight:800;color:${ok?'#16a34a':'#dc2626'}">${ok?'✓':'✗'}</span>
       <span style="color:#374151">${txt}</span></div>`;
     const full = raw >= tFS && vw === '乐观' && conf >= tFC && rk <= 0.55 && rrn >= tFR && mkt > -6;
-    const light = (vw === '乐观' || raw >= tLS) && (rrn >= tLR || rrz >= 1.4);
+    // v4 修：轻仓闸与后端 final_level 同口径——必须 raw≥轻仓线 + 赔率闸（乐观单点开门已删）；
+    // 回踩赔率阈值用 RR_ZONE_ACTION=2.0（旧版硬编码 1.4 与后端漂移）。
+    const light = raw >= tLS && (rrn >= tLR || rrz >= 2.0);
     derHtml = secH('🎨 四色推导') +
       g(raw >= tLS, `分数闸：原始分 <b>${fmt(raw,1)}</b> · 轻仓线${tLS} ${raw>=tLS?'过':'不过'} / 满仓线${tFS} ${raw>=tFS?'过':'不过'}`) +
-      g(vw === '乐观', `观点闸：basalt=<b>${esc(vw)}</b>（满仓/轻仓加成需乐观）`) +
+      g(vw === '乐观', `观点闸：basalt=<b>${esc(vw)}</b>（仅满仓需乐观；轻仓吃分数+赔率）`) +
       g(conf >= tFC, `信心闸：<b>${Math.round(conf)}%</b> ≥${tFC}（仅满仓看）`) +
       g(rk <= 0.55, `风险闸：风险分 <b>${fmt(rk)}</b> ≤0.55（仅满仓看）`) +
-      g(rrn >= tFR || rrz >= 1.4, `赔率闸：现价赔率 <b>${fmt(rrn)}</b> ≥${tFR}满仓 / ≥${tLR}轻仓（回踩${fmt(rrz)}≥1.4 也算）`) +
+      g(rrn >= tFR || rrz >= 2.0, `赔率闸：现价赔率 <b>${fmt(rrn)}</b> ≥${tFR}满仓 / ≥${tLR}轻仓（回踩${fmt(rrz)}≥2.0 也算）`) +
       g(mkt > -6, `大盘闸：大盘因子 <b>${fmt(mkt, 1)}</b> > -6（≤-6 时不给满仓）`) +
       (vw === '悲观' ? `<div style="margin-top:2px;font-size:12.5px;font-weight:700;color:#dc2626">⛔ 悲观覆盖：basalt悲观 → 降为观望（持仓只提示减仓，止损以价格为准）</div>` : '') +
       (ov?.conf_band && num(ov.conf_band[1]) < 70 ? `<div style="margin-top:2px;font-size:12.5px;font-weight:700;color:#b45309">🚦 机器档位闸：档位上限 ${num(ov.conf_band[1])} &lt;70 → 不给满仓</div>` : '') +
@@ -1237,7 +1239,7 @@ async function loadSettings() {
                   ['price_min','筛选·股价下限(元)'],['price_max','筛选·股价上限(元)'],
                   ['fmv_min','筛选·流通市值下限(亿)'],['fmv_max','筛选·流通市值上限(亿)'],
                   ['turnover_min','筛选·换手率下限%'],['turnover_max','筛选·换手率上限%'],
-                  ['auction_open_lo','竞价·高开达标线%'],['auction_open_hi','竞价·追高上限%'],['auction_vol_ratio','竞价·量能达标%(占前日额)'],
+                  ['auction_open_lo','竞价·高开达标线%'],['auction_open_hi','竞价·追高上限%'],['auction_vol_ratio','竞价·量能达标倍率(今日竞价额/前日竞价额)'],
                   ['reassess_vr30','重估·量能达标倍率(8=1.0倍)'],
                   ['ledger_pos_amount','台账·单仓金额(元,费用口径)'],
                   ['comm_rate','费用·佣金率(万一=0.0001)'],['comm_min','费用·单笔最低佣金(元·不免5)'],

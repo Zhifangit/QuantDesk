@@ -33,8 +33,6 @@ def cmd_check(db):
           f'{db.execute("SELECT COUNT(DISTINCT code) FROM kline").fetchone()[0]} 只')
     spots = db.execute('SELECT COUNT(*) FROM spot').fetchone()[0]
     print(f'  spot: {spots} 行  最新: {db.execute("SELECT MAX(ts) FROM spot").fetchone()[0]}')
-    rows = db.execute('SELECT status, COUNT(*) n FROM conclusions GROUP BY status').fetchall() \
-        if False else None
     print(f'  结论: {db.execute("SELECT COUNT(*) FROM conclusions").fetchone()[0]} 条 '
           f'(前视 {db.execute("SELECT COUNT(*) FROM conclusions WHERE lookahead=1").fetchone()[0]})')
     print(f'  台账: {db.execute("SELECT COUNT(*) FROM ledger").fetchone()[0]} 行 '

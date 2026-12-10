@@ -159,7 +159,15 @@ def refetch(db, n=8):
 
 def sync_industry(db):
     """A股行业板块涨跌（同花顺90板块，新浪49板块兜底）→ ind_daily"""
+    # v4 修（P0-8 同类）：板块数据是「最近收盘」的，凌晨/盘前跑批时不能打日历今天标签；
+    # 改用 K 线最新数据日（与 sync_industry_members 同口径）。
     today = datetime.date.today().isoformat()
+    try:
+        _lt = db.execute('SELECT MAX(date) FROM kline').fetchone()[0]
+        if _lt:
+            today = str(_lt)[:10]
+    except Exception:
+        pass
     try:
         import akshare as ak
         import datalayer

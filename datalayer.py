@@ -115,7 +115,6 @@ def normalize_splits(rows, code=None):
         best = min(SPLIT_RATIOS, key=lambda x: abs(r - x))
         if abs(r - best) > 0.03:      # 只接受贴近标准拆分比例（10送X/10转X）的跳变
             continue
-            continue
         for j in range(i):
             factors[j] *= r
     changed = any(abs(f - 1.0) > 1e-9 for f in factors)
@@ -212,7 +211,7 @@ def fetch_kline_tencent(code, count=400, timeout=15):
     """
     import json as _json
     import urllib.request as _ur
-    sym = ('sh' if code[0] == '6' else 'sz') + code
+    sym = market_prefix(code) + code
     req = _ur.Request(TENCENT_KLINE.format(sym=sym, n=int(count)),
                       headers={'User-Agent': 'Mozilla/5.0'})
     raw = _ur.urlopen(req, timeout=timeout).read().decode('utf-8', 'ignore')
