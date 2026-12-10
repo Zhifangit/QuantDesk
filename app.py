@@ -37,6 +37,7 @@ import screener
 import ledger as ledger_mod
 import auction as auction_mod
 import reassess as reassess_mod
+import signals
 
 # ---------------- 日志 ----------------
 os.makedirs(os.path.join(BASE, 'data'), exist_ok=True)
@@ -145,6 +146,10 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
             # v3 审计修（P2-15）：加分后封顶 100——quant_score 封顶 100，+1 后旧版可达 101 越界。
             f['score_raw'] = min(100.0, (f.get('score_raw') or 0) + 1.0)
             f['score'] = f['score_raw']
+            # v8：记录 EPS 软加分，保证 四维合计+EPS = score_raw（看板/复盘可对账）
+            f['eps_bonus'] = 1.0
+            if isinstance(f.get('score_detail'), dict):
+                f['score_detail']['eps_bonus'] = 1.0
     except Exception:
         pass
     # v4 修：综合分必须基于 score_raw（含 EPS 软加分），与 screener 口径一致；
@@ -218,9 +223,8 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
     if _view_note:
         _log(f'{code}: {_view_note}')
     # 过热降级（保持 v1 规则，但落库标记，不再只写在 rationale 里）
-    chg20 = f.get('chg20') or 0
-    # v4/B1：过热阈值统一 RSI6≥80（原 85 对轻仓太松）
-    overheat = f['rsi6'] >= 80 or f['pos_in_60d'] >= 0.95 or chg20 >= 25
+    # v8：过热判定收敛到 engine.is_overheat 唯一口径，理由列表用于注记文案
+    overheat, _oh_reasons = engine.is_overheat(f)
     overheat_note = ''
     # v3：ATR>6% 的票，8% 止损预算已经撑不住 1.6ATR（专家审计：高波动票止损必被噪声扫）
     # → 最多轻仓，不给满仓。
@@ -231,10 +235,10 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
         _atr_note = ''
     if level == '满仓猛干' and overheat:
         level = '轻仓尝试'
-        overheat_note = f'过热降级(RSI6={f["rsi6"]:.0f}/20日涨{chg20:.0f}%/60日位{f["pos_in_60d"]:.0%})'
+        overheat_note = f'过热降级({"/".join(_oh_reasons)})'
     elif level == '轻仓尝试' and overheat:
         level = '观望'
-        overheat_note = f'过热降观望(RSI6={f["rsi6"]:.0f}/20日涨{chg20:.0f}%/60日位{f["pos_in_60d"]:.0%})'
+        overheat_note = f'过热降观望({"/".join(_oh_reasons)})'
     # 操作建议：价格几何（zones.action）与评级合并成人话，避免出现"观望 + 现价可买"这种自相矛盾的展示
     action = z['action']
     if level == '立即止损':
@@ -735,10 +739,21 @@ def overview():
                 c['conf_band'] = None
                 c['conf_bands'] = None
                 c['conf_offband'] = 0
+            # v8：EPS 软加分透传到看板结论（四维合计+EPS = score_raw 对账用）
+            c['eps_bonus'] = feats.get('eps_bonus')
+        picks = qdb.get_picks(db)
+        try:   # v3：行业（申万一级近似）随榜单/结论下发，方便按行业挑票
+            _imap = qdb.industry_map(db, [c['code'] for c in concls] + [p['code'] for p in picks])
+            for c in concls:
+                c['industry'] = _imap.get(c['code'])
+            for p in picks:
+                p['industry'] = _imap.get(p['code'])
+        except Exception:
+            pass
         warn = [i for i in dq if i['level'] in ('error', 'warn')]
         notice = '；'.join(f'{i["title"]}' for i in warn[:3]) if warn else ''
         return JSONResponse(dict(
-            conclusions=concls, watchlist=qdb.watchlist(db), picks=qdb.get_picks(db),
+            conclusions=concls, watchlist=qdb.watchlist(db), picks=picks,
             colors=engine.LEVEL_COLORS, running=STATE['running'], started_at=STATE['started_at'],
             last_run=STATE['last_run'], log=STATE['log'][-30:],
             latest_trade_date=lt, data_quality=dq, risk_notice=notice,
@@ -758,6 +773,10 @@ def kline(code):
         if f:
             try:
                 f['rs'] = rs_rating(db, code)
+            except Exception:
+                pass
+            try:
+                f['industry'] = qdb.industry_of_code(db, code)
             except Exception:
                 pass
             try:
@@ -864,31 +883,34 @@ def _live_px_overwrite(out):
             v = live.get(str(r.get('code') or ''))
             if v:
                 r['px'], r['pct'] = v[0], v[1]
-        # v2.1：覆写现价后必须重算等级，否则缓存页会出现「现价已越沿、等级仍是轻仓」
+        # v5：覆写现价后统一走 signals.price_verdict 重算（gates_ok=False，保守）；
+        # 仅在判定给出「止损/越沿/买区内弱势」问题时降档并追加说明，强势区上半部不动。
         for r in rows:
-            px, bhi, slv, blo = r.get('px'), r.get('buy_hi'), r.get('sl'), r.get('buy_lo')
+            px = r.get('px')
             if not px:
                 continue
+            _v = signals.price_verdict(r.get('level'), px,
+                                       buy_lo=r.get('buy_lo'), buy_hi=r.get('buy_hi'),
+                                       sl=r.get('sl'), tp1=r.get('tp1'),
+                                       pct=r.get('pct') or 0, gates_ok=False)
+            _tag = _v['tag']
+            if _tag not in ('stop', 'over_buy', 'zone_weak'):
+                continue
+            r['level'] = _v['verdict']
+            r['action'] = _v['action']
             det = r.get('detail') or ''
-            pct = r.get('pct') or 0
-            if slv and px <= slv:
-                if r.get('level') != '立即止损':
-                    r['level'] = '立即止损'
-                    r['detail'] = det + f' · ⛔实时现价{px}破止损{slv}'
-            elif bhi and px >= bhi and r.get('level') in ('满仓猛干', '轻仓尝试') \
-                    and '越买区上沿' not in det:
-                r['level'] = '轻仓尝试'
-                r['detail'] = det + f' · ⚠实时现价{px}越买区上沿{bhi}，追高降档'
-            # v4 修（D2）：买区内弱势封顶轻仓——与 _deep/盘中重估同口径；
-            # 旧版漏了这条 → 缓存页可能出现「现价下跌/下半部却仍满仓」的残留。
-            elif blo and bhi and bhi > blo and blo <= px <= bhi \
-                    and r.get('level') in ('满仓猛干', '轻仓尝试') \
-                    and (pct <= 0 or (px - blo) / (bhi - blo) < 0.5) \
-                    and '封顶轻仓' not in det:
-                r['level'] = '轻仓尝试'
-                _zp = (px - blo) / (bhi - blo) * 100
-                _why = '今日下跌未企稳' if pct <= 0 else f'仍在买区下半部({_zp:.0f}%)'
-                r['detail'] = det + f' · ⚠{_why}，封顶轻仓（与再评估同口径）'
+            if _tag == 'stop':
+                if '破止损' not in det:
+                    r['detail'] = det + f' · ⛔实时现价{px}破止损{r.get("sl")}'
+            elif _tag == 'over_buy':
+                if '越买区上沿' not in det:
+                    r['detail'] = det + f' · ⚠实时现价{px}越买区上沿{r.get("buy_hi")}，追高降档'
+            else:
+                if '封顶轻仓' not in det:
+                    _zp = signals.zone_pos(px, r.get('buy_lo'), r.get('buy_hi')) * 100
+                    _why = ('今日下跌未企稳' if (r.get('pct') or 0) <= 0
+                            else f'仍在买区下半部({_zp:.0f}%)')
+                    r['detail'] = det + f' · ⚠{_why}，封顶轻仓（与再评估同口径）'
     except Exception:
         pass
     return out
@@ -928,6 +950,11 @@ def rescreen_api(refresh: int = 0):
                 'SELECT code FROM screen_picks WHERE date=?', (latest,))}
         import concurrent.futures as _cf
 
+        # 重筛=盘中口径，量能阈值与盘中重估一致
+        _vr_set = qdb.get_number(db, 'reassess_vr30', 8)
+        _vr_ok = max(0.6, min(2.5, _vr_set / 8.0))
+        _vr_strong = round(_vr_ok * 1.5, 2)
+
         def _deep(p):
             out = dict(code=p['code'], name=p['name'], score=round(p['score'], 1),
                        px=p.get('price'), pct=round(p['pct'], 2), dup=int(p['code'] in dupset),
@@ -951,6 +978,7 @@ def rescreen_api(refresh: int = 0):
             out['detail'] = detail
             try:
                 d2 = qdb.get_conn()
+                _thr_full = qdb.get_number(d2, 'thr_full_score', 85)
                 a = None
                 try:
                     a = score_and_level(d2, p['code'], p['name'], 'stock',
@@ -976,25 +1004,33 @@ def rescreen_api(refresh: int = 0):
                                score_raw=a['features']['score_raw'],
                                score_adj=a['features']['score_adj'],
                                rationale=(a['basalt'].get('rationale') or '')[:220])
-                # 盘中现价矩阵（老大 12-09：越沿还显示满仓=追高）：与盘中重估同口径
-                px_, bhi_, slv_, blo_ = out.get('px'), out.get('buy_hi'), out.get('sl'), out.get('buy_lo')
-                pct_ = out.get('pct') or 0
-                if px_ and bhi_ and px_ >= bhi_ and out['level'] in ('满仓猛干', '轻仓尝试'):
-                    out['level'] = '轻仓尝试'
-                    out['detail'] += f' · ⚠现价{px_}越买区上沿{bhi_}，追高降档'
-                elif px_ and slv_ and px_ <= slv_:
-                    out['level'] = '立即止损'
-                    out['detail'] += f' · ⛔现价{px_}破止损线{slv_}'
-                # v3.1（12-10 老大钦定）：与盘中重估对齐——买区内弱势（下跌未企稳/下半部）封顶轻仓。
-                # 此前只有再评估有这条规则、重筛没有 → 中科曙光同刻满仓 vs 轻仓两个结论。
-                # （再评估的「放量下跌→观望」细分依赖时点修正量能，重筛此处不复刻，只封顶轻仓）
-                elif px_ and blo_ and bhi_ and bhi_ > blo_ and blo_ <= px_ <= bhi_ \
-                        and out['level'] in ('满仓猛干', '轻仓尝试') \
-                        and (pct_ <= 0 or (px_ - blo_) / (bhi_ - blo_) < 0.5):
-                    out['level'] = '轻仓尝试'
-                    _zp = (px_ - blo_) / (bhi_ - blo_) * 100
-                    _why = '今日下跌未企稳' if pct_ <= 0 else f'仍在买区下半部({_zp:.0f}%)'
-                    out['detail'] += f' · ⚠{_why}，封顶轻仓（与再评估同口径）'
+                # v5：统一价格判定走 signals.price_verdict（与盘中重估/竞价同口径）；
+                # gates_ok 按盘后闸门：score_raw>=thr_full_score、机器档位上沿>=70、大盘>-6 且未过热。
+                px_ = out.get('px')
+                if a and px_:
+                    _feat = a['features']
+                    _band = _feat.get('conf_band') or (None, None, '')
+                    _band_hi = _band[1] if isinstance(_band, (list, tuple)) and len(_band) > 1 else None
+                    _mkt = (_feat.get('factors') or {}).get('mkt')
+                    _overheat = ((_feat.get('rsi6') or 0) >= 80
+                                 or (_feat.get('pos_in_60d') or 0) >= 0.95
+                                 or (_feat.get('chg20') or 0) >= 25)
+                    # 三模块唯一口径：分数/机器档位/大盘/过热 统一由 engine.full_gates 判定
+                    _f2 = dict(_feat)
+                    _f2['score_raw'] = _feat.get('score_raw') or 0
+                    _f2['mkt_adj'] = (_feat.get('factors') or {}).get('mkt')
+                    _gates_ok = engine.full_gates(_f2, _thr_full)
+                    _v = signals.price_verdict(out['level'], px_,
+                                               buy_lo=z['buy_lo'], buy_hi=z['buy_hi'],
+                                               sl=z['sl'], tp1=z['tp1'],
+                                               pct=out.get('pct') or 0,
+                                               vr=p.get('vol_ratio'),
+                                               vr_ok=_vr_ok, vr_strong=_vr_strong,
+                                               gates_ok=_gates_ok)
+                    out['level'] = _v['verdict']
+                    out['action'] = _v['action']
+                    if _v.get('reasons'):
+                        out['detail'] += ' · ' + '；'.join(_v['reasons'])
             except Exception as e:
                 out['detail'] += f'（深析失败 {str(e)[:40]}）'
             return out
@@ -1454,14 +1490,31 @@ def run_reset():
 
 @app.post('/api/watchlist')
 def wl_add(body: dict = Body(...)):
-    code = str(body.get('code', '')).strip()
-    if not (code.isdigit() and len(code) == 6):
-        return JSONResponse(dict(ok=False, msg='代码需为 6 位数字'), status_code=400)
-    name = str(body.get('name', '') or '')[:32]
-    cat = body.get('category') or ('etf' if code.startswith(datalayer.ETF_PREFIX) else 'stock')
+    # v3：支持「6 位代码 / sh600000 / 股票名称」三种输入（名称可用简称模糊匹配）
+    raw = str(body.get('code') or body.get('q') or body.get('name') or '').strip()
+    name_in = str(body.get('name', '') or '').strip()[:32]
+    if not raw:
+        return JSONResponse(dict(ok=False, msg='请输入股票代码或名称'), status_code=400)
     with qdb.db_ctx() as db:
+        code, res_name, cands = qdb.resolve_code(db, raw)
+        if cands:
+            return JSONResponse(dict(ok=False, msg='名称匹配到多只，请补充完整名称或直接输代码',
+                                     candidates=[dict(code=c, name=n) for c, n in cands]),
+                                status_code=400)
+        if not code:
+            return JSONResponse(dict(ok=False, msg=f'找不到「{raw}」，请检查名称或输 6 位代码'),
+                                status_code=400)
+        name = name_in or res_name
+        if not name:      # 只输代码时自动补名称
+            try:
+                r = db.execute('SELECT name FROM spot WHERE code=?', (code,)).fetchone()
+                if r and r['name']:
+                    name = str(r['name'])[:32]
+            except Exception:
+                pass
+        cat = body.get('category') or ('etf' if code.startswith(datalayer.ETF_PREFIX) else 'stock')
         qdb.add_code(db, code, name, cat)
-    return JSONResponse(dict(ok=True))
+    return JSONResponse(dict(ok=True, code=code, name=name))
 
 
 @app.delete('/api/watchlist/{code}')

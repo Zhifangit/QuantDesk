@@ -99,17 +99,17 @@ CREATE TABLE IF NOT EXISTS ledger(
 """
 
 DEFAULT_SETTINGS = {
-    'thr_full_score': '85',   # v2.2：量能维补满 25、满分回到 100 后同步重校（≈旧 80/93 分位）
+    'thr_full_score': '82',   # v2.2：量能维补满 25、满分回到 100 后同步重校（≈旧 80/93 分位）
     'thr_full_conf': '70',
-    'thr_light_score': '65',  # 旧 60/93≈64.5% → 65/100
+    'thr_light_score': '60',  # 旧 60/93≈64.5% → 65/100
     'thr_full_rr': '1.4',        # 满仓：现价赔率线（v2 新增）
     'thr_light_rr': '0.9',       # 轻仓：现价赔率线（v2 新增）
     'screen_amount_min': '5',
     'screen_top_n': '10',
     'screen_ytd_max': '0',      # v2.2：现价/年内低点 上限（0=不限制；2=旧版"翻倍即剔除"）
-    'screen_big_day_min': '5',  # v3：20日内需有单日≥该幅度大阳（0=关闭，避免误杀强势慢票）
-    'pos_full_pct': '100',      # v3：满仓档对应仓位百分比（仅展示/仓位建议用）
-    'pos_light_pct': '50',      # v3：轻仓档对应仓位百分比
+    'screen_big_day_min': '0',  # v3.0：默认关闭（硬过滤会误杀强势慢票，交给评分排序）
+    'pos_full_pct': '100',      # 满仓档 = 单票全仓（只买这一支，12-11 老大确认）
+    'pos_light_pct': '50',      # 轻仓档 = 单票半仓
                                 # 与 RS/趋势因子方向冲突，默认放行，交给 overheat 与 LLM 软降级
     'holdings': '603893,603236,603667',
     'auction_open_lo': '2.0',
@@ -395,6 +395,9 @@ def _migrate(c):
     try:
         c.execute("UPDATE settings SET value='85' WHERE key='thr_full_score' AND value='80'")
         c.execute("UPDATE settings SET value='65' WHERE key='thr_light_score' AND value='60'")
+        # v3.0：评分口径重构（四维去重）后按候选池分布重校：满仓≈P97、轻仓≈P75
+        c.execute("UPDATE settings SET value='82' WHERE key='thr_full_score' AND value='85'")
+        c.execute("UPDATE settings SET value='60' WHERE key='thr_light_score' AND value='65'")
     except Exception:
         pass
     # 迁移完成后才能建 updated_at 索引（旧表没有该列）
@@ -624,6 +627,113 @@ def get_eps(db, code):
     r = db.execute('SELECT eps FROM eps WHERE code=?', (code,)).fetchone()
     return r['eps'] if r else None
 
+
+
+def resolve_code(db, text):
+    """把用户输入（6 位代码 / 带 sh、sz、bj 前缀 / 股票名称）解析成 6 位代码。
+
+    返回 (code, name, candidates)：
+    - 成功：candidates=[]；
+    - 模糊名称命中多个：code=''，candidates=[(code,name),...] 供前端提示；
+    - 找不到：全空。
+    """
+    t = str(text or '').strip().replace(' ', '').replace('\u3000', '')
+    t = t.replace('，', ',').strip(',')
+    if len(t) == 8 and t[:2].lower() in ('sh', 'sz', 'bj') and t[2:].isdigit():
+        return t[2:], '', []
+    if t.isdigit() and len(t) == 6:
+        return t, '', []
+    if not t:
+        return '', '', []
+    for sql in ("SELECT code,name FROM codes WHERE name=?",
+                "SELECT code,name FROM spot WHERE name=?"):
+        try:
+            r = db.execute(sql, (t,)).fetchone()
+            if r:
+                return r['code'], (r['name'] or ''), []
+        except Exception:
+            pass
+    cands = {}
+    for tb in ('codes', 'spot'):
+        try:
+            for r in db.execute(f"SELECT code,name FROM {tb} WHERE name LIKE ? LIMIT 20",
+                                (f'%{t}%',)):
+                cands[r['code']] = r['name'] or ''
+        except Exception:
+            pass
+    if len(cands) == 1:
+        c, n = next(iter(cands.items()))
+        return c, n, []
+    if len(cands) > 1:
+        return '', '', sorted(cands.items())[:8]
+    return '', '', []
+
+
+_INDUSTRY_RULES = (
+    (('电气机械', '电力设备', '电源设备', '电池', '光伏', '风电'), '电力设备'),
+    (('专用设备', '通用设备', '机械', '仪器仪表', '自动化'), '机械设备'),
+    (('酒', '饮料', '食品', '农副食品', '乳'), '食品饮料'),
+    (('医药', '生物', '中药', '医疗'), '医药生物'),
+    (('计算机', '软件', '信息技术'), '计算机'),
+    (('通信', '电信'), '通信'),
+    (('电子', '半导体', '元器件'), '电子'),
+    (('汽车', '摩托车'), '汽车'),
+    (('化工', '化学', '化纤', '橡胶', '塑料'), '基础化工'),
+    (('有色', '金属', '黄金', '稀土'), '有色金属'),
+    (('钢铁',), '钢铁'),
+    (('煤炭',), '煤炭'),
+    (('石油', '油气'), '石油石化'),
+    (('建筑', '建材', '水泥'), '建筑装饰'),
+    (('房地产', '地产'), '房地产'),
+    (('家电', '家用电器', '白色家电'), '家用电器'),
+    (('纺织', '服装', '服饰'), '纺织服饰'),
+    (('轻工', '造纸', '包装', '家居'), '轻工制造'),
+    (('农牧', '养殖', '种植', '林业', '渔业', '农业'), '农林牧渔'),
+    (('交通', '运输', '航空', '航运', '港口', '物流', '铁路'), '交通运输'),
+    (('商贸', '零售', '贸易', '商业'), '商贸零售'),
+    (('社会服务', '旅游', '酒店', '餐饮', '教育'), '社会服务'),
+    (('传媒', '文化', '游戏', '广告', '影视'), '传媒'),
+    (('银行',), '银行'),
+    (('证券', '保险', '多元金融', '非银'), '非银金融'),
+    (('军工', '国防'), '国防军工'),
+    (('电力', '热力', '水务', '燃气', '公用事业'), '公用事业'),
+    (('环保',), '环保'),
+    (('美容', '化妆品'), '美容护理'),
+)
+
+
+def _ind_of_boards(boards):
+    boards = [b for b in (boards or []) if b]
+    for kws, name in _INDUSTRY_RULES:
+        if any(k in b for b in boards for k in kws):
+            return name
+    return '其他' if boards else '未分类'
+
+
+def industry_of_code(db, code):
+    """单只标的的行业信息：dict(ind=申万一级近似, boards=[原始板块])"""
+    try:
+        boards = [r['board'] for r in db.execute(
+            'SELECT board FROM ind_member WHERE code=?', (str(code),))]
+    except Exception:
+        boards = []
+    return dict(ind=_ind_of_boards(boards), boards=boards)
+
+
+def industry_map(db, codes):
+    """批量：{code: dict(ind=..., boards=[...])}"""
+    codes = [str(c) for c in codes if c]
+    if not codes:
+        return {}
+    board_map = {}
+    try:
+        ph = ','.join('?' * len(codes))
+        for r in db.execute(f'SELECT code, board FROM ind_member WHERE code IN ({ph})', codes):
+            board_map.setdefault(r['code'], []).append(r['board'])
+    except Exception:
+        pass
+    return {c: dict(ind=_ind_of_boards(board_map.get(c)), boards=board_map.get(c, []))
+            for c in codes}
 
 
 def add_code(db, code, name='', category='stock'):

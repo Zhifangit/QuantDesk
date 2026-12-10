@@ -30,7 +30,7 @@ import urllib.request
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.environ.get('QUANTDESK_LLM_CONFIG') or os.path.join(BASE_DIR, 'llm_config.json')
 
-PROMPT_VERSION = 'v7'
+PROMPT_VERSION = 'v8'
 FORMULA_MODEL = 'formula-v1'
 
 # 默认仍是本机的本地 basalt；llm_config.json 或环境变量可改成任意 OpenAI 兼容接口
@@ -357,7 +357,7 @@ def _fmt_features(code, name, f, recent):
         f"量比(今量/前5日均量): {f['vol_ratio']:.2f}  ATR20={f.get('atr_pct', 0):.2f}% "
         f"20日高{f['hi20']:.2f} 20日低{f['lo20']:.2f} 60日高{f['hi60']:.2f}",
         f"位置: 60日区间{f.get('pos_in_60d', 0):.0%}  52周位置{f.get('pos_in_250d', 0):.0%} "
-        f"距52周高{f.get('dist_52w_hi', 0):+.1f}%",
+        f"距52周高{f.get('dist_52w_hi', 0):+.1f}%  20日涨幅{f.get('chg20', 0):+.1f}%",
         f"年内倍数(现价/年内低): {f.get('ytd_ratio') or '?'}x  "
         f"20日内≥5%大阳: {'有' if f.get('big_day_20') else '无'}",
         "近10日K线(日期:开/高/低/收/量):",

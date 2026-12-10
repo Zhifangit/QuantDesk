@@ -1,0 +1,101 @@
+# -*- coding: utf-8 -*-
+"""signals.price_verdict / zone_pos 纯函数测试（三模块重构：统一价格判定）"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import signals
+from signals import BUY_LEVELS, price_verdict, zone_pos
+
+VERDICTS = {'满仓猛干', '轻仓尝试', '观望', '立即止损'}
+BL, BH = 10.0, 12.0   # 买区 [10, 12)
+SL, TP = 9.0, 14.0    # 止损 / 第一止盈
+
+
+def _check(r):
+    assert set(r) == {'verdict', 'tag', 'action', 'reasons'}, r
+    assert r['verdict'] in VERDICTS, r
+    assert isinstance(r['reasons'], list) and r['reasons'], r
+    return r
+
+
+def test_zone_pos_basic_and_abnormal():
+    assert zone_pos(11.0, 10.0, 12.0) == 0.5
+    assert zone_pos(10.0, 10.0, 12.0) == 0.0
+    assert zone_pos(12.0, 10.0, 12.0) == 1.0
+    assert zone_pos(None, 10.0, 12.0) == 1.0      # 缺数据 → 1.0
+    assert zone_pos(11.0, 12.0, 10.0) == 1.0      # 区间颠倒 → 1.0
+    assert zone_pos(9.0, 10.0, 12.0) == 0.0       # 越下沿钳到 0
+
+
+def test_stop_buy_level():
+    r = _check(price_verdict('满仓猛干', 8.9, buy_lo=BL, buy_hi=BH, sl=SL))
+    assert r['verdict'] == '立即止损' and r['tag'] == 'stop'
+
+
+def test_stop_non_buy_level_and_holding():
+    r = _check(price_verdict('观望档', 8.9, buy_lo=BL, buy_hi=BH, sl=SL))
+    assert r['verdict'] == '观望' and r['tag'] == 'stop'
+    r2 = _check(price_verdict('轻仓尝试', 8.9, buy_lo=BL, buy_hi=BH, sl=SL, is_holding=True))
+    assert r2['verdict'] == '立即止损' and r2['tag'] == 'stop'
+
+
+def test_tp1_is_watch():
+    r = _check(price_verdict('满仓猛干', 14.5, buy_lo=BL, buy_hi=BH, sl=SL, tp1=TP))
+    assert r['verdict'] == '观望' and r['tag'] == 'tp1' and '止盈' in r['action']
+
+
+def test_over_buy_low_volume_is_watch():
+    r = _check(price_verdict('满仓猛干', 12.5, buy_lo=BL, buy_hi=BH, sl=SL, tp1=TP,
+                             pct=2.0, vr=0.8))
+    assert r['verdict'] == '观望' and r['tag'] == 'over_buy'
+
+
+def test_over_buy_strong_full_level_is_light():
+    r = _check(price_verdict('满仓猛干', 12.5, buy_lo=BL, buy_hi=BH, sl=SL, tp1=TP,
+                             pct=2.0, vr=2.0))
+    assert r['verdict'] == '轻仓尝试' and r['tag'] == 'over_buy'
+
+
+def test_zone_full_needs_gates():
+    r = _check(price_verdict('满仓猛干', 11.5, buy_lo=BL, buy_hi=BH, sl=SL, tp1=TP,
+                             pct=3.0, vr=2.0, gates_ok=True))
+    assert r['verdict'] == '满仓猛干' and r['tag'] == 'zone_full' and r['action'] == '现价可买'
+
+
+def test_zone_light_when_gates_fail():
+    r = _check(price_verdict('满仓猛干', 11.5, buy_lo=BL, buy_hi=BH, sl=SL, tp1=TP,
+                             pct=3.0, vr=2.0, gates_ok=False))
+    assert r['verdict'] == '轻仓尝试' and r['tag'] == 'zone_light'
+
+
+def test_zone_heavy_down_is_watch():
+    r = _check(price_verdict('满仓猛干', 10.5, buy_lo=BL, buy_hi=BH, sl=SL, tp1=TP,
+                             pct=-2.0, vr=2.0))
+    assert r['verdict'] == '观望' and r['tag'] == 'zone_heavy_down'
+
+
+def test_below_zone_is_watch():
+    r = _check(price_verdict('满仓猛干', 9.5, buy_lo=BL, buy_hi=BH, sl=SL, tp1=TP))
+    assert r['verdict'] == '观望' and r['tag'] == 'below_zone' and '取消计划' in r['action']
+
+
+def test_none_px_is_watch():
+    r = _check(price_verdict('满仓猛干', None, buy_lo=BL, buy_hi=BH, sl=SL))
+    assert r['verdict'] == '观望'
+
+
+def test_zone_weak_buy_level_is_light():
+    r = _check(price_verdict('轻仓尝试', 10.2, buy_lo=BL, buy_hi=BH, sl=SL, tp1=TP,
+                             pct=-0.5, vr=0.5))
+    assert r['verdict'] == '轻仓尝试' and r['tag'] == 'zone_weak'
+
+
+if __name__ == '__main__':
+    n = 0
+    for name, fn in sorted(globals().items()):
+        if name.startswith('test_') and callable(fn):
+            fn()
+            n += 1
+            print('PASS', name)
+    print(f'\n{n} 个用例全部通过')

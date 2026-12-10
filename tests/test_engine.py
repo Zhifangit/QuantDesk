@@ -143,7 +143,7 @@ def test_volume_dim_can_reach_25():
     f = dict(ma5=11, ma10=10.8, ma20=10.5, ma60=10, close=10.6, ma20_dev=3.0,
              dif=0.1, dea=0.05, macd_hist=0.1, hist_expand=True,
              rsi6=60, rsi12=62, rsi24=58,
-             vol_ratio=1.8, vol_ratio_prev=1.0, pct_chg=3.0, day_close_pos=0.9,
+             vol_ratio=1.8, vol_ratio_prev=1.0, pct_chg=3.0, day_close_pos=0.9, ma20_slope5=1.2,
              hi20=10.6, lo20=9.5, hi60=11, lo60=9, lo5=10,
              pos_in_60d=0.7, pos_in_250d=0.6, atr20=0.2, near_hi20=True)
     score, d = engine.quant_score(f)
@@ -168,7 +168,8 @@ def test_band_hi_veto_blocks_full_position():
     kw = dict(quant_score_v=95, basalt_view='乐观', confidence=80, risk=0.3,
               below_sl=False, rr_now=2.0)
     assert engine.final_level(**kw) == '满仓猛干'
-    assert engine.final_level(**kw, band_hi=84) == '满仓猛干'     # 档位 70~84 可满仓
+    assert engine.final_level(**kw, band_hi=84) == '轻仓尝试'    # 70~84 最多轻仓（v3.1）
+    assert engine.final_level(**kw, band_hi=85) == '满仓猛干'    # ≥85 才满仓
     assert engine.final_level(**kw, band_hi=39) == '观望'        # 档位 0~39 → 最多观望
     assert engine.final_level(**kw, band_hi=69) == '轻仓尝试'
 
@@ -251,6 +252,24 @@ def test_trailing_stop_edge():
     assert engine.trailing_stop(0, 9.0, 10.0, 10.0, 0.5)[0] is None
     assert engine.trailing_stop(10.0, None, 10.0, 10.0, 0.5)[0] is None
     assert engine.trailing_stop(10.0, 9.0, None, None, None, mode='atr')[0] == 9.0
+
+
+def test_is_overheat_and_full_gates():
+    """过热唯一口径 + 盘后满仓闸门：分数/档位/大盘/过热四条件"""
+    f = dict(rsi6=86, pos_in_60d=0.5, chg20=5, score_raw=90, conf_band=[85, 100], mkt_adj=0)
+    assert engine.is_overheat(f)[0] is True          # RSI6=86 ≥ 85 → 过热
+    f['rsi6'] = 60
+    f['pos_in_60d'] = 0.9
+    assert engine.is_overheat(f)[0] is False         # 三项都不达标
+    assert engine.full_gates(f) is True              # 分数90≥82、档位上限100≥70、大盘0>-6、未过热
+    f['mkt_adj'] = -7
+    assert engine.full_gates(f) is False             # 大盘 ≤ -6 → 闸门关闭
+
+
+def test_position_high_pos60_no_52w_points():
+    """60日位置≥95%（贴顶追高）时不给 52 周位置分"""
+    f = dict(close=10, hi20=10, ma20=9.5, ma20_dev=5, pos_in_250d=0.66, pos_in_60d=0.98)
+    assert engine.position_breakdown(f)['p_250'] == 0.0
 
 
 if __name__ == '__main__':

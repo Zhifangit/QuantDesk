@@ -15,7 +15,9 @@ v2
 """
 import datetime
 
+import engine
 import quantdb as qdb
+import signals
 
 WINDOW = ((9, 30), (11, 30)), ((13, 0), (15, 0))   # 盘中重估：现价实时评估，全交易时段有效（老大 12-09 改名同步）
 
@@ -111,6 +113,12 @@ def reassess_all(db, progress=None):
     vr_strong = round(vr_ok * 1.5, 2)
     thr_full_rr = qdb.get_number(db, 'thr_full_rr', 1.4)
     thr_full_score = qdb.get_number(db, 'thr_full_score', 85)
+    # 持仓集合（真实持仓设置 + 模拟盘在手持仓）：供 price_verdict 的 is_holding
+    holdings = set(x for x in (qdb.get_setting(db, 'holdings') or '').split(',') if x.strip())
+    try:
+        holdings |= {r['code'] for r in qdb.sim_holding(db)}
+    except Exception:
+        pass
     now = datetime.datetime.now()
     _today = now.date().isoformat()
     prev = {}
@@ -160,8 +168,6 @@ def reassess_all(db, progress=None):
         row.update(cur_px=cur, pct_chg=round(pct, 2), vr30=vr)
         # 结论里的 close_px 盘中可能是未完成 bar 的价，涨幅一律用快照的 pct（vs 真实昨收）
         sl, tp1, blo, bhi = c['sl'], c['tp1'], c['buy_lo'], c['buy_hi']
-        sl_gap = (cur / sl - 1) * 100 if sl else None            # >0 表示距止损还有缓冲
-        tp_room = (tp1 / cur - 1) * 100 if tp1 else None
         rr_cur = ((tp1 - cur) / (cur - sl)) if (tp1 and sl and cur > sl) else None
         rr_txt = f'现价赔率{rr_cur:.1f}:1' if rr_cur else '赔率未知'
         if vr is None:
@@ -172,106 +178,25 @@ def reassess_all(db, progress=None):
         head = f'现价{cur:.2f}({pct:+.2f}%)'
         lv = c['level']
 
-        # ① 跌破止损：逻辑证伪
-        if sl and cur <= sl:
-            row['verdict'] = '立即止损' if lv in ('满仓猛干', '轻仓尝试') else '观望'
-            brk = (sl / cur - 1) * 100
-            row['note'] = (f'{head}跌破止损线{sl:.2f}（已击穿{abs(brk):.1f}%），'
-                           + ('买入逻辑盘中证伪，按纪律离场不抱侥幸' if row['verdict'] == '立即止损'
-                              else '形态已破损，观望票别碰') + f'；{vr_txt}')
-        # ② 已到/超过止盈目标：持仓提示止盈，空仓不追（v3：原先仍判轻仓买入）
-        elif tp1 and cur >= tp1:
-            row['verdict'] = '观望'
-            row['note'] = (f'{head}已到/超过止盈目标{tp1:.2f}，不追；'
-                           f'{("持仓按计划止盈" if lv != "观望" else "观望票更不追")}；{vr_txt}')
-        # ③ 越买区上沿：追高，封顶轻仓
-        elif bhi and cur >= bhi:
-            row['verdict'] = '轻仓尝试' if lv in ('满仓猛干', '轻仓尝试') else '观望'
-            over = (cur / bhi - 1) * 100
-            extra = (f'，已越过止盈目标{tp1:.2f}' if (tp1 and cur >= tp1)
-                     else (f'，止盈空间仅剩{tp_room:.1f}%' if tp_room is not None else ''))
-            row['note'] = (f'{head}走势强，但现价越过买区上沿{bhi:.2f}约{over:.1f}%——上沿是计划成本上限，'
-                           + (f'追高买入赔率只剩{rr_txt}{extra}，封顶轻仓不追'
-                              if row['verdict'] != '观望' else f'观望票越沿更不追高{extra}')
-                           + f'；{vr_txt}')
-        # ③ 买区内：位置 × 强弱 × 量能 三维确认
-        elif blo and bhi and blo <= cur <= bhi:
-            span = bhi - blo
-            zone_pos = (cur - blo) / span if span > 0 else 1.0
-            strong = pct > 0 and zone_pos >= 0.5
-            vol_ok = vr is not None and vr >= vr_ok
-            heavy_down = pct <= 0 and vr is not None and vr >= vr_strong
-            # v3：轻仓→满仓的升级必须过盘后同一套闸门（分数/机器档位/大盘），
-            # 否则盘中只要在买区上半部+正常量就能把过热/低分票升满仓（专家审计 P0）
+        # v3：统一价格判定——五段矩阵（跌破止损/到止盈/越买区上沿/买区内三维/买区下方）
+        # 收敛为一次 signals.price_verdict 调用（三模块共用同一套判定，规格第3节）
+        _feat = {}
+        try:
+            import json as _json
+            _feat = _json.loads(c.get('features') or '{}')
+        except Exception:
             _feat = {}
-            try:
-                import json as _json
-                _feat = _json.loads(c.get('features') or '{}')
-            except Exception:
-                _feat = {}
-            _band = _feat.get('conf_band') or [None, None]
-            _band_hi = _band[1] if isinstance(_band, (list, tuple)) and len(_band) > 1 else None
-            _score = c.get('score_raw')
-            _mkt = c.get('mkt_adj')
-            _gates_ok = (lv == '满仓猛干') or (
-                _score is not None and _f(_score) >= thr_full_score
-                and (_band_hi is not None and _f(_band_hi) >= 70)
-                and _f(_mkt or 0) > -6)
-            can_full = (strong and vol_ok and rr_cur is not None and rr_cur >= thr_full_rr
-                        and lv in ('满仓猛干', '轻仓尝试') and _gates_ok)
-            if can_full:
-                row['verdict'] = '满仓猛干'
-                row['note'] = (f'{head}买区确认：位置{zone_pos * 100:.0f}%（上半部）+ 上涨企稳 + {vr_txt}，'
-                               f'三维同向；下方止损空间{abs(sl_gap):.1f}%、上方止盈空间'
-                               f'{tp_room:.1f}%、{rr_txt}，赔率结构健康')
-            elif strong:
-                row['verdict'] = '轻仓尝试'
-                # v3.2（12-10 老大挑出矛盾）：不升满仓的原因要反映真实 cause。
-                # 旧版在此分支无条件写「量能未达放量标准」，量能充足时自相矛盾
-                # （「量能10.2×放量（达标线1.0×）…量能未达放量标准」）。
-                if vr is None:
-                    why = '量能未知，不升满仓'
-                elif not vol_ok:
-                    why = f'{vr_txt}，量能未达放量标准，不升满仓'
-                elif rr_cur is None:
-                    why = f'{vr_txt}，赔率未知，不升满仓'
-                elif rr_cur < thr_full_rr:
-                    why = f'{vr_txt}，但{rr_txt}低于满仓门槛{thr_full_rr}:1，不升满仓'
-                elif lv not in ('满仓猛干', '轻仓尝试'):
-                    why = f'{vr_txt}，{lv}票升满仓需盘中确认+过盘后闸门，先轻仓试'
-                elif not _gates_ok:
-                    _sc = _score if _score is not None else '?'
-                    why = f'{vr_txt}，但满仓闸门未过（分数{_sc}/机器档位/大盘），不升满仓'
-                else:
-                    why = f'{vr_txt}，三维同向'
-                row['note'] = (f'{head}买区上半部({zone_pos * 100:.0f}%)且上涨企稳，但{why}；'
-                               f'{rr_txt}，轻仓参与' +
-                               ('（观望票盘中确认升级）' if lv == '观望' else ''))
-            elif heavy_down:
-                row['verdict'] = '观望'
-                row['note'] = (f'{head}放量下跌（{vr_txt}），买区内但资金在出，先不接；'
-                               f'等缩量企稳或重新站上{bhi:.2f}再看')
-            else:
-                row['verdict'] = '轻仓尝试' if lv in ('满仓猛干', '轻仓尝试') else '观望'
-                why = ('今日下跌未企稳' if pct <= 0 else f'仍在买区下半部({zone_pos * 100:.0f}%)')
-                row['note'] = (f'{head}处低吸区间{blo:.2f}~{bhi:.2f}内（位置{zone_pos * 100:.0f}%），'
-                               f'但{why}；{vr_txt}，{rr_txt}，'
-                               + ('轻仓参与待企稳确认' if row['verdict'] == '轻仓尝试'
-                                  else '观望待企稳确认，先不动手'))
-        # ④ 买区下方：观望
-        else:
-            row['verdict'] = '观望'
-            gap = (cur / blo - 1) * 100 if blo else 0
-            row['note'] = (f'{head}低于买区下沿{blo:.2f}约{abs(gap):.1f}%，走势不确认；'
-                           f'需重新站上{blo:.2f}才回到买区，跌破止损线则转止损处理；{vr_txt}')
-        # v3：action 与最终 verdict 同源，避免出现「立即止损」却仍建议「现价可买」
-        if row['verdict'] == '立即止损':
-            row['action'] = '止损离场'
-        elif row['verdict'] == '观望':
-            row['action'] = '观察（暂不参与）'
-        elif row['verdict'] in ('满仓猛干', '轻仓尝试'):
-            row['action'] = ('不追（已越买区上沿）'
-                            if (bhi and cur >= bhi) else '现价可买')
+        # 盘后闸门：统一口径 engine.full_gates（分数/机器档位/大盘/过热）；数据缺失按不满足处理
+        gates_ok = engine.full_gates({**_feat, 'score_raw': c.get('score_raw'),
+                                      'mkt_adj': c.get('mkt_adj')}, thr_full_score)
+        res = signals.price_verdict(
+            lv, cur, buy_lo=blo, buy_hi=bhi, sl=sl, tp1=tp1,
+            pct=pct, vr=vr, vr_ok=vr_ok, vr_strong=vr_strong,
+            rr=rr_cur, thr_full_rr=thr_full_rr,
+            gates_ok=gates_ok, is_holding=code in holdings)
+        row['verdict'] = res['verdict']
+        row['action'] = res['action']
+        row['note'] = '；'.join([head] + list(res.get('reasons') or []) + [vr_txt, rr_txt])
         return row
 
     results = [r for r in (judge(c) for c in hot) if r]   # 纯本地快照查询，无需并发；None=剔除（无快照ETF）
