@@ -87,8 +87,9 @@ main { padding:24px 28px; max-width:1500px; margin:0 auto; animation:fadeUp .35s
 }
 .sec-title::before { content:""; width:4px; height:16px; border-radius:2px; background:linear-gradient(180deg,#3b82f6,#22d3ee); }
 .sec-title small { font-weight:400; color:var(--sub); font-size:12px; }
-.addwl { background:rgba(22,163,74,.18); color:#4ade80; border:1px solid rgba(74,222,128,.35); border-radius:7px; padding:4px 12px; font-size:12px; cursor:pointer; margin-left:10px; }
-.addwl:hover { background:rgba(22,163,74,.3); }
+/* v3 审美修：原亮绿 #4ade80 配浅绿底在浅色页面上 neon 且低对比；改蓝色行动色（与全站主按钮 #2563eb 同系） */
+.addwl { background:rgba(59,130,246,.08); color:#2563eb; border:1px solid rgba(59,130,246,.30); border-radius:7px; padding:4px 12px; font-size:12px; cursor:pointer; margin-left:10px; font-weight:600; }
+.addwl:hover { background:rgba(59,130,246,.16); }
 .delwl { background:rgba(148,163,184,.12); color:var(--sub); border:1px solid var(--line2); border-radius:7px; padding:4px 12px; font-size:12px; cursor:pointer; margin-left:8px; }
 .kline-link { color:#60a5fa; font-size:12.5px; cursor:pointer; margin-left:10px; }
 .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(360px,1fr)); gap:18px; }
@@ -224,7 +225,7 @@ nav button.on { background-size:220% 100%; animation:gradFlow 4s linear infinite
 <main>
   <section id="page-board">
     <div id="dq-banner"></div>
-    <div class="toolbar">💡 盘前/盘后各点一次跑批按钮 · 点名字展开详情 · 筛选标点点「➕加自选」才进自选池</div>
+    <div class="toolbar">💡 盘前/盘后各点一次跑批按钮 · 点名字展开详情 · 筛选标点点「＋加自选」才进自选池</div>
     <div id="eypai-banner"></div>    <div class="sec-title">⭐ 我的自选 <small id="mine-n"></small></div>
     <div id="mine-list"></div>
     <div class="sec-title">🔍 筛选标的 <small>每日上限10只，按分排序 · 不自动入自选 · <b id="pick-date"></b></small> <span id="picked-n"></span></div>
@@ -491,8 +492,8 @@ function accRow(c, opts) {
       <span class="nm">${esc(nm)}</span><span class="cd">${esc(code)}</span>
       ${c.data_stale===1?'<span class="chip" style="background:#eef1f6;color:#64748b;border-color:var(--line2)">⚠ 数据非最新</span>':''}${c.engine_mismatch===1?`<span class="chip" style="background:#fef3c7;color:#92400e;border-color:#fcd34d">⚠ 旧版口径 ${esc(c.engine_version||'')}</span>`:''}
       ${opts.addBtn ? (inWl
-          ? `<button class="addwl" style="background:rgba(148,163,184,.10);color:#5b6a82;cursor:default;border:1px solid var(--line)">✓已在自选</button>`
-          : `<button class="addwl" onclick="event.stopPropagation();addPick('${esc(jsq(code))}')">➕加自选</button>`) : ''}
+          ? `<button class="addwl" style="background:rgba(148,163,184,.10);color:#6b7280;cursor:default;border:1px solid var(--line);font-weight:400">✓ 已在自选</button>`
+          : `<button class="addwl" onclick="event.stopPropagation();addPick('${esc(jsq(code))}')">＋ 加自选</button>`) : ''}
       ${opts.delBtn ? `<button class="delwl" onclick="event.stopPropagation();delMine('${esc(jsq(code))}')">✕移出</button>` : ''}
       <span class="kline-link" onclick="event.stopPropagation();openDetail('${esc(jsq(code))}')">K线详情</span>
       <span class="lvchip" style="background:${col}">${esc(c.level||'')}</span>
