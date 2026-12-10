@@ -28,7 +28,25 @@ function Get-QuantDeskProcs {
         Where-Object { $_.CommandLine -like '*QuantDesk*app.py*' -or $_.CommandLine -like '*QuantDesk*run.py*' }
 }
 
+function Get-WatchdogProcs {
+    Get-CimInstance Win32_Process -Filter "Name like '%python%'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like '*QuantDesk*watchdog.py*' }
+}
+
+# 看门狗保险（2026-12-10）：py_mini_racer 随机崩溃已出现两次，看门狗每2分钟查 healthz，挂了自动拉起
+function Ensure-Watchdog {
+    if (Get-WatchdogProcs) { return }
+    $py = Find-Python
+    if (-not $py) { return }
+    $pyw = $py -replace 'python\.exe$', 'pythonw.exe'
+    if (-not (Test-Path $pyw)) { $pyw = $py }
+    Start-Process -FilePath $pyw -ArgumentList '-X', 'utf8', "$base\watchdog.py" -WorkingDirectory $base -WindowStyle Hidden
+    Write-Host '[QuantDesk] 看门狗已启动（每2分钟检查，崩溃自动拉起）'
+}
+
 if ($Stop) {
+    # 先停看门狗再停服务，防止停止过程中被自动复活
+    foreach ($p in (Get-WatchdogProcs)) { Stop-Process -Id $p.ProcessId -Force; Write-Host "[QuantDesk] 看门狗已停止 PID $($p.ProcessId)" }
     $procs = Get-QuantDeskProcs
     if (-not $procs) { Write-Host '[QuantDesk] 未在运行'; exit 0 }
     foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force; Write-Host "[QuantDesk] 已停止 PID $($p.ProcessId)" }
@@ -37,6 +55,7 @@ if ($Stop) {
 
 if (Get-QuantDeskProcs) {
     Write-Host "[QuantDesk] 已在运行 → $url"
+    Ensure-Watchdog
     Start-Process $url
     exit 0
 }
@@ -58,6 +77,7 @@ $env:QUANTDESK_PORT = "$port"
 Start-Process -FilePath $pyw -ArgumentList '-X', 'utf8', "$base\app.py" `
     -WorkingDirectory $base -WindowStyle Hidden `
     -RedirectStandardOutput "$base\data\stdout.log" -RedirectStandardError "$base\data\stderr.log"
+Ensure-Watchdog
 
 Write-Host -NoNewline '[QuantDesk] 等待 /healthz'
 $ok = $false
