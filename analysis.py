@@ -143,7 +143,8 @@ def load_rows(db, engine_version=None):
     sql = """
     SELECT l.code, l.sig_date, l.chk_date, l.level, l.ret_pct, l.tp1_hit, l.sl_hit,
            l.buy_hit, l.fee_pct,
-           c.score_raw, c.score_adj, c.mkt_adj, c.ind_adj, c.rs_adj,
+           COALESCE(l.score_raw, c.score_raw) AS score_raw,
+           c.score_adj, c.mkt_adj, c.ind_adj, c.rs_adj,
            c.confidence, c.risk, c.features
     FROM ledger l
     LEFT JOIN conclusions c ON c.id = (
@@ -273,10 +274,10 @@ def _advice(outs):
     ev = outs.get('ev') or {}
     if ev.get('per_trade') is not None:
         if ev['per_trade'] > 0:
-            adv.append(f"✅ 单笔期望 {ev['per_trade']:+.3f}%（已扣费），"
+            adv.append(f"✅ 单笔期望 {ev['per_trade']:+.3f}%（v3 台账只记走势、未扣费），"
                        f"盈亏比 {ev.get('profit_factor')}，最大回撤 {ev.get('max_dd')}%")
         else:
-            adv.append(f"⚠️ 单笔期望 {ev['per_trade']:+.3f}%（已扣费）为负——先别加仓，"
+            adv.append(f"⚠️ 单笔期望 {ev['per_trade']:+.3f}%（v3 台账只记走势、未扣费）为负——先别加仓，"
                        f"检查止损是否过宽/止盈是否过远")
     tiers = outs.get('tiers') or []
     lv = {t['level']: t for t in tiers}
