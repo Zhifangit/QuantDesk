@@ -144,16 +144,27 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
     holdings = _holdings_set(db)
     # v3 修 P0-2：z['sl'] 是按「当前收盘」算出来的，close<sl 永远为假。
     # 持仓的止损应对比「上一版结论里记录的止损线」（价格是新的、止损是旧的才可能跌破）。
+    # v3.1（12-10 老大钦定）：比较口径改为「最新落库结论的止损线 + 实时价」。
+    # 旧版用 date<f['date'] + K线收盘 → 今日合成bar未生成时会拿昨日收盘比前日止损线
+    # （瑞芯微案例：221.02 vs 223.62 判止损，但最新结论止损已是 203.34、现价 215 在其上方）。
     below_sl = False
     if code in holdings:
         try:
             prev = db.execute(
-                'SELECT sl FROM conclusions WHERE code=? AND date<? AND COALESCE(sl,0)>0 '
-                'ORDER BY date DESC, id DESC LIMIT 1', (code, f['date'])).fetchone()
+                'SELECT sl FROM conclusions WHERE code=? AND COALESCE(sl,0)>0 '
+                'ORDER BY date DESC, id DESC LIMIT 1', (code,)).fetchone()
             ref_sl = float(prev['sl']) if prev else 0.0
-            below_sl = bool(ref_sl and f['close'] < ref_sl)
+            live_px = float(f['close'])
+            if session == 'intraday':
+                try:
+                    sq = db.execute('SELECT price FROM spot WHERE code=?', (code,)).fetchone()
+                    if sq and sq['price']:
+                        live_px = float(sq['price'])
+                except Exception:
+                    pass
+            below_sl = bool(ref_sl and live_px < ref_sl)
             if below_sl:
-                _log(f'{code}: 持仓跌破上版止损线 {ref_sl:.2f}（现价 {f["close"]:.2f}）')
+                _log(f'{code}: 持仓跌破最新止损线 {ref_sl:.2f}（实时价 {live_px:.2f}）')
         except Exception:
             below_sl = False
     thr_full_score = qdb.get_number(db, 'thr_full_score', 85)
@@ -876,13 +887,24 @@ def rescreen_api(refresh: int = 0):
                                score_adj=a['features']['score_adj'],
                                rationale=(a['basalt'].get('rationale') or '')[:220])
                 # 盘中现价矩阵（老大 12-09：越沿还显示满仓=追高）：与盘中重估同口径
-                px_, bhi_, slv_ = out.get('px'), out.get('buy_hi'), out.get('sl')
+                px_, bhi_, slv_, blo_ = out.get('px'), out.get('buy_hi'), out.get('sl'), out.get('buy_lo')
+                pct_ = out.get('pct') or 0
                 if px_ and bhi_ and px_ >= bhi_ and out['level'] in ('满仓猛干', '轻仓尝试'):
                     out['level'] = '轻仓尝试'
                     out['detail'] += f' · ⚠现价{px_}越买区上沿{bhi_}，追高降档'
                 elif px_ and slv_ and px_ <= slv_:
                     out['level'] = '立即止损'
                     out['detail'] += f' · ⛔现价{px_}破止损线{slv_}'
+                # v3.1（12-10 老大钦定）：与盘中重估对齐——买区内弱势（下跌未企稳/下半部）封顶轻仓。
+                # 此前只有再评估有这条规则、重筛没有 → 中科曙光同刻满仓 vs 轻仓两个结论。
+                # （再评估的「放量下跌→观望」细分依赖时点修正量能，重筛此处不复刻，只封顶轻仓）
+                elif px_ and blo_ and bhi_ and bhi_ > blo_ and blo_ <= px_ <= bhi_ \
+                        and out['level'] in ('满仓猛干', '轻仓尝试') \
+                        and (pct_ <= 0 or (px_ - blo_) / (bhi_ - blo_) < 0.5):
+                    out['level'] = '轻仓尝试'
+                    _zp = (px_ - blo_) / (bhi_ - blo_) * 100
+                    _why = '今日下跌未企稳' if pct_ <= 0 else f'仍在买区下半部({_zp:.0f}%)'
+                    out['detail'] += f' · ⚠{_why}，封顶轻仓（与再评估同口径）'
             except Exception as e:
                 out['detail'] += f'（深析失败 {str(e)[:40]}）'
             return out
