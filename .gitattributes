@@ -1,0 +1,6 @@
+# QuantDesk 换行符规则（2026-12-10 修复 bat 乱码后钉死）
+# 背景：cmd 解析批处理依赖 CRLF，LF-only 的 bat 会把中文注释错位当命令执行
+* text=auto
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
