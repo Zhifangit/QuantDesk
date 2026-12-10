@@ -393,7 +393,9 @@ def _est_to_bj(s):
         return ''
     # v3 审计修（P2-14）：美东时间串不带年份，跨年时段（北京已 1 月、美东还是 12 月）年份错一天。
     # 美东时间应不晚于「现在」；换算结果比当前时刻早于 1 天以上则年份回退一年。
-    _now_et = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=13)
+    # fix: dt 是 naive，_now_et 必须同为 naive，否则比较抛 TypeError 被 _gb_parse 吞掉→美股全 None
+    _now_et = (_dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None)
+               - _dt.timedelta(hours=13))
     if dt > _now_et + _dt.timedelta(days=1):
         yr -= 1
         dt = dt.replace(year=yr)
