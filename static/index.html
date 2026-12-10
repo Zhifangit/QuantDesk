@@ -517,18 +517,16 @@ function cardBody(c) {
     <div>
       <b>🟢 买入区间</b>
       <div style="font-weight:700;font-size:14px;color:var(--txt);line-height:1.4">${fmt(c.buy_lo)} ~ ${fmt(c.buy_hi)}</div>
-      ${(c?.max_chase || c?.buy_lo_dyn) ? `<div style="font-size:11.5px;color:var(--sub);line-height:1.6;margin-top:2px">`
-        + (c?.max_chase ? `最高容忍 <span style="font-weight:700;color:#b45309">${fmt(c.max_chase)}</span>（超过放弃）` : '')
-        + (c?.max_chase && c?.buy_lo_dyn ? ' · ' : '')
+      ${(c?.buy_lo_dyn || (c?.pullback_floor && c.pullback_floor.entry)) ? `<div style="font-size:11.5px;color:var(--sub);line-height:1.7;margin-top:2px">`
         + (c?.buy_lo_dyn ? `动态回踩 <span style="font-weight:700;color:#0284c7">≈${fmt(c.buy_lo_dyn)}</span>` : '')
+        + (c?.pullback_floor && c.pullback_floor.entry ? (c?.buy_lo_dyn ? ' · ' : '') + `极限 <span style="font-weight:700;color:#b45309">${fmt(c.pullback_floor.entry)}</span>${c.pullback_floor.cancel ? `（跌破 ${fmt(c.pullback_floor.cancel)} 作废）` : ''}` : '')
         + `</div>` : ''}
-      ${(c?.pullback_floor && c.pullback_floor.entry) ? `<div style="font-size:11.5px;color:#b45309;line-height:1.6;margin-top:2px">📉 极限回踩 <span style="font-weight:700">${fmt(c.pullback_floor.entry)}</span>（MA10收敛点）${c.pullback_floor.cancel ? `，跌破 ${fmt(c.pullback_floor.cancel)} 作废` : ''}</div>` : ''}
     </div>
       <div><b>🎯 止盈</b><b style="display:inline;color:var(--txt);font-size:14px">${fmt(c.tp1)} / ${fmt(c.tp2)}</b></div>
       <div><b>⛔ 止损</b><b style="display:inline;color:var(--txt);font-size:14px">${fmt(c.sl)}</b></div>
       <div><b>⚠️ 风险分</b><b style="display:inline;color:var(--txt);font-size:14px">${fmt(c.risk)}</b></div>
       <div><b>⚖️ 赔率(现价)</b><b title="按回踩赔率：≥3.0五星，≥2.5四星，≥2.0三星" style="display:inline;color:var(--txt);font-size:14px">${fmt(c.rr_now)}${(c?.rr_stars ? ' ' + '★'.repeat(c.rr_stars) + '☆'.repeat(5 - c.rr_stars) : '')}</b></div>
-      <div><b>🎬 操作</b><b style="display:inline;background:#2563eb;color:#fff;border-radius:6px;padding:1px 8px;font-size:12px;font-weight:600">${esc(c.action||'—')}</b></div>
+      <div><b>🎬 操作</b><b style="display:inline;background:#2563eb;color:#fff;border-radius:6px;padding:1px 8px;font-size:12px;font-weight:600">${esc(c.action||'—')}</b>${c?.max_chase ? `<div style="font-size:11px;color:#b45309;margin-top:3px">不追线 ${fmt(c.max_chase)}（高于放弃）</div>` : ''}</div>
     </div>
     <div class="scorebar"><i style="width:${scoreW}%;background:${col}"></i></div>
     <div class="meta" style="margin-top:8px"><span>原始分 ${fmt(c.score_raw,1)}</span><span>综合 ${fmt(c.score_adj,1)}${facHtml}</span><span>${esc(c.basalt_view||'—')} ${Math.round(num(c.confidence))}%${Number(c.conf_offband||0)===1?' <b title="LLM 信心偏离提示词档位" style="color:#b45309">⚠</b>':''}</span><span>收盘 ${fmt(c.close_px)} · ${esc(c.date||'')}</span></div>
