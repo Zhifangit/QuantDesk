@@ -251,6 +251,17 @@ def sync_code(db, code, category='stock', full=False, timeout=30):
     now = datetime.datetime.now()
     today = now.date().isoformat()
     last = None if full else qdb.last_kline_date(db, code)
+    # v2.3 自愈：库里已有 last 时走增量，只会补「date>last + 最近 10 个交易日」。
+    # 一旦库里先落了 1 根（如筛选阶段写入的当日 bar），last 即非空，增量就永远只补到 10 根，
+    # 历史再也补不回来——2026-12-10 实测 600036 招商银行等 8 只全是 10 根，
+    # 跑批一律报「K线不足 60 根，跳过」。这里对残缺数据强制转全量。
+    if last and not full:
+        try:
+            have = db.execute('SELECT COUNT(*) FROM kline WHERE code=?', (code,)).fetchone()[0]
+        except Exception:
+            have = 60
+        if have < 60:
+            last = None
     # v2.2 早退条件（修跨零点/盘前对 300 只全量重拉 90s 的浪费）：
     # ① last 已达到「当前应存在的最近交易日」且是完整 bar → 跳过
     # ② 或 last 就是今天、且该 bar 是 15 分钟内的增量（盘中重复调用不重复拉）

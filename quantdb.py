@@ -117,7 +117,7 @@ DEFAULT_SETTINGS = {
     'auction_vol_ratio': '1.0',
     'turnover_min': '0.5',
     'turnover_max': '20',
-    'reassess_vr30': '8',
+    'reassess_vr_thr': '1.0',
     'price_min': '0',
     'price_max': '99999',
     'fmv_min': '100',
@@ -150,7 +150,7 @@ SETTING_SPEC = {
     'auction_vol_ratio': ('float', 0.1, 20),
     'turnover_min': ('float', 0, 50),
     'turnover_max': ('float', 0.1, 100),
-    'reassess_vr30': ('float', 1, 60),
+    'reassess_vr_thr': ('float', 0.3, 3.0),
     'price_min': ('float', 0, 100000),
     'price_max': ('float', 0, 100000),
     'fmv_min': ('float', 0, 100000),
@@ -273,6 +273,8 @@ def _init_db(c, path):
         c.executescript(LEDGER_SCHEMA)
         for k, v in DEFAULT_SETTINGS.items():
             c.execute('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)', (k, v))
+        # v2.3 专家团：旧键 reassess_vr30(×8粗调) 迁移到 reassess_vr_thr(直接倍率)
+        c.execute("DELETE FROM settings WHERE key='reassess_vr30'")
         c.commit()
         _INITED[path] = True
 
@@ -607,7 +609,7 @@ def get_picks(db, date=None):
     if not date:
         return []
     return [dict(x) for x in db.execute(
-        'SELECT * FROM screen_picks WHERE date=? ORDER BY score DESC', (date,))]
+        'SELECT * FROM screen_picks WHERE date=? ORDER BY COALESCE(score_raw, score) DESC', (date,))]
 
 
 # ---------------- EPS ----------------

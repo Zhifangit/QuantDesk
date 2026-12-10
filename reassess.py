@@ -105,9 +105,9 @@ def reassess_all(db, progress=None):
         keep |= {r['code'] for r in db.execute(
             'SELECT code FROM screen_picks WHERE date=?', (pk['d'],))}
     hot = [c for c in hot if c['code'] in keep]
-    # v2.2：reassess_vr30 语义改为「量能倍率达标线×8」的粗调（默认 8 → 1.0×，15 → 1.875×）
-    _vr_setting = qdb.get_number(db, 'reassess_vr30', 8)
-    vr_ok = max(0.6, min(2.5, _vr_setting / 8.0))
+    # v2.3 专家团：reassess_vr30(×8粗调) → reassess_vr_thr(直接倍率，默认1.0，范围0.3~3.0)
+    _vr_setting = qdb.get_number(db, 'reassess_vr_thr', 1.0)
+    vr_ok = max(0.6, min(2.5, _vr_setting))
     vr_strong = round(vr_ok * 1.5, 2)
     thr_full_rr = qdb.get_number(db, 'thr_full_rr', 1.4)
     thr_full_score = qdb.get_number(db, 'thr_full_score', 85)

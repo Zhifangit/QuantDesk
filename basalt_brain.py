@@ -42,7 +42,7 @@ DEFAULTS = dict(
     providers=None,             # 可选：多供应商数组，见 llm_config.example.json
     timeout=90,
     max_tokens=400,
-    temperature=0.3,
+    temperature=0,  # v2.3 专家团：确定性解码，评分可复现
     retry=2,
     min_interval=0,             # 两次调用之间的最小间隔（秒），用于避开免费档 RPM 限流
     fallback='formula',         # formula | neutral
@@ -439,7 +439,8 @@ def _clean(j, raw_text, f=None):
         # 异常输出（[{...}]、纯字符串、confidence 非数值等）不得伪装成正常结论
         return dict(view='中性', confidence=50.0, risk=0.6, rationale=str(raw_text)[:120],
                     note='', model=MODEL, prompt_version=PROMPT_VERSION,
-                    conf_offband=0, conf_bands=[], fallback=1, parse_error=1)
+                    conf_offband=0, conf_bands=[], fallback=1, parse_error=1,
+                    conf_hits=None, conf_miss='')
     # 容错：模型偶尔把 risk 写成百分制
     if risk > 1.0:
         risk = risk / 100.0 if risk > 1.5 else 1.0
@@ -458,6 +459,9 @@ def _clean(j, raw_text, f=None):
             out['conf_bands'] = ab['bands']
             out['conf_band_reason'] = ab['reason']
             out['conf_offband'] = _e.conf_offband(f, out['confidence'])
+            rr = _e.resonance(f)
+            out['conf_hits'] = rr['n_hit']
+            out['conf_miss'] = '+'.join(rr['missing']) or '无'
         except Exception:
             pass
     return out
@@ -533,6 +537,8 @@ def fallback_result(f, reason='', parse_error=0, raw_text=''):
     # 公式兜底由 resonance/allowed_bands 同一套口径算出，天然在档内；仅补齐字段免得下游 KeyError
     bj.setdefault('conf_offband', 0)
     bj.setdefault('conf_bands', [])
+    bj.setdefault('conf_hits', None)
+    bj.setdefault('conf_miss', '')
     if parse_error:
         bj['parse_error'] = 1
         if raw_text:

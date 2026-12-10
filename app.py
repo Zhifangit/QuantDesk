@@ -453,19 +453,34 @@ def run_pipeline(session='postmarket', do_screen=True):
             if eypai_mod.sync(db):
                 er = eypai_mod.get_latest(db)
                 _log(f'鳄鱼罗盘: {er["date"]} 得分率{er["rate"]}% {er["state"]}')
+        except Exception as e:
+            _log(f'鳄鱼罗盘同步失败(忽略): {str(e)[:100]}')
+        try:
+            import eypai as eypai_mod
             ne = eypai_mod.sync_emo(db)
             _log(f'情绪时序+基差: {ne} 行')
+        except Exception as e:
+            _log(f'情绪时序同步失败(忽略): {str(e)[:100]}')
+        try:
             import gelhon as gelhon_mod
             ng = gelhon_mod.sync(db)
             if ng:
                 _log(f'暗盘魔方: {ng} 篇')
+        except Exception as e:
+            _log(f'暗盘魔方同步失败(忽略): {str(e)[:100]}')
+        try:
+            import gelhon as gelhon_mod
             ni = gelhon_mod.sync_industry(db)
             if ni:
                 _log(f'A股行业板块: {ni} 个')
+        except Exception as e:
+            _log(f'A股行业板块同步失败(忽略): {str(e)[:100]}')
+        try:
+            import gelhon as gelhon_mod
             nm = gelhon_mod.sync_industry_members(db)
             _log(f'行业成分映射: +{nm} 只')
         except Exception as e:
-            _log(f'外部情报同步失败(忽略): {str(e)[:100]}')
+            _log(f'行业成分映射失败(忽略): {str(e)[:100]}')
         datalayer.sync_watchlist(db)
         # v2.1：收盘后用腾讯 OHLC 定稿当日 bar（新浪 17~19 点才更新、东财不稳）
         try:
@@ -644,6 +659,9 @@ def healthz():
                 out['warning'] = '跑批超过 45 分钟，疑似卡死：可 POST /api/run/reset 复位'
         except Exception:
             pass
+    # v2.3 专家团：LLM 通道状态注记（离线时评分仍可用，公式兜底）
+    out['llm_note'] = ('LLM通道在线' if out.get('basalt') else
+                       'LLM通道离线·公式兜底(评分仍可用)')
     return JSONResponse(out)
 
 
@@ -790,8 +808,8 @@ def reassess_api(refresh: int = 0):
             return JSONResponse(dict(c, cached=True))
         # v3 审计修（P2-12）：空响应 vr_thr 用派生阈值（与 reassess 模块同源），不再硬编码设置原值 8。
         with qdb.db_ctx() as _db:
-            _vrs = qdb.get_number(_db, 'reassess_vr30', 8)
-        _vr_ok = max(0.6, min(2.5, _vrs / 8.0))
+            _vrs = qdb.get_number(_db, 'reassess_vr_thr', 1.0)
+        _vr_ok = max(0.6, min(2.5, _vrs))
         return JSONResponse(dict(rows=[], at='', vr_thr=round(_vr_ok, 2), window_ok=False,
                                  window_msg='今日尚未评估', cached=False))
     with qdb.db_ctx() as db:
@@ -799,8 +817,8 @@ def reassess_api(refresh: int = 0):
             rep = reassess_mod.reassess_all(db)
         except Exception as e:
             with qdb.db_ctx() as _db2:
-                _vrs2 = qdb.get_number(_db2, 'reassess_vr30', 8)
-            rep = dict(rows=[], at='', vr_thr=round(max(0.6, min(2.5, _vrs2 / 8.0)), 2),
+                _vrs2 = qdb.get_number(_db2, 'reassess_vr_thr', 1.0)
+            rep = dict(rows=[], at='', vr_thr=round(max(0.6, min(2.5, _vrs2)), 2),
                        err=str(e)[:200])
     rep['window_ok'] = reassess_mod.in_window()
     rep['window_msg'] = reassess_mod.window_msg()
@@ -983,9 +1001,56 @@ def rescreen_api(refresh: int = 0):
 
         with _cf.ThreadPoolExecutor(max_workers=4) as ex:
             rows = list(ex.map(_deep, picks))
+        # v2.3 专家团：深析后按原始分降序重排，避免「82.4分排第6、70.9分排第10」倒挂
+        rows.sort(key=lambda r: r.get('score_raw') or 0, reverse=True)
         at = datetime.datetime.now().strftime('%H:%M')
         out = dict(rows=rows, at=at, date=today, dup_base=latest, bar_date=bar_date)
     _cache_put('rescreen', out)
+    return JSONResponse(dict(_live_px_overwrite(out), cached=True))
+
+
+@app.get('/api/watchpool')
+def watchpool_api(refresh: int = 0):
+    """蓄势池：主力尚未拉出大阳、但站上MA20+温和量能+技术面够格的潜伏票。
+    与筛选主榜(big_day_20=True)互斥；仅观察，不做买入建议、不调LLM。"""
+    today = datetime.date.today().isoformat()
+    if not refresh:
+        c = _cache_get('watchpool')
+        if c:
+            return JSONResponse(dict(_live_px_overwrite(c), cached=True))
+        return JSONResponse(dict(rows=[], at='', date=today, cached=False))
+    with qdb.db_ctx() as db:
+        try:
+            datalayer.spot_snapshot(db, timeout=45)
+        except Exception:
+            pass
+        try:
+            picks = screener.screen(db, mode='watchpool')
+        except Exception as e:
+            return JSONResponse(dict(rows=[], at='', date=today,
+                                     err=str(e)[:200], cached=True))
+        rows = []
+        for p in picks:
+            sd = p.get('score_detail') or {}
+            detail = (f"趋势{sd.get('trend', 0):g}/25 动能{sd.get('momentum', 0):g}/25 "
+                      f"量能{sd.get('volume', 0):g}/25 位置{sd.get('position', 0):g}/25")
+            flags = []
+            if p.get('ma_bull'):
+                flags.append('多头排列')
+            if p.get('macd_golden'):
+                flags.append('MACD金叉')
+            if flags:
+                detail += ' · ' + '、'.join(flags)
+            rows.append(dict(
+                code=p['code'], name=p['name'], score=round(p['score_raw'], 1),
+                px=p.get('price'), pct=round(p['pct'], 2),
+                close=p['close'], vol_ratio=round(p.get('vol_ratio') or 0, 2),
+                pos60=round((p.get('pos_in_60d') or 0) * 100, 1),
+                detail=detail, buy_lo=p['buy_lo'], buy_hi=p['buy_hi'],
+                sl=p['sl'], tp1=p['tp1'], level='蓄势观察',
+                action='未启动 · 等放量突破确认'))
+        out = dict(rows=rows, at=datetime.datetime.now().strftime('%H:%M'), date=today)
+    _cache_put('watchpool', out)
     return JSONResponse(dict(_live_px_overwrite(out), cached=True))
 
 

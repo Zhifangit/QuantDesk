@@ -24,6 +24,49 @@ _RS_CACHE = {'key': None, 'data': {}, 'sorted': None, 'lock': threading.Lock()}
 _RS_UNIVERSE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rs_universe.txt')
 _RS_UNI_CACHE = {'codes': None}
 
+# RS 固定基准分布（专家团移植）：随部署包分发，替代「本地库恰好有多少只长历史K线」作为评级分母。
+# 新部署空库只有几十只票时，同样超额收益会被算到 86 分位，老库 354 只只有 60 分位，
+# 造成「本地满仓 / 线上轻仓」的口径漂移。固定基准保证同日同票任何实例评级一致。
+_BASELINE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rs_baseline.json')
+_RS_BASELINE = None
+_RS_BASELINE_TRIED = False
+
+
+def _load_baseline():
+    """加载固定 RS 基准分布；缺文件/格式异常返回 None 由调用方降级到清单池/本地库算法。"""
+    global _RS_BASELINE, _RS_BASELINE_TRIED
+    if _RS_BASELINE_TRIED:
+        return _RS_BASELINE
+    _RS_BASELINE_TRIED = True
+    try:
+        import json
+        with open(_BASELINE_PATH, encoding='utf-8') as f:
+            d = json.load(f)
+        if all(isinstance(d.get(k), list) and len(d[k]) >= 30
+               for k in ('rs20', 'rs50', 'rs120')):
+            _RS_BASELINE = d
+            LOG(f'RS基准: 固定分布 {d.get("universe")}只 / {d.get("date")}')
+    except Exception as e:
+        LOG(f'RS基准: 加载失败({str(e)[:50]}),降级清单池/本地库')
+    return _RS_BASELINE
+
+
+def _stock_excess(db, code, b):
+    """个股相对沪深300的 20/50/120 日超额收益(%)；数据不足返回 None。"""
+    rows = db.execute('SELECT close FROM kline WHERE code=? '
+                      'ORDER BY date DESC LIMIT 121', (code,)).fetchall()
+    if len(rows) < 121:
+        return None
+    px = [r['close'] for r in rows]
+    if not all(px):
+        return None
+    try:
+        return ((px[0] / px[20] - 1) * 100 - b[20],
+                (px[0] / px[50] - 1) * 100 - b[50],
+                (px[0] / px[120] - 1) * 100 - b[120])
+    except Exception:
+        return None
+
 
 def rs_universe_codes():
     """RS 固定全域清单（一行一个代码）。缺失/空返回 [] → rs_rating 回退旧行为。"""
@@ -66,10 +109,32 @@ def _bench_ret(db, days):
 
 
 def rs_rating(db, code):
-    """RS 评级 0~100：个股 vs 沪深300 超额收益(20/50/120日)在全域百分位，加权 4:3:3"""
+    """RS 评级 0~100：个股 vs 沪深300 超额收益(20/50/120日)百分位，加权 4:3:3。
+
+    三层降级（返回值带 basis 审计字段）：
+    ① basis='fixed'    rs_baseline.json 固定分布（随包分发，跨实例口径一致）
+    ② basis='universe' rs_universe.txt 清单池（本机现有路径，预排序缓存）
+    ③ basis='local'    全库旧行为（本地 kline ≥125 根的票）
+    """
     b = {d: _bench_ret(db, d) for d in (20, 50, 120)}
     if None in (b[20], b[50], b[120]):
         return None
+    import bisect
+    prank = lambda s, v: bisect.bisect_left(s, v) / len(s) * 100
+
+    # ---- 第①层：固定基准分布 ----
+    base = _load_baseline()
+    if base is not None:
+        ex = _stock_excess(db, code, b)
+        if ex is None:
+            return None
+        r20, r50, r120 = ex
+        rating = round(0.4 * prank(base['rs20'], r20) + 0.3 * prank(base['rs50'], r50)
+                       + 0.3 * prank(base['rs120'], r120))
+        return dict(rs20=round(r20, 1), rs50=round(r50, 1), rs120=round(r120, 1),
+                    rs_rating=rating, universe=base['universe'], basis='fixed')
+
+    # ---- 第②/③层：清单池 或 全库旧行为 ----
     try:
         bdate = db.execute('SELECT MAX(date) FROM bench_daily').fetchone()[0]
     except Exception:
@@ -110,13 +175,12 @@ def rs_rating(db, code):
         uni = _RS_CACHE['data']
     if code not in uni or len(uni) < 30:
         return None
-    import bisect
     s20, s50, s120 = _RS_CACHE['sorted']
-    prank = lambda s, v: bisect.bisect_left(s, v) / len(s) * 100
     r20, r50, r120 = uni[code]
     rating = round(0.4 * prank(s20, r20) + 0.3 * prank(s50, r50) + 0.3 * prank(s120, r120))
+    basis = 'universe' if rs_universe_codes() else 'local'
     return dict(rs20=round(r20, 1), rs50=round(r50, 1), rs120=round(r120, 1),
-                rs_rating=rating, universe=len(uni))
+                rs_rating=rating, universe=len(uni), basis=basis)
 
 
 def rs_adj_of(rs):

@@ -11,6 +11,10 @@ v2
 - 排序用 score_raw（与盘后四色定档同口径；v2.2 修：旧按 score_adj 会出现名次颠倒），
   score_adj 仍单独返回供展示
 - 返回里带 action/rr，前端可直接显示"现在买/等回踩"
+watchpool（专家团移植）
+- screen() 新增 mode='main'|'watchpool' 参数（默认 'main'，行为与旧版完全一致）。
+  'watchpool' 蓄势池：与主榜互斥，过滤块照抄专家团 screener.py——
+  非 big_day_20（未启动≥5%大阳）+ close≥ma20 + 温和量能带 + pos_in_60d 中低位 + score_raw 门槛。
 """
 from concurrent.futures import ThreadPoolExecutor
 
@@ -46,7 +50,8 @@ def ytd_allowed(ytd_ratio, limit):
     return (ytd_ratio or 0) < limit
 
 
-def screen(db, top_n=None, amount_min_yi=None, progress=None):
+def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
+    """mode='main' 主榜筛选（默认，行为不变）/ 'watchpool' 蓄势池（与主榜互斥）"""
     cfg = {k: qdb.get_setting(db, k) for k in (
         'screen_top_n', 'screen_amount_min', 'fmv_min', 'fmv_max', 'price_min',
         'price_max', 'turnover_min', 'turnover_max', 'screen_ytd_max',
@@ -76,6 +81,11 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None):
     px_lo, px_hi = float(cfg['price_min']), float(cfg['price_max'])
     to_lo, to_hi = float(cfg['turnover_min']), float(cfg['turnover_max'])
     ytd_lim = float(cfg.get('screen_ytd_max') or 0)
+    # 蓄势池参数（蓄势池专用，专家团为硬编码；此处读 settings、未配置时用默认值，建议后续入 DEFAULT_SETTINGS）
+    wp_score_min = qdb.get_number(db, 'wp_score_min', 62.0)    # 技术面基础分门槛
+    wp_vr_lo = qdb.get_number(db, 'wp_vr_lo', 0.5)             # 温和量能带下沿
+    wp_vr_hi = qdb.get_number(db, 'wp_vr_hi', 1.5)             # 温和量带上沿
+    wp_pos60_max = qdb.get_number(db, 'wp_pos60_max', 0.9)     # 60日位置上限（蓄势应在中低位）
     lt = qdb.latest_trade_date(db)
     # v3.2（12-10 老大钦定）：盘中放宽滞后门槛。
     # 旧逻辑「最新bar != latest_trade_date 即剔除」在盘中早期会把大票成批剔掉：
@@ -136,13 +146,27 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None):
             ytd = f.get('ytd_ratio') or 0
             if not ytd_allowed(ytd, ytd_lim):
                 continue
-            # v3：20日大阳过滤改为可配置（默认 5=沿用旧行为；设 0 关闭，避免误杀强势慢票）
-            try:
-                _bd_min = float(cfg.get('screen_big_day_min') or 0)
-            except Exception:
-                _bd_min = 5.0
-            if _bd_min > 0 and not f.get('big_day_20'):
-                continue
+            if mode == 'watchpool':
+                # 蓄势池过滤（照抄专家团 screener.py，与主榜互斥）：主力尚未拉出大阳，
+                # 但技术面已蓄势待发。注意 vol_ratio 已在上方按时段进度归一，盘中口径一致。
+                if f.get('big_day_20'):
+                    continue                       # 已启动的归主榜
+                if f['close'] < f['ma20']:
+                    continue                       # 需站上MA20（趋势基础在）
+                if not (wp_vr_lo <= (f['vol_ratio'] or 0) <= wp_vr_hi):
+                    continue                       # 温和量能：缩量蓄势/温和放量，排除极度缩量与派发
+                if (f['pos_in_60d'] or 0) > wp_pos60_max:
+                    continue                       # 排除已在60日顶部的（蓄势应在中低位）
+                if f['score_raw'] < wp_score_min:
+                    continue                       # 技术面须有基础，别把弱势横盘也收进来
+            else:
+                # v3：20日大阳过滤改为可配置（默认 5=沿用旧行为；设 0 关闭，避免误杀强势慢票）
+                try:
+                    _bd_min = float(cfg.get('screen_big_day_min') or 0)
+                except Exception:
+                    _bd_min = 5.0
+                if _bd_min > 0 and not f.get('big_day_20'):
+                    continue
             if abs(f['pct_chg']) >= 9.75:
                 continue      # 今日涨跌停
             # v4/B4：EPS 由硬过滤改软加分（原「≤0 剔除」误杀优质票）；EPS>0 加 1 分
