@@ -488,7 +488,7 @@ def final_level(quant_score_v, basalt_view, confidence, risk, below_sl,
                 thr_full_rr=1.4, thr_light_rr=0.9, band_hi=None):
     """四色终评 v2.2：四道闸
 
-    ① 赔率闸：满仓要求现价赔率 ≥ thr_full_rr；轻仓要求「现价赔率 ≥ thr_light_rr 或 回踩赔率 ≥ 1.4」
+    ① 赔率闸：满仓要求现价赔率 ≥ thr_full_rr；轻仓要求「现价赔率 ≥ thr_light_rr 或 回踩赔率 ≥ RR_ZONE_ACTION(2.0)」
     ② 大盘否决：mkt_adj ≤ -6（大盘极弱）时不给满仓
     ③ 机器档位闸：band_hi < 70（共振不足两条 / 过热≥2 条）时不给满仓
        （LLM 信心在过热票上会给出 62~72，单靠 conf≥70 会被绕过）

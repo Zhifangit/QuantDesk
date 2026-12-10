@@ -8,7 +8,7 @@ v2 变更（对应评估报告 P0/P1）
 - 四色加赔率闸（rr_now/rr_zone）与大盘否决；因子分不再平移阈值（阈值用 score_raw）
 - 跑批记录 task_runs（起止/状态/错误），/healthz 与 /api/dataquality 提供可观测性
 - 设置项白名单校验；自选/模拟盘入参校验；模拟盘扣费用
-- 时间窗守卫：竞价 9:25–9:35、再评估 9:30–10:40（v1 任意时段都能跑出"权威"结论）
+- 时间窗守卫：竞价 9:25–9:30、盘中重估 9:30–11:30 / 13:00–15:00（v1 任意时段都能跑出"权威"结论）
 """
 import datetime
 import json
@@ -136,7 +136,18 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
         f['conf_bands'] = bj.get('conf_bands')
     fac = compute_factors(db, code)
     f['score_raw'] = f['score']
-    f['score_adj'] = round(min(100.0, max(0.0, f['score'] + fac['score_adj'])), 1)
+    # v4/B4 同步：EPS 软加分（screener 已有；盘后批/重筛深析走这条路，旧版漏了 →
+    # 榜单带加分、结论不带，两路口径分叉）。EPS>0 加 1 分，与 screener 同规则。
+    try:
+        _eps = qdb.get_eps(db, code)
+        if _eps is not None and _eps > 0:
+            f['score_raw'] = (f.get('score_raw') or 0) + 1.0
+            f['score'] = f['score_raw']
+    except Exception:
+        pass
+    # v4 修：综合分必须基于 score_raw（含 EPS 软加分），与 screener 口径一致；
+    # 旧版用 f['score']（不含加分）→ 盘后与盘中重筛的 score_adj 差 1 分。
+    f['score_adj'] = round(min(100.0, max(0.0, f['score_raw'] + fac['score_adj'])), 1)
     f['factors'] = fac
     f['resonance'] = engine.resonance(f)          # 量价共振 2/3 明细（机器可算）
     f['pos_detail'] = engine.position_breakdown(f)  # 位置维逐项拆解（只展示）
@@ -811,10 +822,11 @@ def _live_px_overwrite(out):
                 r['px'], r['pct'] = v[0], v[1]
         # v2.1：覆写现价后必须重算等级，否则缓存页会出现「现价已越沿、等级仍是轻仓」
         for r in rows:
-            px, bhi, slv = r.get('px'), r.get('buy_hi'), r.get('sl')
+            px, bhi, slv, blo = r.get('px'), r.get('buy_hi'), r.get('sl'), r.get('buy_lo')
             if not px:
                 continue
             det = r.get('detail') or ''
+            pct = r.get('pct') or 0
             if slv and px <= slv:
                 if r.get('level') != '立即止损':
                     r['level'] = '立即止损'
@@ -823,6 +835,16 @@ def _live_px_overwrite(out):
                     and '越买区上沿' not in det:
                 r['level'] = '轻仓尝试'
                 r['detail'] = det + f' · ⚠实时现价{px}越买区上沿{bhi}，追高降档'
+            # v4 修（D2）：买区内弱势封顶轻仓——与 _deep/盘中重估同口径；
+            # 旧版漏了这条 → 缓存页可能出现「现价下跌/下半部却仍满仓」的残留。
+            elif blo and bhi and bhi > blo and blo <= px <= bhi \
+                    and r.get('level') in ('满仓猛干', '轻仓尝试') \
+                    and (pct <= 0 or (px - blo) / (bhi - blo) < 0.5) \
+                    and '封顶轻仓' not in det:
+                r['level'] = '轻仓尝试'
+                _zp = (px - blo) / (bhi - blo) * 100
+                _why = '今日下跌未企稳' if pct <= 0 else f'仍在买区下半部({_zp:.0f}%)'
+                r['detail'] = det + f' · ⚠{_why}，封顶轻仓（与再评估同口径）'
     except Exception:
         pass
     return out
@@ -1125,9 +1147,13 @@ def _sim_cash(db):
     rows = qdb.sim_all(db)
     cash = init
     for r in rows:
-        if r['status'] == 'sold':
-            cash += (r['sell_price'] or 0) * r['shares'] - (r.get('fee') or 0)
+        # v4 修：买侧费用只扣一次（旧版 sold 行在 += 分支里又扣了一遍 fee → 现金被双扣）；
+        # 卖侧费用按 sim_sell 同口径现算（卖佣万一不免5 + 印花0.05%），旧版漏扣。
         cash -= r['cost'] + (r.get('fee') or 0)
+        if r['status'] == 'sold':
+            amt = (r['sell_price'] or 0) * r['shares']
+            if amt > 0:
+                cash += amt - (qdb.comm_fee(db, amt) + amt * 0.0005)
     return init, round(cash, 2)
 
 

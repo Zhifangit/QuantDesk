@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""竞价策略 v2：9:25–9:35 时间窗守卫 + 买区必须上下沿同时满足
+"""竞价策略 v2：9:25–9:30 时间窗守卫 + 买区必须上下沿同时满足
 
 v1 的问题
 - 没有时间窗：收盘后跑「竞价策略」，用的是全天成交额，却显示成「竞价量/前日额 117%」，
@@ -7,8 +7,8 @@ v1 的问题
 - `in_zone` 只判买区上沿（px<=buy_hi），603667 竞价 49.84 已跌破买区 50.48~50.93 仍判"回踩进买区→出手"
 - 大盘情绪读的是 `spot` 表（可能是前一交易日的快照）
 v2
-- in_window()：9:25–9:35 才算有效；超窗时 verdict 统一标注「非竞价时段·仅供参考」，量能列置空
-- in_zone：buy_lo ≤ px ≤ buy_hi 且未跌破前收 97%（破位不算回踩）
+- in_window()：9:25–9:30 才算有效；超窗时 verdict 统一标注「非竞价时段·仅供参考」，量能列置空
+- in_zone：buy_lo ≤ px < buy_hi 且未跌破前收 97%（破位不算回踩）
 - 大盘情绪用本次拉取的新鲜快照现算
 """
 import datetime
@@ -128,7 +128,10 @@ def check_auction(db):
     today = datetime.date.today().isoformat()
     thr_lo = qdb.get_number(db, 'auction_open_lo', 2.0)
     thr_hi = qdb.get_number(db, 'auction_open_hi', 7.0)
-    thr_vol = qdb.get_number(db, 'auction_vol_ratio', 1.0) / 100.0
+    # v4 修（A2 残留）：vr 基准已改为「今日竞价额/前日竞价额」（≈1.0=持平），
+    # 阈值应直接是倍数 1.0；旧版残留的 /100 是「占前日全天额百分比」时代的口径，
+    # 会把达标线压到 0.01 → 量能闸形同虚设（任何竞价额都"达标"）。
+    thr_vol = qdb.get_number(db, 'auction_vol_ratio', 1.0)
     results = []
     import ledger as _led
     for c in hot:
@@ -191,7 +194,7 @@ def check_auction(db):
         over_txt = (f'（已越买区上沿{c["buy_hi"]:.2f} {(px / c["buy_hi"] - 1) * 100:+.1f}%）'
                     if over_buy else '')
         if tag == 'no_window':
-            note = (f'{key}非竞价时段（9:25–9:35）拉取，仅展示价格。'
+            note = (f'{key}非竞价时段（9:25–9:30）拉取，仅展示价格。'
                     f'高开{gap:+.1f}%，买区 {c["buy_lo"]}~{c["buy_hi"]}，止损 {c["sl"]}')
         elif tag == 'gap_hi':
             note = (f'{key}高开{gap:+.1f}%>{thr_hi:.0f}% 追高不追，'

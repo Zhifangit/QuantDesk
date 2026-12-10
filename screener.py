@@ -108,13 +108,21 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None):
                 continue
             # v3 修 P0-6：盘中当根 bar 未走完，vol_ratio=至今量/前5日全天均量 会系统性偏低
             # （10:00 约 0.15），导致量能维与「共振」在盘中集体失真 → 按时段进度归一。
+            # v4 修（D1）：归一窗口从「再评估时段(9:30起)」扩到 9:25–15:00——竞价尾段
+            # （9:25–9:30）跑重筛时旧版不归一，量能维集体偏低；曲线 9:30 才起算，
+            # 之前给 2% 下限（竞价额约占全天 1~2%，归一后 vr≈0.5~1 合理）。
             try:
                 import datetime as _dt
                 import reassess as _rs
                 _now = _dt.datetime.now()
-                if str(f['date'])[:10] == _now.date().isoformat() and _rs.in_window(_now):
+                if str(f['date'])[:10] == _now.date().isoformat() \
+                        and _dt.time(9, 25) <= _now.time() < _dt.time(15, 0):
                     _frac = _rs._elapsed_frac(_now)
-                    if _frac and 0.15 <= _frac <= 1.0:
+                    _auction_tail = _now.time() < _dt.time(9, 30)
+                    if _auction_tail:
+                        _frac = 0.02
+                    if _frac and ((_auction_tail and _frac == 0.02)
+                                  or (0.15 <= _frac <= 1.0)):
                         f['vol_ratio'] = round(min(6.0, max(0.02, f['vol_ratio'] / _frac)), 2)
                         f['score_raw'], f['score_detail'] = engine.quant_score(f)
                         f['score'] = f['score_raw']
