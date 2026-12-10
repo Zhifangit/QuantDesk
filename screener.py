@@ -75,7 +75,27 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None):
     px_lo, px_hi = float(cfg['price_min']), float(cfg['price_max'])
     to_lo, to_hi = float(cfg['turnover_min']), float(cfg['turnover_max'])
     ytd_lim = float(cfg.get('screen_ytd_max') or 0)
-    lt = qdb.latest_trade_date(db)      # v2.1：只对「有最新交易日 bar」的候选打分
+    lt = qdb.latest_trade_date(db)
+    # v3.2（12-10 老大钦定）：盘中放宽滞后门槛。
+    # 旧逻辑「最新bar != latest_trade_date 即剔除」在盘中早期会把大票成批剔掉：
+    # latest_trade_date 只要任意一只票有今日合成bar就跳到今日，而多数票还没同步到
+    # 今日bar（中科曙光案例：12-09 bar 是有效评分基准却被当滞后剔除，榜单换血）。
+    # 新逻辑：盘中以「上一交易日」为最低有效基准，最新bar比它旧才算真滞后；
+    # 收盘后（今日bar定稿）行为不变。
+    min_valid = lt
+    try:
+        import datetime as _dt
+        _now = _dt.datetime.now()
+        if lt and qdb.is_trading_day(_now.date()) \
+                and _dt.time(9, 25) <= _now.time() < _dt.time(15, 5):
+            _d = _dt.date.fromisoformat(lt)
+            for _ in range(10):
+                _d -= _dt.timedelta(days=1)
+                if qdb.is_trading_day(_d):
+                    min_valid = _d.isoformat()
+                    break
+    except Exception:
+        pass
     scored = []
     n_stale = 0
     for i, c in enumerate(cand):
@@ -100,7 +120,7 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None):
                         f['score'] = f['score_raw']
             except Exception:
                 pass
-            if lt and f['date'] != lt:      # 当日 bar 缺失/滞后 → 不参与盘中排序
+            if min_valid and f['date'] < min_valid:   # 最新bar比最低有效基准还旧 → 真滞后剔除
                 n_stale += 1
                 continue
             # v2.2：默认放行年内翻倍票（见 ytd_allowed 说明），设置 >0 时按旧逻辑封顶
