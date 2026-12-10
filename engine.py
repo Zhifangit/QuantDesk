@@ -1,0 +1,413 @@
+# -*- coding: utf-8 -*-
+"""量化引擎 v2：指标计算、四维评分、结构性价位、四色终评
+
+v2 变更（2026-12-08 评估后重写，详见 docs/V2改造说明.md）
+1. 价位线可执行
+   - sl  = max(MA20×0.99, 现价−1.6N) 再封顶 −8%、下限 −3%（N=ATR20）
+   - tp1 = max(现价+2.4N, 现价×1.06, 20日高×1.01)，且不高于 现价+6N 与 +30%
+           即「1.5 倍止损距离」为基准，同时尊重 20 日高这一真实阻力位
+   - 赔率拆成两个：rr_now（现价入场）、rr_zone（回踩买区入场），不再用买区中值自欺
+   - action 给出人话建议：现价可买 / 等回踩 x 再买 / 不参与
+2. 评分去重
+   - v1 的 `macd_hist>0` 与 `dif>dea` 数学等价（hist=2*(dif-dea)），重复给 18/25 分 → v2 只给一次
+   - 量比改为「今量 / 前 5 日均量（不含当日）」，v1 分母含当日导致放量判定系统性偏严
+   - pos_in_60d 用真 60 日低点；位置维改平滑函数，不再是近高/非近高两档
+3. 阈值判断用 score_raw（四维原始分 0~100），大盘/行业/RS 因子只做展示与风险否决，不再整体平移阈值
+"""
+import math
+
+import pandas as pd
+
+VERSION = 'v2.2'
+
+# 赔率口径常量（v2.2：action 与 final_level 共用同一组数字，避免多处硬编码漂移）
+RR_ACTION = 2.0        # v3：现价入场赔率 ≥2.0 才说'现价可买'（旧 1.4 因止损口径几乎恒真）
+RR_ZONE_ACTION = 2.0   # v3：回踩赔率 ≥2.0 才说'等回踩 x 再买'，否则'不参与'
+MIN_BARS = 60          # 少于 60 根无法算 MA60，v1 用 30 导致 ma60=NaN 使 /api/kline 500
+
+
+def _f(x, default=0.0):
+    """安全浮点：NaN/None/异常 → default"""
+    try:
+        v = float(x)
+        return v if math.isfinite(v) else default
+    except Exception:
+        return default
+
+
+def _r(x, n=2):
+    return round(_f(x), n)
+
+
+def compute_features(kline, min_bars=MIN_BARS):
+    """kline: list[dict] 按日期升序。返回特征 dict（末行为最新交易日），不足 min_bars 返回 None"""
+    if not kline or len(kline) < min_bars:
+        return None
+    df = pd.DataFrame(kline)
+    for col in ('open', 'high', 'low', 'close', 'volume'):
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors='coerce')
+    df = df.dropna(subset=['open', 'high', 'low', 'close'])
+    if len(df) < min_bars:
+        return None
+    c = df['close']
+    for n in (5, 10, 20, 60):
+        df[f'ma{n}'] = c.rolling(n).mean()
+    # MACD
+    ema12 = c.ewm(span=12, adjust=False).mean()
+    ema26 = c.ewm(span=26, adjust=False).mean()
+    df['dif'] = ema12 - ema26
+    df['dea'] = df['dif'].ewm(span=9, adjust=False).mean()
+    df['macd_hist'] = (df['dif'] - df['dea']) * 2
+    # RSI（Wilder 平滑）
+    diff = c.diff()
+    for n in (6, 12, 24):
+        up = diff.clip(lower=0).ewm(alpha=1 / n, adjust=False).mean()
+        dn = (-diff.clip(upper=0)).ewm(alpha=1 / n, adjust=False).mean()
+        df[f'rsi{n}'] = 100 - 100 / (1 + up / dn.replace(0, 1e-9))
+    # BOLL
+    df['boll_mid'] = c.rolling(20).mean()
+    sd = c.rolling(20).std()
+    df['boll_up'] = df['boll_mid'] + 2 * sd
+    df['boll_dn'] = df['boll_mid'] - 2 * sd
+    # 量能：前 5 日均量（不含当日）
+    df['vol_ma5_prev'] = df['volume'].shift(1).rolling(5).mean()
+    last, prev = df.iloc[-1], df.iloc[-2]
+    n = len(df)
+    hi20 = _f(df['high'].tail(20).max())
+    lo20 = _f(df['low'].tail(20).min())
+    hi60 = _f(df['high'].tail(60).max())
+    lo60 = _f(df['low'].tail(60).min())
+    lo5 = _f(df['low'].tail(5).min())
+    pc = c.shift(1)
+    tr = pd.concat([(df['high'] - df['low']),
+                    (df['high'] - pc).abs(),
+                    (df['low'] - pc).abs()], axis=1).max(axis=1)
+    atr20 = _f(tr.tail(20).mean())
+    hi250 = _f(df['high'].tail(250).max())
+    lo250 = _f(df['low'].tail(250).min())
+    close = _f(last['close'])
+    vol_prev5 = _f(last['vol_ma5_prev'], 0.0)
+    vol_ratio = _f(_f(last['volume']) / vol_prev5, 1.0) if vol_prev5 > 0 else 1.0
+    # 前一交易日的量比（v2.1 误把当日 vol_ratio 复制过来，前端详情「量比(不含当日)」会显示错值）
+    if len(df) >= 7:
+        _pm = _f(df['volume'].iloc[-7:-2].mean())
+        vol_ratio_prev = _f(_f(df['volume'].iloc[-2]) / _pm, 1.0) if _pm > 0 else 1.0
+    else:
+        vol_ratio_prev = 1.0
+    chg20 = ((close / _f(df['close'].iloc[-21], close) - 1) * 100) if len(df) > 21 else 0.0
+    _dl, _dh = _f(last['low']), _f(last['high'])
+    day_close_pos = _f((close - _dl) / max(1e-9, _dh - _dl), 0.5)   # 收盘在当日振幅中的位置
+    f = dict(
+        date=str(last['date'])[:10], close=close,
+        ma5=_r(last['ma5']), ma10=_r(last['ma10']),
+        ma20=_r(last['ma20']), ma60=_r(last['ma60']),
+        dif=_r(last['dif'], 3), dea=_r(last['dea'], 3), macd_hist=_r(last['macd_hist'], 3),
+        hist_prev=_r(df['macd_hist'].iloc[-2], 3),
+        rsi6=_r(last['rsi6'], 1), rsi12=_r(last['rsi12'], 1), rsi24=_r(last['rsi24'], 1),
+        boll_up=_r(last['boll_up']), boll_mid=_r(last['boll_mid']), boll_dn=_r(last['boll_dn']),
+        vol_ratio=_r(vol_ratio, 2), vol_ratio_prev=_r(vol_ratio_prev, 2),
+        day_close_pos=_r(day_close_pos, 3),
+        hi20=_r(hi20), lo20=_r(lo20), hi60=_r(hi60), lo60=_r(lo60), lo5=_r(lo5),
+        atr20=_r(atr20, 3), hi250=_r(hi250), lo250=_r(lo250),
+        pct_chg=_r((close / _f(prev['close'], close) - 1) * 100, 2),
+        chg20=_r(chg20, 2),
+    )
+    f['atr_pct'] = _r(f['atr20'] / close * 100, 2) if close else 0.0
+    f['pos_in_250d'] = _r((close - lo250) / max(1e-9, hi250 - lo250), 3)
+    f['pos_in_60d'] = _r((close - lo60) / max(1e-9, hi60 - lo60), 3)
+    f['pos_in_60d'] = max(0.0, min(1.0, f['pos_in_60d']))
+    f['dist_52w_hi'] = _r((close / hi250 - 1) * 100, 1) if hi250 else 0.0
+    f['ma20_dev'] = _r((close / f['ma20'] - 1) * 100, 2) if f['ma20'] else 0.0
+    f['ma_bull'] = bool(f['ma5'] > f['ma10'] > f['ma20'] > f['ma60'])
+    f['above_all_ma'] = bool(close > f['ma5'] and close > f['ma10']
+                             and close > f['ma20'] and close > f['ma60'])
+    f['macd_golden'] = bool(f['dif'] > f['dea'] and f['macd_hist'] > 0)
+    f['hist_expand'] = bool(f['macd_hist'] > f['hist_prev'])
+    f['near_hi20'] = bool(close >= hi20 * 0.97)
+    # 年内低点/倍数（保留给 basalt 与筛选）
+    year = str(last['date'])[:4]
+    try:
+        ydf = df[df['date'].astype(str).str.startswith(year)]
+        ytd_low = _f(ydf['low'].min(), lo20)
+    except Exception:
+        ytd_low = lo20
+    f['ytd_low'] = _r(ytd_low)
+    f['ytd_ratio'] = _r(close / ytd_low, 2) if ytd_low else None
+    f['big_day_20'] = bool((df['close'].pct_change().tail(20) >= 0.05).any())
+    f['score_raw'], f['score_detail'] = quant_score(f)
+    f['score'] = f['score_raw']            # 兼容旧调用；加因子后的综合分由调用方算 score_adj
+    f['zones'] = price_zones(f)
+    f['engine_version'] = VERSION
+    return f
+
+
+def quant_score(f):
+    """四维原始分 0~100：趋势 25 + 动能 25 + 量能 25 + 位置 25
+
+    v2.2：量能维补满 25（放量 12 + 放量上涨 8 + 收盘强势 5），四维实际满分回到 100。
+    """
+    d, s = {}, 0.0
+    # ---- 趋势 25 ----
+    t = 0.0
+    if f['close'] > f['ma20']:
+        t += 8
+    if f['ma20'] > f['ma60']:
+        t += 7
+    if f['ma5'] > f['ma10'] > f['ma20']:
+        t += 10
+    d['trend'] = t
+    s += t
+    # ---- 动能 25：MACD 12 + RSI 13（v1 里 hist>0 与 dif>dea 等价，重复给了 18 分）----
+    m = 0.0
+    if f['dif'] > f['dea']:
+        m += 8
+    if f.get('hist_expand'):
+        m += 4
+    if f['dif'] > 0:
+        m += 4
+    r12 = f['rsi12']
+    if 50 < r12 < 75:
+        m += 9
+    elif 45 <= r12 <= 50 or 75 <= r12 <= 82:
+        m += 4
+    d['momentum'] = m
+    s += m
+    # ---- 量能 25（v2.2：原实现上限只有 18，四维实际满分 93，满仓 80 线被隐性抬高）----
+    v = 0.0
+    vr = f['vol_ratio']
+    if vr >= 1.5:
+        v += 12
+    elif vr >= 1.2:
+        v += 10
+    elif vr >= 1.0:
+        v += 7
+    elif vr >= 0.85:
+        v += 4
+    if f['pct_chg'] > 0 and vr >= 1.2:
+        v += 8            # 放量上涨：资金真进
+    if f['pct_chg'] > 0 and f.get('day_close_pos', 0.5) >= 0.6:
+        v += 5            # 收盘收在当日振幅上半部：量价配合（补满 25 分的第三项）
+    if f['pct_chg'] < 0 and vr >= 1.5:
+        v -= 4            # 放量下跌：出货嫌疑
+    if vr < 0.85 and (f['ma5'] > f['ma10'] > f['ma20']):
+        v += 4            # 多头缩量回调：洗盘非出货
+    v = max(0.0, v)
+    d['volume'] = min(25.0, v)
+    s += d['volume']
+    # ---- 位置 25：距20日高平滑 15 + MA20乖离健康 5 + 52周位置 5 ----
+    pd_ = position_breakdown(f)
+    p = pd_['total']
+    d['position'] = round(p, 1)
+    s += p
+    return round(min(100.0, s), 1), d
+
+
+def resonance(f):
+    """量价共振三条（与 basalt 提示词的信心档位同源，机器可算）
+
+    ① 放量上涨：量比≥1.2 且 当日涨跌>0
+    ② 多头排列：MA5>MA10>MA20>MA60
+    ③ MACD 红柱放大：柱体>0 且较前一日放大
+    另算"过热/矛盾"四条（RSI6≥80、缩量上涨、20日涨>30%、60日位置≥95%）
+    """
+    conds = (
+        ('放量上涨', (_f(f.get('vol_ratio'), 0) >= 1.2 and _f(f.get('pct_chg'), 0) > 0)),
+        ('多头排列', bool(f.get('ma_bull'))),
+        ('红柱放大', bool(f.get('hist_expand')) and _f(f.get('macd_hist'), 0) > 0),
+    )
+    over = []
+    if _f(f.get('rsi6'), 0) >= 80:
+        over.append('RSI6≥80')
+    if _f(f.get('vol_ratio'), 9) < 0.8 and _f(f.get('pct_chg'), 0) > 0:
+        over.append('缩量上涨')
+    if _f(f.get('chg20'), 0) > 30:
+        over.append('20日涨>30%')
+    if _f(f.get('pos_in_60d'), 0) >= 0.95:
+        over.append('60日位置≥95%')
+    hits = [n for n, ok in conds if ok]
+    return dict(n_hit=len(hits), total=3, hits=hits,
+                missing=[n for n, ok in conds if not ok], over=over)
+
+
+def allowed_bands(f):
+    """提示词信心档位的**允许区间集合**（与 SYSTEM 逐条对应）
+
+    关键：提示词 40~69 写的是「只成立一条，**或信号互相矛盾**」，所以「成立两条但存在
+    过热项」时 LLM 降到 40~69 是**允许**的（600570：共振2/3、RSI6=85.7、信心62 不算偏离）。
+    返回 dict(lo, hi, bands=[[lo,hi],...], reason, over)；lo/hi 是主档（供满仓闸用）。
+    """
+    r = resonance(f)
+    hit, over = r['n_hit'], len(r['over'])
+    rsi6 = _f(f.get('rsi6'), 0)
+    pos60 = _f(f.get('pos_in_60d'), 0)
+    if over >= 2:
+        bands = [[0, 39]]
+        reason = '过热/矛盾≥2：' + '、'.join(r['over'])
+    elif hit >= 3 and pos60 < 0.70 and rsi6 < 80:
+        bands = [[85, 100]]
+        reason = '三条共振全中且位置/超买达标'
+    elif hit >= 2:
+        bands = [[70, 84]]
+        reason = '共振两条'
+        if over >= 1:      # 提示词允许的「信号互相矛盾」档
+            bands.append([40, 69])
+            reason += '（有%s → 亦允许40~69）' % '、'.join(r['over'])
+    else:
+        bands = [[40, 69]]
+        reason = ('只成立一条' if hit == 1 else '无共振')
+    return dict(lo=bands[0][0], hi=bands[0][1], bands=bands, reason=reason, over=r['over'])
+
+
+def confidence_band(f):
+    """主档位（兼容旧调用）→ (lo, hi, reason)"""
+    ab = allowed_bands(f)
+    return (ab['lo'], ab['hi'], ab['reason'])
+
+
+def conf_offband(f, conf, tol=5.0):
+    """LLM 信心是否偏离所有允许区间（容差 tol 分，避免边界抖动）→ 0/1"""
+    try:
+        c = _f(conf, 0)
+        for lo, hi in allowed_bands(f)['bands']:
+            if lo - tol <= c <= hi + tol:
+                return 0
+        return 1
+    except Exception:
+        return 0
+
+
+def position_breakdown(f):
+    """位置维 25 分的逐项拆解（**只用于展示**，实际打分也是这一套口径）
+
+    ① 距20日高 15 分：现价越接近 20 日高越高（5% 窗口线性到 0）
+       实测全市场 86% 的标的该项为 0 —— 本质接近"是否贴新高"的二值开关，暂不改分，先让拆解可见
+    ② MA20 乖离健康 5 分：0~10% 给满，超 10% 不给
+    ③ 52 周位置 5 分：30%~95% 给满；<30%（深跌）与 >95%（追高）都不给
+    """
+    close = _f(f.get('close'))
+    hi20 = _f(f.get('hi20'), 0)
+    dev = _f(f.get('ma20_dev'), 99)
+    pos250 = _f(f.get('pos_in_250d'), -1)
+    dist_pct = ((hi20 - close) / hi20 * 100) if hi20 > 0 else None
+    p_hi = 0.0
+    if hi20 > 0:
+        prox = 1 - max(0.0, min(1.0, (hi20 - close) / (0.05 * hi20)))
+        p_hi = 15 * prox
+    p_dev = 5.0 if 0.0 <= dev <= 10.0 else 0.0
+    p_250 = 5.0 if 0.30 <= pos250 <= 0.95 else 0.0
+    return dict(total=round(p_hi + p_dev + p_250, 1),
+                p_hi=round(p_hi, 1), p_dev=round(p_dev, 1), p_250=round(p_250, 1),
+                dist_hi_pct=round(dist_pct, 2) if dist_pct is not None else None,
+                ma20_dev=round(dev, 2) if dev != 99 else None,
+                pos250=round(pos250, 3) if pos250 >= 0 else None,
+                cap=25)
+
+
+def price_zones(f):
+    """结构性价位 + 诚实赔率（v2）
+
+    设计口径（短线波段，持有 1~5 个交易日）：
+    - 止损 = 1.6×ATR20，且不宽于 −8%、不窄于 −3%
+    - 止盈 = max(现价+2.4×ATR20, 现价×1.06, 20日高×1.01)，不高于 +30%
+      即「1.5 倍止损距离」为基准，同时尊重 20 日高这一真实阻力位
+    - 赔率分别按「现价入场」与「回踩买区入场」计算，避免 v1 用买区中值自欺（真实赔率 0.2）
+    """
+    close = _f(f['close'])
+    if close <= 0:
+        return dict(buy_lo=0.0, buy_hi=0.0, tp1=0.0, tp2=0.0, sl=0.0,
+                    rr_now=0.0, rr_zone=0.0, action='不参与', atr_N=0.0,
+                    risk_pct=0.0, target_pct=0.0)
+    N = max(_f(f.get('atr20'), 0.0), close * 0.015)      # ATR 下限 1.5%，防退化
+    # v3 修：旧实现 max(MA20*0.99, close-1.6N) 再 min(close*0.97)，在现价≤MA20 时
+    # 会把止损钳成固定 −3%（高波动票仅 0.2~0.6×ATR，必被日内噪声扫损，且赔率虚高）。
+    # 止损距离必须由 ATR 决定：至少 1.6ATR 或 3%，最多 8%。
+    risk = max(1.6 * N, close * 0.03)
+    risk = min(risk, close * 0.08)
+    sl = close - risk
+    # 止盈：1.5 倍止损距离（≈2.4N）+ 至少 +6% + 20 日高上方 1%；上限同时受 ATR 与 +30% 约束
+    tp1 = max(close + 2.4 * N, close * 1.06, _f(f.get('hi20'), 0.0) * 1.01)
+    tp1 = min(tp1, close + 6.0 * N, close * 1.30)
+    hi60 = _f(f.get('hi60'), 0.0)
+    tp2 = max(close + 4.0 * N, tp1 * 1.10, hi60 if hi60 > tp1 * 1.02 else 0.0)
+    tp2 = min(tp2, close * 1.60)
+    # 买区：可小幅追（+0.5%），回踩不深于 −4%；且必须高于止损（否则赔率分母为负）
+    buy_hi = close * 1.005
+    buy_lo = max(_f(f.get('ma10'), 0.0), close - 1.2 * N, close * 0.96, sl * 1.005)
+    # v3：MA10 高于现价时 buy_lo 会被顶到现价上方（13/302 只），「等回踩」实际是追高
+    buy_lo = min(buy_lo, close * 0.995)
+    if buy_lo >= buy_hi:
+        buy_lo = close * 0.985
+    risk = max(close - sl, 0.01)
+    rr_now = _f((tp1 - close) / risk, 0.0)
+    rr_zone = _f((tp1 - buy_lo) / max(buy_lo - sl, 0.01), 0.0)
+    rr_zone = min(rr_zone, 20.0)          # 回踩越接近止损，赔率越极端，封顶避免输出 579 这种噪声值
+    if rr_now >= RR_ACTION:
+        action = '现价可买'
+    elif rr_zone >= RR_ZONE_ACTION:
+        action = f'等回踩 {buy_lo:.2f} 再买'
+    else:
+        action = '不参与'
+    return dict(buy_lo=round(buy_lo, 3), buy_hi=round(buy_hi, 3),
+                tp1=round(tp1, 3), tp2=round(tp2, 3), sl=round(sl, 3),
+                rr_now=round(rr_now, 2), rr_zone=round(rr_zone, 2), action=action,
+                atr_N=round(N, 3),
+                risk_pct=round((1 - sl / close) * 100, 2),
+                target_pct=round((tp1 / close - 1) * 100, 2))
+
+
+LEVEL_COLORS = {'满仓猛干': '#16a34a', '轻仓尝试': '#ca8a04', '观望': '#6b7280', '立即止损': '#dc2626'}
+
+
+def apply_view_override(level, view, below_sl, in_holdings):
+    """LLM 定性对最终档位的覆盖（v2.2 收窄）
+
+    - 跌破止损（价格事实）→ 立即止损，任何观点都不能翻案
+    - 观点悲观但没破止损：持仓票只降为「观望」并提示减仓，**不再直接给「立即止损」**
+      （历史教训：v2 曾用 LLM 悲观把未破止损的持仓票判止损，次日 +4.55%）
+    """
+    if below_sl:
+        return level, ''
+    if view != '悲观':
+        return level, ''
+    if in_holdings and level != '立即止损':
+        return '观望', 'LLM悲观(持仓): 建议减仓并收紧观察，止损仍以价格为准'
+    if not in_holdings and level in ('满仓猛干', '轻仓尝试'):
+        return '观望', 'LLM悲观: 降为观望'
+    return level, ''
+ACTION_COLORS = {'现价可买': '#2563eb', '不参与': '#6b7280'}
+
+
+def final_level(quant_score_v, basalt_view, confidence, risk, below_sl,
+                thr_full_score=85, thr_full_conf=70, thr_light_score=65,
+                rr_now=9.0, rr_zone=9.0, mkt_adj=0,
+                thr_full_rr=1.4, thr_light_rr=0.9, band_hi=None):
+    """四色终评 v2.2：四道闸
+
+    ① 赔率闸：满仓要求现价赔率 ≥ thr_full_rr；轻仓要求「现价赔率 ≥ thr_light_rr 或 回踩赔率 ≥ 1.4」
+    ② 大盘否决：mkt_adj ≤ -6（大盘极弱）时不给满仓
+    ③ 机器档位闸：band_hi < 70（共振不足两条 / 过热≥2 条）时不给满仓
+       （LLM 信心在过热票上会给出 62~72，单靠 conf≥70 会被绕过）
+    ④ 过热封顶：band_hi < 40（过热/矛盾≥2 条）时最多「观望」，不给任何买入档
+    quant_score_v 传 score_raw（四维原始分），不传加因子后的分数，避免阈值随大盘平移
+    """
+    if below_sl:
+        return '立即止损'
+    # v2.2：机器档位 0~39（过热/矛盾 ≥2 条）→ 最多观望，不给任何买入档
+    if band_hi is not None and _f(band_hi, 100) < 40:
+        return '观望'
+    view = basalt_view or '中性'
+    conf = _f(confidence, 0)
+    rk = _f(risk, 0.6)
+    # 机器档位闸（v2.2）：LLM 信心再高，若按共振/过热事实算出来的档位上限 < 70
+    # （= 共振不足两条，或过热/矛盾 ≥2 条），不给满仓。实测 LLM 在过热票上会给出 62~72，
+    # 单靠 conf≥70 会把「本应 0~39」的票放进满仓。
+    if band_hi is not None and _f(band_hi, 100) < 70:
+        pass
+    elif (quant_score_v >= thr_full_score and view == '乐观' and conf >= thr_full_conf
+            and rk <= 0.55 and rr_now >= thr_full_rr and _f(mkt_adj, 0) > -6):
+        return '满仓猛干'
+    if (view == '乐观' or quant_score_v >= thr_light_score) and \
+            (rr_now >= thr_light_rr or rr_zone >= RR_ZONE_ACTION):
+        return '轻仓尝试'
+    return '观望'

@@ -1,0 +1,220 @@
+# -*- coding: utf-8 -*-
+"""engine 纯函数单元测试（不联网、不碰数据库）
+
+跑法：python -m pytest tests -q   或   python tests/test_engine.py
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import engine
+
+
+def _fake_bars(n=120, start=10.0, drift=0.002, amp=0.02, seed=1):
+    """构造一段可复现的上升趋势 K 线"""
+    import math
+    rows = []
+    for i in range(n):
+        base = start * (1 + drift) ** i
+        wob = base * amp * math.sin(i / 3.0 + seed)
+        o = base + wob * 0.3
+        c = base + wob
+        h = max(o, c) * (1 + amp * 0.6)
+        l = min(o, c) * (1 - amp * 0.6)
+        rows.append(dict(date=f'2026-{1 + i // 28:02d}-{1 + i % 28:02d}', open=round(o, 2),
+                         high=round(h, 2), low=round(l, 2), close=round(c, 2),
+                         volume=1e6 * (1 + 0.1 * math.sin(i)), amount=1e8))
+    return rows
+
+
+def test_min_bars_returns_none():
+    assert engine.compute_features([]) is None
+    assert engine.compute_features(_fake_bars(59)) is None
+    f = engine.compute_features(_fake_bars(60))
+    assert f is not None and f['close'] > 0
+
+
+def test_features_have_no_nan():
+    f = engine.compute_features(_fake_bars(300))
+    for k, v in f.items():
+        if isinstance(v, float):
+            assert v == v, f'{k} 是 NaN'          # NaN != NaN
+            assert abs(v) != float('inf'), f'{k} 是 inf'
+
+
+def test_score_bounds():
+    f = engine.compute_features(_fake_bars(300))
+    assert 0 <= f['score_raw'] <= 100
+    d = f['score_detail']
+    assert 0 <= d['trend'] <= 25
+    assert 0 <= d['momentum'] <= 25
+    assert 0 <= d['volume'] <= 25
+    assert 0 <= d['position'] <= 25
+
+
+def test_momentum_not_double_counted():
+    """v1 的 hist>0 与 dif>dea 等价，重复给 18 分；v2 单条件最多 12 分 + RSI 13"""
+    f = engine.compute_features(_fake_bars(300))
+    d = f['score_detail']
+    assert d['momentum'] <= 25
+    # 同一根 K 线上 MACD 方向与柱体方向必须一致（数学等价）
+    assert (f['macd_hist'] > 0) == (f['dif'] > f['dea'])
+
+
+def test_zone_geometry():
+    for seed in (1, 2, 3, 7):
+        f = engine.compute_features(_fake_bars(300, seed=seed))
+        z = f['zones']
+        assert z['sl'] < f['close'], '止损必须低于现价'
+        assert z['tp1'] > f['close'], '止盈必须高于现价'
+        assert z['buy_lo'] <= z['buy_hi'], '买区下沿必须 ≤ 上沿'
+        assert 3.0 - 1e-6 <= z['risk_pct'] <= 8.0 + 1e-6, f"风险预算越界: {z['risk_pct']}"
+        assert z['target_pct'] >= 6.0 - 1e-6, f"止盈空间不足: {z['target_pct']}"
+        assert z['rr_now'] == round((z['tp1'] - f['close']) / (f['close'] - z['sl']), 2) \
+            or abs(z['rr_now'] - (z['tp1'] - f['close']) / (f['close'] - z['sl'])) < 0.02
+
+
+def test_rr_now_reasonable():
+    """v1 真实赔率中位 0.2；v2 几何上必须 ≥1.4（否则不该给"现价可买"）"""
+    f = engine.compute_features(_fake_bars(300))
+    z = f['zones']
+    assert z['rr_now'] >= 1.0
+    if z['action'] == '现价可买':
+        assert z['rr_now'] >= 1.4
+
+
+def test_buy_zone_reachable():
+    """v1 买区上沿中位在现价下方 5%+（永远等不到）；v2 必须在现价附近"""
+    f = engine.compute_features(_fake_bars(300))
+    z = f['zones']
+    assert z['buy_hi'] <= f['close'] * 1.006
+    assert z['buy_lo'] >= f['close'] * 0.955, '回踩买区不应低于现价 4.5%'
+
+
+def test_position_breakdown_matches_score():
+    """v2.2：位置维拆解必须与实际打分一致（603305 实测 7.3 = 2.3+5+0）"""
+    bars = _fake_bars(120)
+    f = engine.compute_features(bars)
+    pd_ = engine.position_breakdown(f)
+    score, d = engine.quant_score(f)
+    assert abs(pd_['total'] - d['position']) < 0.11, (pd_, d['position'])
+    assert abs(pd_['p_hi'] + pd_['p_dev'] + pd_['p_250'] - pd_['total']) < 0.11
+
+
+def test_resonance_and_confidence_band():
+    """v2.2：共振三条机器可算；信心档位与提示词一致（600570 实测 2/3 缺放量 → 70~84）"""
+    f = dict(vol_ratio=1.01, pct_chg=0.68, ma_bull=True, hist_expand=True,
+             macd_hist=0.906, rsi6=85.7, pos_in_60d=0.894, chg20=12.0)
+    r = engine.resonance(f)
+    assert r['n_hit'] == 2 and r['missing'] == ['放量上涨'], r
+    lo, hi, why = engine.confidence_band(f)
+    assert (lo, hi) == (70, 84), (lo, hi, why)
+
+    # 三条全中 + 位置/超买达标 → 85~100
+    f2 = dict(f, vol_ratio=1.5, rsi6=60, pos_in_60d=0.50)
+    assert engine.resonance(f2)['n_hit'] == 3
+    assert engine.confidence_band(f2)[:2] == (85, 100)
+
+    # 三条全中但 RSI6≥80 → 主档 70~84，且允许 40~69（信号矛盾）
+    f2b = dict(f2, rsi6=82)
+    assert engine.confidence_band(f2b)[:2] == (70, 84)
+    assert engine.allowed_bands(f2b)['bands'] == [[70, 84], [40, 69]]
+
+    # 过热两条 → 0~39
+    f3 = dict(f, rsi6=88, pos_in_60d=0.97)
+    assert engine.confidence_band(f3)[:2] == (0, 39)
+
+
+def test_conf_offband_uses_allowed_bands():
+    base = dict(vol_ratio=1.01, pct_chg=0.68, ma_bull=True, hist_expand=True,
+                macd_hist=0.906, pos_in_60d=0.60, chg20=10.0)
+    # 共振 2/3、过热 1 条（RSI6≥80）：62 落在允许的 40~69 → 不算偏离
+    f_over = dict(base, rsi6=85.7)
+    assert engine.conf_offband(f_over, 62) == 0
+    # 共振 2/3、无过热：只允许 70~84，62 算偏离
+    f_clean = dict(base, rsi6=60)
+    assert engine.conf_offband(f_clean, 62) == 1
+    assert engine.conf_offband(f_clean, 74) == 0
+
+
+def test_volume_dim_can_reach_25():
+    """v2.2：量能维上限必须是 25（v2.1 实际只有 18，四维满分 93 会让满仓 80 线隐性抬高）"""
+    f = dict(ma5=11, ma10=10.8, ma20=10.5, ma60=10, close=10.6, ma20_dev=3.0,
+             dif=0.1, dea=0.05, macd_hist=0.1, hist_expand=True,
+             rsi6=60, rsi12=62, rsi24=58,
+             vol_ratio=1.8, vol_ratio_prev=1.0, pct_chg=3.0, day_close_pos=0.9,
+             hi20=10.6, lo20=9.5, hi60=11, lo60=9, lo5=10,
+             pos_in_60d=0.7, pos_in_250d=0.6, atr20=0.2, near_hi20=True)
+    score, d = engine.quant_score(f)
+    assert d['volume'] == 25.0, f"量能维 = {d['volume']}，应为 25"
+    assert d['trend'] == 25.0 and d['momentum'] == 25.0
+    assert score == 100.0, f'四维全满时应为 100，实际 {score}'
+
+
+def test_vol_ratio_prev_is_previous_day():
+    """v2.1 的 vol_ratio_prev 直接复制了当日值（前端「量比(不含当日)」显示错数）"""
+    bars = _fake_bars(120)
+    # 最后一天量能放大 5 倍
+    bars[-1]['volume'] = bars[-2]['volume'] * 5
+    f = engine.compute_features(bars)
+    assert f['vol_ratio'] > 2.0, f['vol_ratio']
+    assert f['vol_ratio_prev'] < 1.5, f"vol_ratio_prev 应接近前一日常规量比，实际 {f['vol_ratio_prev']}"
+    assert abs(f['vol_ratio_prev'] - f['vol_ratio']) > 0.5
+
+
+def test_band_hi_veto_blocks_full_position():
+    """v2.2：机器档位 <70（共振不足/过热≥2）时，LLM 信心再高也不给满仓"""
+    kw = dict(quant_score_v=95, basalt_view='乐观', confidence=80, risk=0.3,
+              below_sl=False, rr_now=2.0)
+    assert engine.final_level(**kw) == '满仓猛干'
+    assert engine.final_level(**kw, band_hi=84) == '满仓猛干'     # 档位 70~84 可满仓
+    assert engine.final_level(**kw, band_hi=39) == '观望'        # 档位 0~39 → 最多观望
+    assert engine.final_level(**kw, band_hi=69) == '轻仓尝试'
+
+
+def test_view_override_never_overrides_price_stop():
+    """v2.2：LLM 悲观不得把未破止损的持仓票判成"立即止损"；破止损由上游先行处理"""
+    assert engine.apply_view_override('满仓猛干', '悲观', False, True)[0] == '观望'
+    assert engine.apply_view_override('轻仓尝试', '悲观', False, True)[0] == '观望'
+    assert engine.apply_view_override('轻仓尝试', '悲观', False, False)[0] == '观望'
+    assert engine.apply_view_override('满仓猛干', '悲观', True, True)[0] == '满仓猛干'
+    assert engine.apply_view_override('轻仓尝试', '乐观', False, True)[0] == '轻仓尝试'
+    assert engine.apply_view_override('观望', '悲观', False, False)[0] == '观望'
+
+
+def test_final_level_gates():
+    ok = dict(quant_score_v=90, basalt_view='乐观', confidence=80, risk=0.3, below_sl=False)
+    assert engine.final_level(**ok, rr_now=2.0) == '满仓猛干'
+    # 赔率不足 → 不给满仓
+    assert engine.final_level(**ok, rr_now=1.0, rr_zone=2.0) != '满仓猛干'
+    # 大盘极弱 → 不给满仓
+    assert engine.final_level(**ok, rr_now=2.0, mkt_adj=-8) != '满仓猛干'
+    # 跌破止损优先
+    assert engine.final_level(quant_score_v=95, basalt_view='乐观', confidence=90,
+                             risk=0.1, below_sl=True) == '立即止损'
+    # 悲观 + 低分 → 观望
+    assert engine.final_level(quant_score_v=40, basalt_view='悲观', confidence=70,
+                             risk=0.6, below_sl=False, rr_now=2.0) == '观望'
+    # 乐观但赔率一般 → 轻仓
+    assert engine.final_level(quant_score_v=50, basalt_view='乐观', confidence=60,
+                             risk=0.6, below_sl=False, rr_now=1.0, rr_zone=1.8) == '轻仓尝试'
+    # 高分但赔率、回踩赔率都差 → 观望
+    assert engine.final_level(quant_score_v=90, basalt_view='乐观', confidence=80,
+                             risk=0.3, below_sl=False, rr_now=0.5, rr_zone=0.5) == '观望'
+
+
+def test_hot_stock_not_full_position():
+    """过热（RSI6≥85 / 60日位置≥95% / 20日涨≥25%）由 app 层降级；这里校验引擎给出的位置分可识别"""
+    f = engine.compute_features(_fake_bars(300, drift=0.012, amp=0.01))
+    assert f['pos_in_60d'] > 0.8
+
+
+if __name__ == '__main__':
+    n = 0
+    for name, fn in sorted(globals().items()):
+        if name.startswith('test_') and callable(fn):
+            fn()
+            n += 1
+            print('PASS', name)
+    print(f'\n{n} 个用例全部通过')

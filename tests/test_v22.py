@@ -1,0 +1,106 @@
+# -*- coding: utf-8 -*-
+"""v2.2 决策落地测试：组合仓费用口径、superseded 标记、latest_conclusions 过滤"""
+import os
+import sqlite3
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import quantdb as qdb
+import screener
+
+
+def test_clean_marks_conf_offband():
+    """v2.2：LLM 信心偏离规则档 >10 分时打标记（不裁剪，保持透明）"""
+    import basalt_brain
+    base = dict(vol_ratio=1.01, pct_chg=0.68, ma_bull=True, hist_expand=True,
+                macd_hist=0.906, pos_in_60d=0.60, chg20=12.0)
+    j = dict(view='乐观', confidence=62, risk=0.5, rationale='x', note='')
+    # 共振 2/3 但无过热项 → 只允许 70~84，62 属于偏离
+    f_clean = dict(base, rsi6=60)
+    out = basalt_brain._clean(j, 'x', f_clean)
+    assert out['conf_band'] == [70, 84]
+    assert out['conf_offband'] == 1
+    # 有 1 条过热项（RSI6≥80）→ 提示词允许降到 40~69，不算偏离
+    f_over = dict(base, rsi6=85.7)
+    out2 = basalt_brain._clean(j, 'x', f_over)
+    assert out2['conf_band'] == [70, 84]
+    assert out2['conf_bands'] == [[70, 84], [40, 69]]
+    assert out2['conf_offband'] == 0
+    ok = basalt_brain._clean(dict(j, confidence=75), 'x', f_clean)
+    assert ok['conf_offband'] == 0
+
+
+def test_ytd_rule_default_off():
+    """v2.2：默认 0 = 放行年内翻倍票（旧版硬剔除）；设置 >0 时才封顶"""
+    assert screener.ytd_allowed(2.5, 0) is True
+    assert screener.ytd_allowed(12.0, 0) is True
+    assert screener.ytd_allowed(1.9, 2) is True
+    assert screener.ytd_allowed(2.0, 2) is False
+    assert screener.ytd_allowed(None, 2) is True
+
+
+def test_fee_portfolio_caliber():
+    """组合单仓 36,667 元的费率应与股价无关，约 0.13%（含最低 5 元佣金）"""
+    db = sqlite3.connect(':memory:')
+    db.row_factory = sqlite3.Row
+    db.executescript("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);")
+    db.execute("INSERT INTO settings VALUES('comm_rate','0.0001'),('comm_min','5')")
+    fees = [qdb.fee_pct_of(db, 36667) for _ in range(1)]
+    f = fees[0]
+    assert 0.10 <= f <= 0.18, f'组合仓费率应约 0.13%，实际 {f}'
+    # 100 股口径在小金额上明显更贵
+    small = qdb.fee_pct_of(db, 500)
+    assert small > 1.0, small
+    # 无最低佣金约束时与金额无关
+    big = qdb.fee_pct_of(db, 100000)
+    assert abs(big - 0.14) < 0.05, big
+
+
+def _db_with_conclusions():
+    db = sqlite3.connect(':memory:')
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+    CREATE TABLE conclusions(id INTEGER PRIMARY KEY, code TEXT, date TEXT, session TEXT,
+      source TEXT, level TEXT, created_at TEXT, updated_at TEXT, engine_version TEXT,
+      superseded INTEGER DEFAULT 0);
+    CREATE TABLE codes(code TEXT PRIMARY KEY, name TEXT, category TEXT);
+    CREATE TABLE kline(code TEXT, date TEXT, close REAL, PRIMARY KEY(code, date));
+    """)
+    db.executemany(
+        "INSERT INTO conclusions(code,date,session,source,level,created_at,updated_at,"
+        "engine_version,superseded) VALUES(?,?,?,?,?,?,?,?,0)",
+        [('600001', '2026-12-09', 'postmarket', 'screen', '轻仓尝试',
+          '2026-12-09T20:00:00', '2026-12-09T20:00:00', 'v2.2'),
+         ('600002', '2026-12-09', 'postmarket', 'screen', '观望',
+          '2026-12-09T20:00:00', '2026-12-09T20:00:00', 'v2.2')])
+    db.execute("INSERT INTO kline(code,date,close) VALUES('600001','2026-12-09',10)")
+    return db
+
+
+def test_mark_superseded():
+    db = _db_with_conclusions()
+    n = qdb.mark_superseded(db, '2026-12-09', ['600001'])
+    assert n == 1, n
+    rows = {r['code']: r['superseded'] for r in db.execute('SELECT code, superseded FROM conclusions')}
+    assert rows['600001'] == 0 and rows['600002'] == 1, rows
+    # 恢复榜单时能翻回来
+    qdb.mark_superseded(db, '2026-12-09', ['600001', '600002'])
+    rows = {r['code']: r['superseded'] for r in db.execute('SELECT code, superseded FROM conclusions')}
+    assert rows['600002'] == 0, rows
+
+
+def test_latest_conclusions_excludes_superseded():
+    db = _db_with_conclusions()
+    qdb.mark_superseded(db, '2026-12-09', ['600001'])
+    got = {c['code'] for c in qdb.latest_conclusions(db)}
+    assert got == {'600001'}, got
+
+
+if __name__ == '__main__':
+    n = 0
+    for name, fn in sorted(globals().items()):
+        if name.startswith('test_') and callable(fn):
+            fn()
+            n += 1
+            print('PASS', name)
+    print(f'\n{n} 个用例全部通过')

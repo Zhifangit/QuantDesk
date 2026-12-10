@@ -1,0 +1,159 @@
+# -*- coding: utf-8 -*-
+"""全市场筛选 v2：快照预筛 → 并发补K线 → 四维打分 + 因子 → topN
+
+v1 的问题
+- `screen_top_n` 被硬编码 min(...,10)，用户设置更大值被静默忽略
+- 每个候选 3~6 次 get_setting（300 候选 ≈ 1500 次小查询）
+- 榜单按「未加因子」的原始分排序，与最终色级口径不同（筛选榜第 1 ≠ 盘后结论第 1）
+- `_sync_one` 每只都拉全量历史（现已由 datalayer.sync_code 的"今日已同步则跳过"优化）
+v2
+- 设置一次性读入
+- 排序用 score_adj（与盘后口径一致），同时保留 score_raw 供 IC 分析
+- 返回里带 action/rr，前端可直接显示"现在买/等回踩"
+"""
+from concurrent.futures import ThreadPoolExecutor
+
+import engine
+import factors
+import quantdb as qdb
+
+EXCLUDE_KEYWORDS = ('ST', 'st', '退', '*ST', 'S')
+
+
+def _sync_one(code):
+    """并发 worker：独立连接增量同步一只的日K"""
+    try:
+        import datalayer
+        d2 = qdb.get_conn()
+        try:
+            datalayer.sync_code(d2, code, 'stock', timeout=15)
+        finally:
+            d2.close()
+    except Exception:
+        pass
+
+
+def ytd_allowed(ytd_ratio, limit):
+    """现价/年内低点 是否允许入选
+
+    v2.2：旧版 `ytd_ratio >= 2` 硬剔除与 RS（相对强度奖励强势股）/趋势/位置因子方向相反，
+    且评估侧已有 overheat 降级与 LLM 提示词约束 → 改为可配置：limit<=0 放行一切。
+    """
+    limit = float(limit or 0)
+    if limit <= 0:
+        return True
+    return (ytd_ratio or 0) < limit
+
+
+def screen(db, top_n=None, amount_min_yi=None, progress=None):
+    cfg = {k: qdb.get_setting(db, k) for k in (
+        'screen_top_n', 'screen_amount_min', 'fmv_min', 'fmv_max', 'price_min',
+        'price_max', 'turnover_min', 'turnover_max', 'screen_ytd_max',
+        'screen_big_day_min')}
+    top_n = min(int(float(top_n or cfg['screen_top_n'] or 10)), 50)   # 尊重设置（白名单上限 50）
+    if top_n > 20:
+        if progress:
+            progress(f'深析 {top_n} 只会明显变慢（每只一次 LLM），建议 ≤20')
+    amount_min = float(amount_min_yi or cfg['screen_amount_min'] or 5) * 1e8
+    try:
+        import datalayer
+        datalayer.spot_snapshot(db, timeout=45, min_interval=300)   # v2.1：5 分钟内复用，避免一次跑批拉两遍
+    except Exception as e:
+        if progress:
+            progress(f'快照失败: {str(e)[:60]}')
+    rows = db.execute(
+        "SELECT code,name,price,pct,amount FROM spot "
+        "WHERE amount>=? AND (code LIKE '00%' OR code LIKE '60%') "
+        "ORDER BY amount DESC LIMIT 300", (amount_min,)).fetchall()
+    cand = [dict(r) for r in rows
+            if not any(k in (r['name'] or '') for k in EXCLUDE_KEYWORDS)]
+    if progress:
+        progress(f'预筛候选 {len(cand)} 只，开始拉K线打分...')
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        list(ex.map(_sync_one, [c['code'] for c in cand]))
+    fmv_lo, fmv_hi = float(cfg['fmv_min']), float(cfg['fmv_max'])
+    px_lo, px_hi = float(cfg['price_min']), float(cfg['price_max'])
+    to_lo, to_hi = float(cfg['turnover_min']), float(cfg['turnover_max'])
+    ytd_lim = float(cfg.get('screen_ytd_max') or 0)
+    lt = qdb.latest_trade_date(db)      # v2.1：只对「有最新交易日 bar」的候选打分
+    scored = []
+    n_stale = 0
+    for i, c in enumerate(cand):
+        if progress and i % 25 == 0:
+            progress(f'打分进度 {i}/{len(cand)}')
+        try:
+            kl = qdb.get_kline(db, c['code'], 400)
+            f = engine.compute_features(kl)
+            if not f:
+                continue
+            # v3 修 P0-6：盘中当根 bar 未走完，vol_ratio=至今量/前5日全天均量 会系统性偏低
+            # （10:00 约 0.15），导致量能维与「共振」在盘中集体失真 → 按时段进度归一。
+            try:
+                import datetime as _dt
+                import reassess as _rs
+                _now = _dt.datetime.now()
+                if str(f['date'])[:10] == _now.date().isoformat() and _rs.in_window(_now):
+                    _frac = _rs._elapsed_frac(_now)
+                    if _frac and 0.15 <= _frac <= 1.0:
+                        f['vol_ratio'] = round(min(6.0, max(0.02, f['vol_ratio'] / _frac)), 2)
+                        f['score_raw'], f['score_detail'] = engine.quant_score(f)
+                        f['score'] = f['score_raw']
+            except Exception:
+                pass
+            if lt and f['date'] != lt:      # 当日 bar 缺失/滞后 → 不参与盘中排序
+                n_stale += 1
+                continue
+            # v2.2：默认放行年内翻倍票（见 ytd_allowed 说明），设置 >0 时按旧逻辑封顶
+            ytd = f.get('ytd_ratio') or 0
+            if not ytd_allowed(ytd, ytd_lim):
+                continue
+            # v3：20日大阳过滤改为可配置（默认 5=沿用旧行为；设 0 关闭，避免误杀强势慢票）
+            try:
+                _bd_min = float(cfg.get('screen_big_day_min') or 0)
+            except Exception:
+                _bd_min = 5.0
+            if _bd_min > 0 and not f.get('big_day_20'):
+                continue
+            if abs(f['pct_chg']) >= 9.75:
+                continue      # 今日涨跌停
+            eps = qdb.get_eps(db, c['code'])
+            if eps is not None and eps <= 0:
+                continue      # 每股收益≤0 剔除
+            eq = db.execute('SELECT float_mv, turnover FROM ext_quote WHERE code=?',
+                            (c['code'],)).fetchone()
+            if eq is not None:
+                fmv = eq['float_mv'] or 0
+                if fmv < fmv_lo or fmv > fmv_hi:
+                    continue
+                t = eq['turnover']
+                if t and (t < to_lo or t > to_hi):
+                    continue
+            if f['close'] < px_lo or f['close'] > px_hi:
+                continue
+            fac = factors.compute_factors(db, c['code'])
+            score_adj = round(min(100.0, max(0.0, f['score_raw'] + fac['score_adj'])), 1)
+            z = f['zones']
+            scored.append(dict(
+                code=c['code'], name=c['name'],
+                # 盘中口径（老大 12-09）：涨幅/现价用实时 spot，不用昨日日K的 pct_chg
+                pct=(c['pct'] if c['pct'] is not None else f['pct_chg']),
+                price=c['price'], amount=c['amount'],
+                score=f['score_raw'], score_raw=f['score_raw'], score_adj=score_adj,
+                score_detail=f['score_detail'], close=f['close'], vol_ratio=f['vol_ratio'],
+                ma_bull=f['ma_bull'], macd_golden=f['macd_golden'], near_hi20=f['near_hi20'],
+                pos_in_60d=f['pos_in_60d'], ytd_ratio=f.get('ytd_ratio'),
+                action=z['action'], rr_now=z['rr_now'],
+                buy_lo=z['buy_lo'], buy_hi=z['buy_hi'], sl=z['sl'], tp1=z['tp1']))
+        except Exception as e:
+            if progress and i < 5:
+                progress(f'打分异常 {c["code"]}: {str(e)[:60]}')
+            continue
+    # v2.2：排序用 score_raw —— 四色定档吃的是 score_raw，榜单名次必须同口径
+    # （原按 score_adj 排序会出现「综合分高但原始分低」的名次颠倒）
+    scored.sort(key=lambda x: -x['score_raw'])
+    picks = scored[:top_n]
+    if progress:
+        if n_stale:
+            progress(f'跳过 {n_stale} 只（当日K线缺失或滞后）')
+        progress(f'筛选完成 top{top_n}: ' + ','.join(p['code'] for p in picks))
+    return picks

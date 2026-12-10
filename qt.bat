@@ -1,0 +1,29 @@
+@echo off
+rem QuantDesk helper CLI  (ASCII only: keep cmd encoding-safe)
+rem Usage:
+rem   qt check                data health check (read-only)
+rem   qt fix-etf              refetch ETF history + split normalization
+rem   qt rebuild-ledger       delete clean ledger rows and recompute T+1/T+5
+rem   qt backup               copy quant.db to data\backup\
+rem   qt vacuum               shrink database file
+rem   qt prune-kline 5        keep only last N years of kline
+rem   qt test                 run engine unit tests
+setlocal
+set "BASE=%~dp0"
+set "PY=C:\TradingAgentsCN\vendors\python\python.exe"
+if not exist "%PY%" set "PY=python"
+
+if /i "%~1"=="test" (
+  "%PY%" -X utf8 "%BASE%tests\test_engine.py" || exit /b 1
+  "%PY%" -X utf8 "%BASE%tests\test_analysis.py" || exit /b 1
+  "%PY%" -X utf8 "%BASE%tests\test_v21.py" || exit /b 1
+  "%PY%" -X utf8 "%BASE%tests\test_auction.py" || exit /b 1
+  "%PY%" -X utf8 "%BASE%tests\test_v22.py" || exit /b 1
+  exit /b 0
+)
+if "%~1"=="" (
+  echo Usage: qt check ^| fix-etf ^| rebuild-ledger ^| backup ^| vacuum ^| prune-kline N ^| expand-rs ^| week ^| month ^| test
+  exit /b 1
+)
+"%PY%" -X utf8 "%BASE%maintain.py" %*
+exit /b %errorlevel%
