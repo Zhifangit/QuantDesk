@@ -430,7 +430,11 @@ def _clean(j, raw_text, f=None):
         view = j.get('view')
         view = view if view in ('乐观', '中性', '悲观') else '中性'
         conf = float(j.get('confidence', 50))
-        risk = float(j.get('risk', 0.6))
+        # v3 审计修（P2-5）：v2.2 提示词已不要求 risk，模型可能返回 "risk": null——
+        # float(None) 抛异常会把 view/confidence 完好的结论整个打 parse_error 降级。
+        # 默认值只对「键缺失」生效，对「键存在但为 null」无效，故显式判 None。
+        _rk = j.get('risk')
+        risk = float(_rk) if _rk is not None else 0.6
     except Exception:
         # 异常输出（[{...}]、纯字符串、confidence 非数值等）不得伪装成正常结论
         return dict(view='中性', confidence=50.0, risk=0.6, rationale=str(raw_text)[:120],
@@ -466,8 +470,10 @@ def formula_risk(f):
     rsi6 = f.get('rsi6') or 50
     # v3：提示词「60日位置≥95%」与 resonance 的过热项都用 60 日，这里原用 250 日会导致
     # 「LLM 说位置92%偏高」但风险分给低值放行满仓；取两者较大值。
-    pos = max(_f(f.get('pos_in_60d'), 0.5) if f.get('pos_in_60d') is not None else 0.0,
-              _f(f.get('pos_in_250d'), 0.5) if f.get('pos_in_250d') is not None else 0.0)
+    # v3 审计修（P2-13）：位置字段缺失时默认 0.5（中性）——旧版默认 0.0 会使风险分被
+    # 系统性低估 0.15（其他字段如 rsi6 缺失默认 50=中性，这里应同口径）。
+    pos = max(_f(f.get('pos_in_60d'), 0.5) if f.get('pos_in_60d') is not None else 0.5,
+              _f(f.get('pos_in_250d'), 0.5) if f.get('pos_in_250d') is not None else 0.5)
     vr = f.get('vol_ratio') or 1.0
     pct = f.get('pct_chg') or 0.0
     dev = f.get('ma20_dev') or 0
@@ -557,4 +563,7 @@ def analyze(code, name, f, kline, timeout=60):
         return fallback_result(f, reason='JSON 解析失败', parse_error=1, raw_text=txt)
     bj['risk_llm'] = bj.get('risk')
     bj['risk'] = formula_risk(f)     # 风险分始终取公式（v3.1 起）
+    # v3 审计修（P2-6）：多通道降级时记录真实应答模型——旧版恒写 ENDPOINTS[0] 的模型名，
+    # 供应商降级发生后 conclusions.model 失真，「记录 model 供复盘」打折扣。
+    bj['model'] = model or bj.get('model') or MODEL
     return bj

@@ -191,8 +191,11 @@ def stats(db):
     """台账概览：只描述走势事实（不按引擎版本过滤，避免"有样本却显示 0 笔"）"""
     rows = [dict(r) for r in db.execute(
         "SELECT l.*, c.engine_version FROM ledger l LEFT JOIN conclusions c ON c.id=("
-        "  SELECT MAX(id) FROM conclusions WHERE code=l.code AND date=l.sig_date "
-        "  AND session='postmarket')")]
+        "  SELECT id FROM conclusions WHERE code=l.code AND date=l.sig_date "
+        "  AND session='postmarket' ORDER BY (source='sim'), id DESC LIMIT 1")]
+    # v3 审计修（P2-2）：同 code+sig_date 在 postmarket 下可能有 watchlist/screen/sim 多条，
+    # 旧版 MAX(id) 会把台账行归到「最后插入那条」（可能是 sim）的 engine_version。
+    # 改为优先非 sim 来源、再取最新。
     cur_rows = rows      # v3: 只记走势，不再按引擎版本过滤
     t1 = [r for r in cur_rows if (r.get('horizon') or 'T1') == 'T1']
     t5 = [r for r in cur_rows if (r.get('horizon') or 'T1') == 'T5']
@@ -232,8 +235,9 @@ def health_report(db):
         "SELECT l.*, COALESCE(l.score_raw, c.score_raw) AS score_raw, "
         "c.basalt_view, c.confidence, c.features, c.engine_version "
         "FROM ledger l LEFT JOIN conclusions c ON c.id=("
-        "  SELECT MAX(id) FROM conclusions WHERE code=l.code AND date=l.sig_date "
-        "  AND session='postmarket') WHERE l.horizon='T1'")]
+        "  SELECT id FROM conclusions WHERE code=l.code AND date=l.sig_date "
+        "  AND session='postmarket' ORDER BY (source='sim'), id DESC LIMIT 1) "
+        "WHERE l.horizon='T1'")]
     cur = rows          # v3: 同上
     n = len(cur)
     days = sorted({r['sig_date'] for r in cur})
@@ -305,6 +309,9 @@ def export_report(db, period='week', asof=None, out_dir=None):
     rows = []
     for c in concls:
         bars = _bars_after(db, c['code'], c['date'], 8)
+        # v3 审计修（P2-3）：与 _judge_one 同口径——未完成/合成 bar 不计入走势，
+        # 否则周报会把盘中半截 bar 甚至 O=H=L=C 合成 bar 算进 T+1~T+5 收益与回撤。
+        bars = [b for b in bars if qdb.is_bar_final(db, c['code'], b['date'])]
         if not bars:
             continue
         entry = bars[0]['open'] or c.get('close_px') or 0

@@ -14,11 +14,16 @@ set "PY=C:\TradingAgentsCN\vendors\python\python.exe"
 if not exist "%PY%" set "PY=python"
 
 if /i "%~1"=="test" (
+  rem v3 audit fix (P2-2): old list missed test_v23 / test_llm_multichannel / test_audit_1210
+  rem (28 cases) while docs claim "qt test 76 cases all pass". Now runs all test files.
   "%PY%" -X utf8 "%BASE%tests\test_engine.py" || exit /b 1
   "%PY%" -X utf8 "%BASE%tests\test_analysis.py" || exit /b 1
   "%PY%" -X utf8 "%BASE%tests\test_v21.py" || exit /b 1
   "%PY%" -X utf8 "%BASE%tests\test_auction.py" || exit /b 1
   "%PY%" -X utf8 "%BASE%tests\test_v22.py" || exit /b 1
+  "%PY%" -X utf8 "%BASE%tests\test_v23.py" || exit /b 1
+  "%PY%" -X utf8 "%BASE%tests\test_llm_multichannel.py" || exit /b 1
+  "%PY%" -X utf8 "%BASE%tests\test_audit_1210.py" || exit /b 1
   exit /b 0
 )
 if "%~1"=="" (

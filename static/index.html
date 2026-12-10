@@ -873,7 +873,11 @@ async function openDetail(code) {
   const zr=chart.getZr(), dom=chart.getDom();
   zr.on('mousedown',()=>dom.classList.add('dragc'));
   const back=()=>dom.classList.remove('dragc');
-  document.addEventListener('mouseup',back);
+  /* v3 审计修（P2-11）：旧版每次开详情弹窗都 addEventListener('mouseup') 且永不移除，
+     反复点开监听线性增长。挂到 window 上先 remove 再 add。 */
+  if (window._dragBack) document.removeEventListener('mouseup', window._dragBack);
+  window._dragBack = back;
+  document.addEventListener('mouseup', back);
   zr.on('globalout',back);
   /* 缩放/拖动窗口变化时，纵轴自适应可见区间（老大 12-08）
      防抖 150ms：拖动中事件狂发，每次 getOption+setOption 会打断手势并拖慢 MA 渲染 */
@@ -952,10 +956,16 @@ async function openDetail(code) {
     const g = (ok, txt) => `<div style="display:flex;gap:8px;align-items:baseline;font-size:12.5px;line-height:2">
       <span style="width:20px;font-weight:800;color:${ok?'#16a34a':'#dc2626'}">${ok?'✓':'✗'}</span>
       <span style="color:#374151">${txt}</span></div>`;
-    const full = raw >= tFS && vw === '乐观' && conf >= tFC && rk <= 0.55 && rrn >= tFR && mkt > -6;
+    // v3 审计修（P2-4）：full/light 布尔纳入后端 final_level 的机器档位闸——
+    // band_hi<70 不给满仓、band_hi<40 最多观望；旧版不含这两道闸，band_hi=39 的票
+    // 会同时显示「终评：观望（满仓路径）」+「过热/矛盾≥2条→最多观望」自相矛盾。
+    const _bandHi = (ov?.conf_band && ov.conf_band[1] != null) ? num(ov.conf_band[1]) : null;
+    const full = raw >= tFS && vw === '乐观' && conf >= tFC && rk <= 0.55 && rrn >= tFR && mkt > -6
+      && !(_bandHi != null && _bandHi < 70);
     // v4 修：轻仓闸与后端 final_level 同口径——必须 raw≥轻仓线 + 赔率闸（乐观单点开门已删）；
     // 回踩赔率阈值用 RR_ZONE_ACTION=2.0（旧版硬编码 1.4 与后端漂移）。
-    const light = raw >= tLS && (rrn >= tLR || rrz >= 2.0);
+    const light = raw >= tLS && (rrn >= tLR || rrz >= 2.0)
+      && !(_bandHi != null && _bandHi < 40);
     derHtml = secH('🎨 四色推导') +
       g(raw >= tLS, `分数闸：原始分 <b>${fmt(raw,1)}</b> · 轻仓线${tLS} ${raw>=tLS?'过':'不过'} / 满仓线${tFS} ${raw>=tFS?'过':'不过'}`) +
       g(vw === '乐观', `观点闸：basalt=<b>${esc(vw)}</b>（仅满仓需乐观；轻仓吃分数+赔率）`) +
@@ -1126,7 +1136,7 @@ async function loadAnalysis() {
     <div class="stat"><b style="color:${icCol(sic.mean)}">${sic.mean != null ? (sic.mean > 0 ? '+' : '') + fmt(sic.mean, 3) : '—'}</b><span>评分 RankIC</span></div>
     <div class="stat"><b>${cnt(sic.icir)}</b><span>ICIR</span></div>
     <div class="stat"><b>${sic.pos_ratio != null ? fmt(sic.pos_ratio, 0) + '%' : '—'}</b><span>正 IC 占比</span></div>
-    <div class="stat"><b style="color:${num(ev.per_trade) >= 0 ? '#16a34a' : '#dc2626'}">${ev.per_trade != null ? (ev.per_trade > 0 ? '+' : '') + fmt(ev.per_trade, 3) + '%' : '—'}</b><span>单笔期望(扣费)</span></div>
+    <div class="stat"><b style="color:${num(ev.per_trade) >= 0 ? '#16a34a' : '#dc2626'}">${ev.per_trade != null ? (ev.per_trade > 0 ? '+' : '') + fmt(ev.per_trade, 3) + '%' : '—'}</b><span>单笔期望(原始走势)</span></div>
     <div class="stat"><b>${cnt(ev.profit_factor)}</b><span>盈亏比 PF</span></div>
     <div class="stat"><b style="color:#dc2626">${cnt(ev.max_dd, 2)}%</b><span>最大回撤</span></div>
   </div>`;

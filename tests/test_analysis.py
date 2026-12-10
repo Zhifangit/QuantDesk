@@ -86,6 +86,7 @@ def _mem_db(n_days=12, n_codes=8):
       entry_px REAL, fee_pct REAL, note TEXT, gap_pct REAL, lookahead INT DEFAULT 0,
       score_raw REAL);
     CREATE TABLE conclusions(id INTEGER PRIMARY KEY, code TEXT, date TEXT, session TEXT,
+      source TEXT,
       score_raw REAL, score_adj REAL, mkt_adj REAL, ind_adj REAL, rs_adj REAL,
       confidence REAL, risk REAL, features TEXT, engine_version TEXT);
     ''')
@@ -150,6 +151,7 @@ def test_build_report_empty():
       buy_hit INT, tp1_hit INT, sl_hit INT, ret_pct REAL, entry_px REAL, fee_pct REAL,
       note TEXT, gap_pct REAL, lookahead INT, score_raw REAL);
     CREATE TABLE conclusions(id INTEGER PRIMARY KEY, code TEXT, date TEXT, session TEXT,
+      source TEXT,
       score_raw REAL, score_adj REAL, mkt_adj REAL, ind_adj REAL, rs_adj REAL,
       confidence REAL, risk REAL, features TEXT, engine_version TEXT);
     ''')
