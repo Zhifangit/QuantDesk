@@ -160,6 +160,11 @@ SETTING_SPEC = {
     'comm_rate': ('float', 0, 0.01),
     'comm_min': ('float', 0, 50),
     'data_stale_days': ('int', 0, 30),
+    # 移动止损（老大 12-10 钦定）
+    'trailing_stop': ('float', 0, 1),          # 0=关 1=开
+    'trailing_mode': ('str', None, None),      # breakeven=保本 / atr=跟踪
+    'trailing_trigger_pct': ('float', 0.5, 50),  # 保本模式触发涨幅%
+    'trailing_atr_mult': ('float', 0.5, 5),    # 跟踪模式 ATR 倍数
 }
 
 _INIT_LOCK = threading.Lock()
@@ -447,6 +452,8 @@ def validate_setting(key, value):
             if not (p.isdigit() and len(p) == 6):
                 return False, f'持仓代码格式错误: {p}（应为 6 位数字）'
         return True, ','.join(parts)
+    if typ == 'str':
+        return True, str(value).strip()
     try:
         v = float(value) if typ == 'float' else int(float(value))
     except Exception:

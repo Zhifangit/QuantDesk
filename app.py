@@ -1144,6 +1144,39 @@ def sim_api():
                 item['concl_date'] = c['date']
                 item['quant_score'] = c['quant_score']
                 item['rationale'] = c['rationale']
+            # 移动止损（老大 12-10 钦定）：持仓且启用时，算有效止损（保本/ATR跟踪）
+            if r['status'] == 'holding' and px and qdb.get_number(db, 'trailing_stop', 0) >= 0.5:
+                try:
+                    tmode = (qdb.get_setting(db, 'trailing_mode') or 'breakeven').strip().lower() or 'breakeven'
+                    ttrig = qdb.get_number(db, 'trailing_trigger_pct', 5.0)
+                    tamult = qdb.get_number(db, 'trailing_atr_mult', 1.6)
+                    # base_sl/atr 取该股最新结论（任意 source）——止损位与 source 无关
+                    base_sl = None
+                    atr_N = None
+                    lc = db.execute('SELECT sl,features FROM conclusions WHERE code=? '
+                                    'ORDER BY updated_at DESC, id DESC LIMIT 1',
+                                    (r['code'],)).fetchone()
+                    if lc:
+                        base_sl = lc['sl']
+                        if lc['features']:
+                            try:
+                                atr_N = json.loads(lc['features']).get('atr20')
+                            except Exception:
+                                atr_N = None
+                    high_since = None
+                    hr = db.execute('SELECT MAX(high) h FROM kline WHERE code=? AND date>=?',
+                                    (r['code'], r['buy_date'])).fetchone()
+                    if hr and hr['h']:
+                        high_since = float(hr['h'])
+                    eff, raised, tinfo = engine.trailing_stop(
+                        r['buy_price'], base_sl, high_since, px, atr_N,
+                        mode=tmode, trigger_pct=ttrig, atr_mult=tamult)
+                    if eff:
+                        item['trail_sl'] = round(eff, 2)
+                        item['trail_raised'] = bool(raised)
+                        item['trail_info'] = tinfo
+                except Exception:
+                    pass
             out.append(item)
     return JSONResponse(dict(init_cash=init, cash=cash, positions=out, fee_pct=fee_pct))
 
