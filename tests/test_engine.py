@@ -309,6 +309,19 @@ def test_price_zones_has_max_chase_and_rr_stars():
             assert z['rr_stars'] == 5
 
 
+
+
+def test_dynamic_buy_lo_and_pullback_floor():
+    f = dict(mean9_prev=100.0, sl=90.0, ma20=96.0)
+    assert engine.dynamic_buy_lo(f, 105) == 100.8      # max((900+105)/10=100.5, 105*0.96=100.8)
+    assert engine.dynamic_buy_lo(f, 95) == 99.5        # (900+95)/10
+    fl = engine.pullback_floor(dict(mean9_prev=100.0, sl=101.0, ma20=96.0))
+    assert fl['entry'] == 101.505                      # max(100, 101*1.005)
+    assert fl['cancel'] == 96.0
+    fl2 = engine.pullback_floor(dict(mean9_prev=100.0, sl=90.0, ma20=96.0))
+    assert fl2['entry'] == 100.0
+
+
 if __name__ == '__main__':
     n = 0
     for name, fn in sorted(globals().items()):

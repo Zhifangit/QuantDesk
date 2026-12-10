@@ -773,6 +773,12 @@ def overview():
                 c['overheat'] = 1 if engine.is_overheat(feats)[0] else 0
             except Exception:
                 c['overheat'] = 0
+            try:   # 动态回踩线/极限位（价格与MA10收敛点）
+                c['pullback_floor'] = feats.get('pullback_floor') or engine.pullback_floor(feats)
+                c['buy_lo_dyn'] = engine.dynamic_buy_lo(feats, c.get('close_px') or feats.get('close'))
+            except Exception:
+                c['pullback_floor'] = None
+                c['buy_lo_dyn'] = None
             # v8：EPS 软加分透传到看板结论（四维合计+EPS = score_raw 对账用）
             c['eps_bonus'] = feats.get('eps_bonus')
         picks = qdb.get_picks(db)

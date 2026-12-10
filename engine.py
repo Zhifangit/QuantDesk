@@ -137,6 +137,13 @@ def compute_features(kline, min_bars=MIN_BARS):
         f['ma20_prev5'] = 0.0
         f['ma20_slope5'] = 0.0
     f['atr_pct'] = _r(f['atr20'] / close * 100, 2) if close else 0.0
+    # 动态回踩线/极限位：上一根 MA10、前 9 日收盘均值、10 日前收盘
+    try:
+        f['ma10_prev'] = _f(df['ma10'].iloc[-2]) if len(df) >= 2 else 0.0
+        f['mean9_prev'] = _f(df['close'].iloc[-9:].mean()) if len(df) >= 9 else 0.0
+        f['close_10ago'] = _f(df['close'].iloc[-11]) if len(df) >= 11 else 0.0
+    except Exception:
+        f['ma10_prev'] = f['mean9_prev'] = f['close_10ago'] = 0.0
     f['pos_in_250d'] = _r((close - lo250) / max(1e-9, hi250 - lo250), 3)
     f['pos_in_60d'] = _r((close - lo60) / max(1e-9, hi60 - lo60), 3)
     f['pos_in_60d'] = max(0.0, min(1.0, f['pos_in_60d']))
@@ -457,6 +464,42 @@ def rr_stars(rr_zone):
     return 1
 
 
+def dynamic_buy_lo(f, px):
+    """盘中价 px 时的动态买区下沿（明日 MA10 口径）。
+
+    明日 MA10 = (前9日收盘和 + px) / 10；买线下沿含 MA10，所以股价下跌时它也会下移（滞后）。
+    """
+    m9 = _f(f.get('mean9_prev'))
+    sl = _f(f.get('sl') or 0)
+    p = _f(px)
+    if p <= 0:
+        return 0.0
+    ma10_dyn = (m9 * 9 + p) / 10 if m9 > 0 else p
+    lo = max(ma10_dyn, p * 0.96)
+    if sl > 0:
+        lo = max(lo, sl * 1.005)
+    return round(lo, 3)
+
+
+def pullback_floor(f):
+    """回踩极限位：价格与 MA10 的收敛点 = 前 9 日均价；不得低于止损锚，跌破 MA20 作废。"""
+    m9 = _f(f.get('mean9_prev'))
+    sl = _f(f.get('sl') or 0)
+    ma20 = _f(f.get('ma20') or 0)
+    entry, parts = None, []
+    if m9 > 0:
+        entry = round(m9, 3)
+        parts.append(f'MA10收敛{m9:.2f}')
+    if sl > 0:
+        s_ = round(sl * 1.005, 3)
+        parts.append(f'止损锚{s_:.2f}')
+        entry = s_ if entry is None else max(entry, s_)
+    cancel = round(ma20, 3) if ma20 > 0 else None
+    if cancel:
+        parts.append(f'跌破{cancel:.2f}作废')
+    return dict(entry=entry, cancel=cancel, parts=parts)
+
+
 def price_zones(f):
     """结构性价位 + 诚实赔率（v2）
 
@@ -471,7 +514,8 @@ def price_zones(f):
         return dict(buy_lo=0.0, buy_hi=0.0, tp1=0.0, tp2=0.0, sl=0.0,
                     rr_now=0.0, rr_zone=0.0, action='不参与', atr_N=0.0,
                     risk_pct=0.0, target_pct=0.0,
-                    max_chase=max_chase_px(0.0), rr_stars=rr_stars(0.0))
+                    max_chase=max_chase_px(0.0), rr_stars=rr_stars(0.0),
+                    pullback_floor=None, buy_lo_dyn=0.0)
     N = max(_f(f.get('atr20'), 0.0), close * 0.015)      # ATR 下限 1.5%，防退化
     # v3 修：旧实现 max(MA20*0.99, close-1.6N) 再 min(close*0.97)，在现价≤MA20 时
     # 会把止损钳成固定 −3%（高波动票仅 0.2~0.6×ATR，必被日内噪声扫损，且赔率虚高）。
@@ -516,7 +560,9 @@ def price_zones(f):
                 risk_pct=round((1 - sl / close) * 100, 2),
                 target_pct=round((tp1 / close - 1) * 100, 2),
                 max_chase=max_chase_px(buy_hi),
-                rr_stars=rr_stars(round(rr_zone, 2)))   # 星级与下发的 rr_zone 同口径（避免舍入边界错位）
+                rr_stars=rr_stars(round(rr_zone, 2)),   # 星级与下发的 rr_zone 同口径（避免舍入边界错位）
+                pullback_floor=pullback_floor({**f, 'sl': sl}),
+                buy_lo_dyn=dynamic_buy_lo({**f, 'sl': sl}, close))
 
 
 def trailing_stop(entry_px, base_sl, high_since, cur_px, atr_N,

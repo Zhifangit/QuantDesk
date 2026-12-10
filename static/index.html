@@ -514,7 +514,16 @@ function cardBody(c) {
     ? `<span style="color:${d>0?'#16a34a':'#dc2626'};cursor:help"${facWhy}>（因子${d>0?'+':''}${d}｜大盘${fac.mkt>0?'+':''}${num(fac.mkt,0)} 行业${fac.ind>0?'+':''}${num(fac.ind,0)} RS${fac.rs>0?'+':''}${num(fac.rs,0)}）</span>` : '';
   return `
     <div class="zones">
-      <div><b>🟢 买入区间</b><b style="display:inline;color:var(--txt);font-size:14px">${fmt(c.buy_lo)} ~ ${fmt(c.buy_hi)}</b>${c?.max_chase ? ` · 最高容忍 <b style="font-size:13px">${fmt(c.max_chase)}</b>（超过放弃）` : ''}</div>
+    <div>
+      <b>🟢 买入区间</b>
+      <div style="font-weight:700;font-size:14px;color:var(--txt);line-height:1.4">${fmt(c.buy_lo)} ~ ${fmt(c.buy_hi)}</div>
+      ${(c?.max_chase || c?.buy_lo_dyn) ? `<div style="font-size:11.5px;color:var(--sub);line-height:1.6;margin-top:2px">`
+        + (c?.max_chase ? `最高容忍 <span style="font-weight:700;color:#b45309">${fmt(c.max_chase)}</span>（超过放弃）` : '')
+        + (c?.max_chase && c?.buy_lo_dyn ? ' · ' : '')
+        + (c?.buy_lo_dyn ? `动态回踩 <span style="font-weight:700;color:#0284c7">≈${fmt(c.buy_lo_dyn)}</span>` : '')
+        + `</div>` : ''}
+      ${(c?.pullback_floor && c.pullback_floor.entry) ? `<div style="font-size:11.5px;color:#b45309;line-height:1.6;margin-top:2px">📉 极限回踩 <span style="font-weight:700">${fmt(c.pullback_floor.entry)}</span>（MA10收敛点）${c.pullback_floor.cancel ? `，跌破 ${fmt(c.pullback_floor.cancel)} 作废` : ''}</div>` : ''}
+    </div>
       <div><b>🎯 止盈</b><b style="display:inline;color:var(--txt);font-size:14px">${fmt(c.tp1)} / ${fmt(c.tp2)}</b></div>
       <div><b>⛔ 止损</b><b style="display:inline;color:var(--txt);font-size:14px">${fmt(c.sl)}</b></div>
       <div><b>⚠️ 风险分</b><b style="display:inline;color:var(--txt);font-size:14px">${fmt(c.risk)}</b></div>
