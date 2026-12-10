@@ -136,9 +136,10 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None):
                 continue
             if abs(f['pct_chg']) >= 9.75:
                 continue      # 今日涨跌停
+            # v4/B4：EPS 由硬过滤改软加分（原「≤0 剔除」误杀优质票）；EPS>0 加 1 分
             eps = qdb.get_eps(db, c['code'])
-            if eps is not None and eps <= 0:
-                continue      # 每股收益≤0 剔除
+            if eps is not None and eps > 0:
+                f['score_raw'] = (f.get('score_raw') or 0) + 1.0
             eq = db.execute('SELECT float_mv, turnover FROM ext_quote WHERE code=?',
                             (c['code'],)).fetchone()
             if eq is not None:

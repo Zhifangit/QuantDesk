@@ -203,7 +203,8 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
         _log(f'{code}: {_view_note}')
     # 过热降级（保持 v1 规则，但落库标记，不再只写在 rationale 里）
     chg20 = f.get('chg20') or 0
-    overheat = f['rsi6'] >= 85 or f['pos_in_60d'] >= 0.95 or chg20 >= 25
+    # v4/B1：过热阈值统一 RSI6≥80（原 85 对轻仓太松）
+    overheat = f['rsi6'] >= 80 or f['pos_in_60d'] >= 0.95 or chg20 >= 25
     overheat_note = ''
     # v3：ATR>6% 的票，8% 止损预算已经撑不住 1.6ATR（专家审计：高波动票止损必被噪声扫）
     # → 最多轻仓，不给满仓。
@@ -215,6 +216,9 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
     if level == '满仓猛干' and overheat:
         level = '轻仓尝试'
         overheat_note = f'过热降级(RSI6={f["rsi6"]:.0f}/20日涨{chg20:.0f}%/60日位{f["pos_in_60d"]:.0%})'
+    elif level == '轻仓尝试' and overheat:
+        level = '观望'
+        overheat_note = f'过热降观望(RSI6={f["rsi6"]:.0f}/20日涨{chg20:.0f}%/60日位{f["pos_in_60d"]:.0%})'
     # 操作建议：价格几何（zones.action）与评级合并成人话，避免出现"观望 + 现价可买"这种自相矛盾的展示
     action = z['action']
     if level == '立即止损':

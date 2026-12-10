@@ -386,6 +386,9 @@ def price_zones(f):
     buy_lo = max(_f(f.get('ma10'), 0.0), close - 1.2 * N, close * 0.96, sl * 1.005)
     # v3：MA10 高于现价时 buy_lo 会被顶到现价上方（13/302 只），「等回踩」实际是追高
     buy_lo = min(buy_lo, close * 0.995)
+    # v4/B5：买区下沿距止损 ≥1×ATR，否则 rr_zone 虚高（止损贴脸、回踩即扫）
+    if buy_lo - sl < N:
+        buy_lo = sl + N
     if buy_lo >= buy_hi:
         buy_lo = close * 0.985
     risk = max(close - sl, 0.01)
@@ -508,7 +511,8 @@ def final_level(quant_score_v, basalt_view, confidence, risk, below_sl,
     elif (quant_score_v >= thr_full_score and view == '乐观' and conf >= thr_full_conf
             and rk <= 0.55 and rr_now >= thr_full_rr and _f(mkt_adj, 0) > -6):
         return '满仓猛干'
-    if (view == '乐观' or quant_score_v >= thr_light_score) and \
+    # v4/B2：轻仓不再被 LLM 单点乐观打开——必须 score_raw≥轻仓线 + 赔率闸
+    if quant_score_v >= thr_light_score and \
             (rr_now >= thr_light_rr or rr_zone >= RR_ZONE_ACTION):
         return '轻仓尝试'
     return '观望'
