@@ -54,7 +54,26 @@ picks 与 conclusions 不同源、模拟盘链路、重筛与跑批互斥、DQ �
 - 跑测试：`python -m pytest tests -q`；冒烟：`python test_smoke.py`。
 - 新会话开场建议："先读 `docs/HANDOFF.md` 和 `docs/A股量化审查报告_1210.md`，再告诉我当前状态。"
 
-## 6. 仓库
+## 6. 仓库与 git 工作流
 
 - 已 `git init`，首次提交包含全部源码与文档；`data/`、缓存、日志按 `.gitignore` 排除。
 - 提交前先 `git status` 确认没有大文件/密钥。
+
+### 分支工作流（2026-12-10 起，老大钦定）
+
+1. **一切改动从 `main` 拉分支**，命名前缀：
+   - `feat/xxx` 新功能（如 `feat/sim-limit-check`）
+   - `fix/xxx` 修 bug（如 `fix/dq-banner-fields`）
+   - `docs/xxx` 文档、`chore/xxx` 杂务（依赖、脚本）
+   - 分支名用小写英文+连字符，简短达意
+2. **分支上开发**：改完跑 `python -m pytest tests -q`（动了策略再跑 `python test_smoke.py`），测试过了才提交。
+3. **提交信息用 conventional commits**：`feat: xxx` / `fix: xxx` / `docs: xxx` / `chore: xxx`，一行说清改了什么；涉及策略参数变更时提交信息里注明 engine.VERSION 变化。
+4. **合并回 main 用 `--no-ff`**（保留分支记录，可追溯每次改动）：
+   ```
+   git checkout main
+   git merge --no-ff <分支名> -m "merge: <分支名> - <一句话说明>"
+   git branch -d <分支名>
+   ```
+5. **一个分支只干一件事**：策略改动、数据修复、前端调整分开拉分支，不混提。
+6. 纯查资料/读代码不动文件的不需要分支；只要动了代码/文档/配置，一律走分支。
+7. 冻结期（走势日志 <10 交易日）内允许走分支的改动：bug 修复、数据层、文档、前端展示；**评分/阈值类改动冻结解除前不开分支不动手**。
