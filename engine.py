@@ -18,7 +18,7 @@ import math
 
 import pandas as pd
 
-VERSION = 'v2.2'
+VERSION = 'v2.3'
 
 # 赔率口径常量（v2.2：action 与 final_level 共用同一组数字，避免多处硬编码漂移）
 RR_ACTION = 2.0        # v3：现价入场赔率 ≥2.0 才说'现价可买'（旧 1.4 因止损口径几乎恒真）
@@ -87,6 +87,19 @@ def compute_features(kline, min_bars=MIN_BARS):
     hi250 = _f(df['high'].tail(250).max())
     lo250 = _f(df['low'].tail(250).min())
     close = _f(last['close'])
+    # v2.3/P0-17：识别「新鲜压力位」——近3根内刚创的20日高，且当日冲高回落（长上影/大阴），
+    # 现价已明显回落。这种高点是刚套人的位置，不能直接当止盈突破目标（会让赔率虚高）。
+    hi20_fresh = False
+    try:
+        tail20 = df.tail(20)
+        hi20_idx = tail20['high'].idxmax()
+        hi20_age = len(df) - 1 - df.index.get_loc(hi20_idx)
+        hb = df.loc[hi20_idx]
+        reject = (_f(hb['high']) - min(_f(hb['close']), _f(hb['open']))) / max(_f(hb['high']), 1e-9) >= 0.03
+        if hi20_age <= 3 and reject and close < hi20 * 0.95:
+            hi20_fresh = True
+    except Exception:
+        pass
     vol_prev5 = _f(last['vol_ma5_prev'], 0.0)
     vol_ratio = _f(_f(last['volume']) / vol_prev5, 1.0) if vol_prev5 > 0 else 1.0
     # 前一交易日的量比（v2.1 误把当日 vol_ratio 复制过来，前端详情「量比(不含当日)」会显示错值）
@@ -109,6 +122,7 @@ def compute_features(kline, min_bars=MIN_BARS):
         vol_ratio=_r(vol_ratio, 2), vol_ratio_prev=_r(vol_ratio_prev, 2),
         day_close_pos=_r(day_close_pos, 3),
         hi20=_r(hi20), lo20=_r(lo20), hi60=_r(hi60), lo60=_r(lo60), lo5=_r(lo5),
+        hi20_fresh=bool(hi20_fresh),
         atr20=_r(atr20, 3), hi250=_r(hi250), lo250=_r(lo250),
         pct_chg=_r((close / _f(prev['close'], close) - 1) * 100, 2),
         chg20=_r(chg20, 2),
@@ -171,7 +185,20 @@ def quant_score(f):
         m += 9
     elif 45 <= r12 <= 50 or 75 <= r12 <= 82:
         m += 4
+    # v2.3/P0-15：红柱衰减扣分。原实现只在 hist_expand=True 时 +4，收缩时不扣分，
+    # 导致高位动能明显衰减的票仍拿 21/25（瑞芯微 12-10 红柱 3.389→1.303 缩 61%）。
+    # 修正：红柱为正但未扩张且较前值缩超 30% 扣 5 分，缩 10~30% 扣 2 分。
+    m_pen = 0.0
+    hh, hp = _f(f['macd_hist']), _f(f.get('hist_prev'))
+    if hh > 0 and hp > 0 and not f.get('hist_expand'):
+        shrink = 1 - hh / hp
+        if shrink >= 0.30:
+            m_pen = 5.0
+        elif shrink >= 0.10:
+            m_pen = 2.0
+    m = max(0.0, m - m_pen)
     d['momentum'] = m
+    d['momentum_decay_pen'] = m_pen
     s += m
     # ---- 量能 25（v2.2：原实现上限只有 18，四维实际满分 93，满仓 80 线被隐性抬高）----
     v = 0.0
@@ -192,6 +219,11 @@ def quant_score(f):
         v -= 4            # 放量下跌：出货嫌疑
     if vr < 0.85 and (f['ma5'] > f['ma10'] > f['ma20']):
         v += 4            # 多头缩量回调：洗盘非出货
+    # v2.3/P0-16：温和缩量回踩不再硬归零。原实现量比<0.85 且多头排列不成立时得 0 分，
+    # 把「弱势缩量回踩 MA20 未破位」当成最坏的「放量破位」。修正：量比 0.6~0.9、
+    # 价在 MA20 上方、且非多头排列时给 3 分低分。
+    if 0.6 <= vr < 0.9 and f['close'] >= f['ma20'] and not (f['ma5'] > f['ma10'] > f['ma20']):
+        v += 3
     v = max(0.0, v)
     d['volume'] = min(25.0, v)
     s += d['volume']
@@ -280,24 +312,38 @@ def conf_offband(f, conf, tol=5.0):
 def position_breakdown(f):
     """位置维 25 分的逐项拆解（**只用于展示**，实际打分也是这一套口径）
 
-    ① 距20日高 15 分：现价越接近 20 日高越高（5% 窗口线性到 0）
-       实测全市场 86% 的标的该项为 0 —— 本质接近"是否贴新高"的二值开关，暂不改分，先让拆解可见
+    ① 贴近关键位 15 分：取「距20日高」与「距MA20」较近者（5% 窗口线性到 0）；
+       v2.3 修互斥：破位票不给贴近分（贴近 MA20 只在价在 MA20 上方时计分）
     ② MA20 乖离健康 5 分：0~10% 给满，超 10% 不给
     ③ 52 周位置 5 分：30%~95% 给满；<30%（深跌）与 >95%（追高）都不给
     """
     close = _f(f.get('close'))
     hi20 = _f(f.get('hi20'), 0)
+    ma20 = _f(f.get('ma20'), 0)
     dev = _f(f.get('ma20_dev'), 99)
     pos250 = _f(f.get('pos_in_250d'), -1)
     dist_pct = ((hi20 - close) / hi20 * 100) if hi20 > 0 else None
+    # v2.3/P1-2 修互斥：原实现 ① 只认「距20日高」，而贴 20 日高的票 MA20 乖离中位数 23.8%，
+    # 导致 ① 满分与 ② 得分在数学上不可能同时拿到，位置维 25 分里有 15 分是结构性死分。
+    # 改为取「距20日高」与「距MA20」两者中**较近者**：突破新高的票仍拿满分，
+    # 回踩到 MA20 附近的票也能拿满分。贴近 MA20 只在「价在 MA20 上方」时计分（破位不给分）。
     p_hi = 0.0
-    if hi20 > 0:
-        prox = 1 - max(0.0, min(1.0, (hi20 - close) / (0.05 * hi20)))
+    prox_src = '无'
+    if hi20 > 0 and close > 0:
+        d_hi = max(0.0, (hi20 - close) / hi20)
+        d_ma = (close - ma20) / ma20 if (ma20 > 0 and close >= ma20) else 9.9
+        if d_ma < d_hi:
+            prox_src, dist = 'MA20', d_ma
+        else:
+            prox_src, dist = '20日高', d_hi
+        prox = 1 - max(0.0, min(1.0, dist / 0.05))
         p_hi = 15 * prox
-    p_dev = 5.0 if 0.0 <= dev <= 10.0 else 0.0
+    # ② 乖离健康区从 0~10% 放宽到 0~15%：原 10% 上限与 ① 的贴高要求互相拉扯
+    p_dev = 5.0 if 0.0 <= dev <= 15.0 else 0.0
     p_250 = 5.0 if 0.30 <= pos250 <= 0.95 else 0.0
     return dict(total=round(p_hi + p_dev + p_250, 1),
                 p_hi=round(p_hi, 1), p_dev=round(p_dev, 1), p_250=round(p_250, 1),
+                prox_src=prox_src,
                 dist_hi_pct=round(dist_pct, 2) if dist_pct is not None else None,
                 ma20_dev=round(dev, 2) if dev != 99 else None,
                 pos250=round(pos250, 3) if pos250 >= 0 else None,
@@ -327,6 +373,10 @@ def price_zones(f):
     sl = close - risk
     # 止盈：1.5 倍止损距离（≈2.4N）+ 至少 +6% + 20 日高上方 1%；上限同时受 ATR 与 +30% 约束
     tp1 = max(close + 2.4 * N, close * 1.06, _f(f.get('hi20'), 0.0) * 1.01)
+    # v2.3/P0-17：新鲜压力位——20日高若是近3根内刚砸出的长上影高点，那是刚套人的位置，
+    # 不是「突破目标」。这类高点不作为锚点，止盈改用现价 +8%（且不超过该高点），赔率回归诚实。
+    if f.get('hi20_fresh') and _f(f.get('hi20'), 0.0) > close:
+        tp1 = min(tp1, close * 1.08, _f(f.get('hi20'), 0.0) * 0.995)
     tp1 = min(tp1, close + 6.0 * N, close * 1.30)
     hi60 = _f(f.get('hi60'), 0.0)
     tp2 = max(close + 4.0 * N, tp1 * 1.10, hi60 if hi60 > tp1 * 1.02 else 0.0)
