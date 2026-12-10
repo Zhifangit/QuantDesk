@@ -426,6 +426,12 @@ def run_pipeline(session='postmarket', do_screen=True):
                 _log(f'关注池K线回填: {nb} 只')
         except Exception as e:
             _log(f'关注池回填失败(忽略): {str(e)[:80]}')
+        try:   # RS 固定清单 K 线补齐（保证 rs_rating 全域完整、跨实例可复现；增量早退）
+            nu = datalayer.sync_rs_universe(db)
+            if nu:
+                _log(f'RS清单K线同步: {nu} 只')
+        except Exception as e:
+            _log(f'RS清单同步失败(忽略): {str(e)[:80]}')
         try:
             ne = datalayer.sync_eps(db)
             if ne:

@@ -333,6 +333,25 @@ def sync_watchlist(db, codes=None):
     return out
 
 
+def sync_rs_universe(db, timeout=20, workers=8):
+    """批量补 RS 固定清单（rs_universe.txt）的日K，保证 rs_rating 全域完整、跨实例可复现。
+    增量：sync_code 对已同步且够新的票早退，故首跑后近乎零成本。单只失败不阻塞。"""
+    import factors
+    from concurrent.futures import ThreadPoolExecutor
+    uni = factors.rs_universe_codes()
+    if not uni:
+        return 0
+
+    def _one(cd):
+        try:
+            return sync_code(db, cd, 'stock', timeout=timeout)
+        except Exception:
+            return (-1, None)
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        list(ex.map(_one, uni))
+    return len(uni)
+
+
 def backfill_watch(db, timeout=20):
     """关注池当日K线回填（老大 12-09 体检红灯案）：
     关注池 = codes ∪ 最新筛选 ∪ 近10日结论；缺当日 bar 的标的先拉新浪真实部分bar

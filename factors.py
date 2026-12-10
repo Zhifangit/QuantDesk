@@ -9,6 +9,7 @@ v2
 - compute_factors 返回 {mkt, ind, rs, why[], score_adj, rs_data}，任何一路失败降级为 0
 - 阈值判断由调用方用 score_raw；score_adj 仅用于展示与排序
 """
+import os
 import threading
 
 import quantdb as qdb
@@ -16,6 +17,23 @@ import quantdb as qdb
 LOG = lambda msg: None
 
 _RS_CACHE = {'key': None, 'data': {}, 'sorted': None, 'lock': threading.Lock()}
+
+# v3 审计修（RS 可复现）：RS 全域原为「本地 kline 里 ≥125 根的票」——随库积累漂移，
+# 新实例与老实例百分位不同 → 满仓/轻仓漂移。改为随部署包发布的固定清单 rs_universe.txt，
+# 任何实例都在同一清单上算百分位。清单缺失/空时回退旧行为（向后兼容）。
+_RS_UNIVERSE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rs_universe.txt')
+_RS_UNI_CACHE = {'codes': None}
+
+
+def rs_universe_codes():
+    """RS 固定全域清单（一行一个代码）。缺失/空返回 [] → rs_rating 回退旧行为。"""
+    if _RS_UNI_CACHE['codes'] is None:
+        try:
+            with open(_RS_UNIVERSE_FILE, encoding='utf-8') as f:
+                _RS_UNI_CACHE['codes'] = [ln.strip() for ln in f if ln.strip()]
+        except Exception:
+            _RS_UNI_CACHE['codes'] = []
+    return _RS_UNI_CACHE['codes']
 
 
 def set_logger(fn):
@@ -61,8 +79,15 @@ def rs_rating(db, code):
     with _RS_CACHE['lock']:
         if _RS_CACHE['key'] != bdate:
             uni = {}
-            codes = [r['code'] for r in db.execute(
-                'SELECT code FROM kline GROUP BY code HAVING COUNT(*) >= 125')]
+            _uni = rs_universe_codes()
+            if _uni:
+                ph = ','.join('?' * len(_uni))
+                codes = [r['code'] for r in db.execute(
+                    f'SELECT code FROM kline WHERE code IN ({ph}) '
+                    'GROUP BY code HAVING COUNT(*) >= 125', _uni)]
+            else:
+                codes = [r['code'] for r in db.execute(
+                    'SELECT code FROM kline GROUP BY code HAVING COUNT(*) >= 125')]
             for cd in codes:
                 rows = db.execute('SELECT close FROM kline WHERE code=? '
                                   'ORDER BY date DESC LIMIT 121', (cd,)).fetchall()
