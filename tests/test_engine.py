@@ -196,9 +196,12 @@ def test_final_level_gates():
     # 悲观 + 低分 → 观望
     assert engine.final_level(quant_score_v=40, basalt_view='悲观', confidence=70,
                              risk=0.6, below_sl=False, rr_now=2.0) == '观望'
-    # 乐观但赔率一般 → 轻仓
-    assert engine.final_level(quant_score_v=50, basalt_view='乐观', confidence=60,
+    # v4/B2：乐观但赔率一般且分数达标 → 轻仓
+    assert engine.final_level(quant_score_v=70, basalt_view='乐观', confidence=60,
                              risk=0.6, below_sl=False, rr_now=1.0, rr_zone=1.8) == '轻仓尝试'
+    # v4/B2：乐观但分数不够轻仓线 → 观望（不再被单点乐观打开）
+    assert engine.final_level(quant_score_v=50, basalt_view='乐观', confidence=60,
+                             risk=0.6, below_sl=False, rr_now=1.0, rr_zone=1.8) == '观望'
     # 高分但赔率、回踩赔率都差 → 观望
     assert engine.final_level(quant_score_v=90, basalt_view='乐观', confidence=80,
                              risk=0.3, below_sl=False, rr_now=0.5, rr_zone=0.5) == '观望'
