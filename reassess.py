@@ -237,8 +237,24 @@ def reassess_all(db, progress=None):
                                f'{tp_room:.1f}%、{rr_txt}，赔率结构健康')
             elif strong:
                 row['verdict'] = '轻仓尝试'
-                why = (f'{vr_txt}，量能未达放量标准，不升满仓' if vr is not None
-                       else '量能未知，不升满仓')
+                # v3.2（12-10 老大挑出矛盾）：不升满仓的原因要反映真实 cause。
+                # 旧版在此分支无条件写「量能未达放量标准」，量能充足时自相矛盾
+                # （「量能10.2×放量（达标线1.0×）…量能未达放量标准」）。
+                if vr is None:
+                    why = '量能未知，不升满仓'
+                elif not vol_ok:
+                    why = f'{vr_txt}，量能未达放量标准，不升满仓'
+                elif rr_cur is None:
+                    why = f'{vr_txt}，赔率未知，不升满仓'
+                elif rr_cur < thr_full_rr:
+                    why = f'{vr_txt}，但{rr_txt}低于满仓门槛{thr_full_rr}:1，不升满仓'
+                elif lv not in ('满仓猛干', '轻仓尝试'):
+                    why = f'{vr_txt}，{lv}票升满仓需盘中确认+过盘后闸门，先轻仓试'
+                elif not _gates_ok:
+                    _sc = _score if _score is not None else '?'
+                    why = f'{vr_txt}，但满仓闸门未过（分数{_sc}/机器档位/大盘），不升满仓'
+                else:
+                    why = f'{vr_txt}，三维同向'
                 row['note'] = (f'{head}买区上半部({zone_pos * 100:.0f}%)且上涨企稳，但{why}；'
                                f'{rr_txt}，轻仓参与' +
                                ('（观望票盘中确认升级）' if lv == '观望' else ''))
