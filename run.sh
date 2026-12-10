@@ -36,6 +36,11 @@ case "${1:-}" in
     echo $! > "$PIDFILE"
     echo "[QuantDesk] 后台启动 PID $(cat "$PIDFILE")，等待就绪..."
     ;;
+  *)
+    # v3 审计修（P1）：旧版无默认分支——裸跑 ./run.sh 不 exec 任何进程，直接进等待循环
+    # 80 秒后报「启动失败」。补默认分支：前台启动（日志直接打屏）。
+    exec "$PY" -X utf8 app.py
+    ;;
 esac
 
 # 等 /healthz 就绪（冷启动要 import akshare，20 秒内连不上属正常）

@@ -362,8 +362,12 @@ def _migrate(c):
         c.execute("UPDATE conclusions SET updated_at=COALESCE(created_at, datetime('now','localtime')) "
                   "WHERE updated_at IS NULL")
         # 前视：结论生成时间晚于"数据日之后第一个交易日 09:30" → 事后补的结论，不能当回测样本
+        # v3 审计修（P2-1）：只重算当前 lookahead=0 的行——合成 bar 结论在 score_and_level
+        # 已显式置 lookahead=1，旧版全表重算会把它冲回 0（违反「审计字段只落一次」）。
         try:
-            rows = c.execute('SELECT id, date, created_at FROM conclusions').fetchall()
+            rows = c.execute(
+                'SELECT id, date, created_at FROM conclusions '
+                'WHERE COALESCE(lookahead,0)=0').fetchall()
             for r in rows:
                 c.execute('UPDATE conclusions SET lookahead=? WHERE id=?',
                           (is_lookahead(r['date'], r['created_at'] or ''), r['id']))
@@ -705,21 +709,26 @@ def latest_conclusions(db, only_current=True, engine_version=None):
 
 
 def mark_superseded(db, date, keep_codes, session='postmarket', source='screen'):
-    """把当日已不在榜单里的 screen 结论标记 superseded（不删数据，看板/决策不再引用）"""
+    """把已不在榜单里的 screen 结论标记 superseded（不删数据，看板/决策不再引用）
+
+    v3 审计修（P2-14）：旧版只标 date=data_date 的结论——同步滞后的标的（结论 date 早于
+    data_date）掉榜后不会被标记，看板仍显示。改为按代码维度标记（不限定 date）。
+    date 参数保留仅为签名兼容。
+    """
     keep = [str(c) for c in (keep_codes or [])]
     ph = ','.join('?' * len(keep)) if keep else None
     if ph:
         cur = db.execute(
-            f"UPDATE conclusions SET superseded=1 WHERE date=? AND session=? AND source=? "
+            f"UPDATE conclusions SET superseded=1 WHERE session=? AND source=? "
             f"AND COALESCE(superseded,0)=0 AND code NOT IN ({ph})",
-            [date, session, source] + keep)
+            [session, source] + keep)
         db.execute(
-            f"UPDATE conclusions SET superseded=0 WHERE date=? AND session=? AND source=? "
-            f"AND code IN ({ph})", [date, session, source] + keep)
+            f"UPDATE conclusions SET superseded=0 WHERE session=? AND source=? "
+            f"AND code IN ({ph})", [session, source] + keep)
     else:
         cur = db.execute(
-            "UPDATE conclusions SET superseded=1 WHERE date=? AND session=? AND source=? "
-            "AND COALESCE(superseded,0)=0", (date, session, source))
+            "UPDATE conclusions SET superseded=1 WHERE session=? AND source=? "
+            "AND COALESCE(superseded,0)=0", (session, source))
     db.commit()
     return cur.rowcount
 

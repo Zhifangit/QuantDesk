@@ -188,7 +188,9 @@ def check_auction(db):
         else:
             verdict, tag = auction_verdict(gap, in_zone and not weak_zone, over_buy, vr,
                                            thr_lo, thr_hi, thr_vol)
-            if weak_zone:
+            # v3 审计修（P2-3）：覆写加守卫——买区较宽时「高开≥7% 但仍在买区下半部」会先判
+            # 观望(gap_hi)，旧版被 weak_zone 无条件覆写成「谨慎出手」，对 7%+ 高开给了买入档。
+            if weak_zone and tag != 'gap_hi':
                 verdict = '观望' if pct_conf <= 0 else '谨慎出手'
                 tag = 'zone_weak'
         over_txt = (f'（已越买区上沿{c["buy_hi"]:.2f} {(px / c["buy_hi"] - 1) * 100:+.1f}%）'

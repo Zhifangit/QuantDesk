@@ -8,7 +8,8 @@ v1 的问题
 - `_sync_one` 每只都拉全量历史（现已由 datalayer.sync_code 的"今日已同步则跳过"优化）
 v2
 - 设置一次性读入
-- 排序用 score_adj（与盘后口径一致），同时保留 score_raw 供 IC 分析
+- 排序用 score_raw（与盘后四色定档同口径；v2.2 修：旧按 score_adj 会出现名次颠倒），
+  score_adj 仍单独返回供展示
 - 返回里带 action/rr，前端可直接显示"现在买/等回踩"
 """
 from concurrent.futures import ThreadPoolExecutor

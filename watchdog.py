@@ -57,6 +57,8 @@ def service_proc_alive():
 
 
 def start_service():
+    # v3 审计修（P2-12）：① data/ 不存在时 open 抛异常且无 try → 看门狗主循环崩溃失去守护；
+    # ② 'w' 模式每次自动拉起都清空 stdout/stderr，崩溃现场被抹掉。改 makedirs + 'a' 追加。
     py = sys.executable
     pyw = py[:-len('python.exe')] + 'pythonw.exe' if py.lower().endswith('python.exe') else py
     if not os.path.exists(pyw):
@@ -65,8 +67,9 @@ def start_service():
                PYTHONIOENCODING='utf-8',
                QUANTDESK_HOST='127.0.0.1',
                QUANTDESK_PORT='4917')
-    with open(os.path.join(BASE, 'data', 'stdout.log'), 'w') as fo, \
-            open(os.path.join(BASE, 'data', 'stderr.log'), 'w') as fe:
+    os.makedirs(os.path.join(BASE, 'data'), exist_ok=True)
+    with open(os.path.join(BASE, 'data', 'stdout.log'), 'a') as fo, \
+            open(os.path.join(BASE, 'data', 'stderr.log'), 'a') as fe:
         subprocess.Popen([pyw, '-X', 'utf8', os.path.join(BASE, 'app.py')],
                          cwd=BASE, env=env, stdout=fo, stderr=fe,
                          creationflags=CREATE_NO_WINDOW)
@@ -82,7 +85,10 @@ def main():
         if service_proc_alive():
             log('healthz 不可达但进程在（启动中？），本轮跳过')
             continue
-        start_service()
+        try:
+            start_service()
+        except Exception as e:
+            log('自动拉起失败: %s' % str(e)[:120])
 
 
 if __name__ == '__main__':

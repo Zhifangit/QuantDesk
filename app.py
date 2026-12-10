@@ -36,6 +36,7 @@ import basalt_brain
 import screener
 import ledger as ledger_mod
 import auction as auction_mod
+import reassess as reassess_mod
 
 # ---------------- 日志 ----------------
 os.makedirs(os.path.join(BASE, 'data'), exist_ok=True)
@@ -141,7 +142,8 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
     try:
         _eps = qdb.get_eps(db, code)
         if _eps is not None and _eps > 0:
-            f['score_raw'] = (f.get('score_raw') or 0) + 1.0
+            # v3 审计修（P2-15）：加分后封顶 100——quant_score 封顶 100，+1 后旧版可达 101 越界。
+            f['score_raw'] = min(100.0, (f.get('score_raw') or 0) + 1.0)
             f['score'] = f['score_raw']
     except Exception:
         pass
@@ -248,9 +250,10 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
     if _atr_note:
         rationale = (rationale + ' [' + _atr_note + ']')[:460]
     if overheat_note:
-        rationale = (rationale + ' [' + overheat_note + ']')[:460]
+        rationale = (rationale + ' [' + overheat_note + ']')[:470]
     if action not in ('现价可买', '观察（暂不参与）'):
-        rationale = (rationale + f' [赔率:现价{z["rr_now"]:.2f}/回踩{z["rr_zone"]:.2f} {action}]')[:460]
+        # v3 审计修：旧版与 overheat_note 同为 [:460]，赔率注记可能被过热注记整个挤掉。
+        rationale = (rationale + f' [赔率:现价{z["rr_now"]:.2f}/回踩{z["rr_zone"]:.2f} {action}]')[:490]
     lt = qdb.latest_trade_date(db)
     data_stale = 1 if (lt and f['date'] < lt) else 0
     lookahead = qdb.is_lookahead(f['date'], datetime.datetime.now().isoformat(timespec='seconds'))
@@ -769,13 +772,20 @@ def reassess_api(refresh: int = 0):
             c['window_ok'] = reassess_mod.in_window()
             c['window_msg'] = reassess_mod.window_msg()
             return JSONResponse(dict(c, cached=True))
-        return JSONResponse(dict(rows=[], at='', vr_thr=8, window_ok=False,
+        # v3 审计修（P2-12）：空响应 vr_thr 用派生阈值（与 reassess 模块同源），不再硬编码设置原值 8。
+        with qdb.db_ctx() as _db:
+            _vrs = qdb.get_number(_db, 'reassess_vr30', 8)
+        _vr_ok = max(0.6, min(2.5, _vrs / 8.0))
+        return JSONResponse(dict(rows=[], at='', vr_thr=round(_vr_ok, 2), window_ok=False,
                                  window_msg='今日尚未评估', cached=False))
     with qdb.db_ctx() as db:
         try:
             rep = reassess_mod.reassess_all(db)
         except Exception as e:
-            rep = dict(rows=[], at='', vr_thr=8, err=str(e)[:200])
+            with qdb.db_ctx() as _db2:
+                _vrs2 = qdb.get_number(_db2, 'reassess_vr30', 8)
+            rep = dict(rows=[], at='', vr_thr=round(max(0.6, min(2.5, _vrs2 / 8.0)), 2),
+                       err=str(e)[:200])
     rep['window_ok'] = reassess_mod.in_window()
     rep['window_msg'] = reassess_mod.window_msg()
     if rep.get('rows') and not rep.get('err'):      # v2.1：异常结果不落缓存，避免当天一直显示异常
@@ -1275,7 +1285,11 @@ def sim_buy(body: dict = Body(...)):
             name = qdb.sim_name(db, code) or code
         if name != code:
             qdb.add_code(db, code, name)
-        day = qdb.latest_trade_date(db) or datetime.date.today().isoformat()
+        # v3 审计修（P2-9）：buy_date 用「买入时钟日」——盘中买入时 latest_trade_date 可能
+        # 还是上一交易日（当日首根 bar 未写），导致 trailing_stop 的 MAX(high) 多纳入前一日最高。
+        _td = datetime.date.today()
+        day = _td.isoformat() if qdb.is_trading_day(_td) else \
+            (qdb.latest_trade_date(db) or _td.isoformat())
         db.execute('INSERT INTO sim_pos(code,name,buy_date,buy_price,shares,cost,status,fee) '
                    "VALUES(?,?,?,?,?,?,'holding',?)", (code, name, day, px, shares, gross, fee))
         db.commit()
@@ -1291,8 +1305,20 @@ def sim_sell(body: dict = Body(...)):
         if not r:
             return JSONResponse(dict(ok=False, msg='未在持仓'))
         r = r[0]
-        kl = qdb.get_kline(db, code, 3)
-        px = kl[-1]['close'] if kl else r['buy_price']
+        # v3 审计修（P2-8）：盘中卖出优先用 spot 实时价——kline 末根可能是未完成/合成 bar，
+        # 卖价与 pnl 会偏离实时价。盘后/无快照时回退 kline 收盘。
+        px = None
+        try:
+            _now = datetime.datetime.now()
+            if reassess_mod.in_window(_now):
+                sq = db.execute('SELECT price FROM spot WHERE code=?', (code,)).fetchone()
+                if sq and sq['price']:
+                    px = float(sq['price'])
+        except Exception:
+            px = None
+        if px is None:
+            kl = qdb.get_kline(db, code, 3)
+            px = kl[-1]['close'] if kl else r['buy_price']
         amt = px * r['shares']
         sell_fee = round(qdb.comm_fee(db, amt) + amt * 0.0005, 2)   # 卖佣(万一不免5)+印花0.05%
         pnl = round((px - r['buy_price']) * r['shares'] - (r.get('fee') or 0) - sell_fee, 2)
@@ -1317,13 +1343,19 @@ def _auto_session(now=None):
 
 
 # ---------------- 跑批 / 自选 / 设置 ----------------
+_RUN_LOCK = threading.Lock()
+
+
 @app.post('/api/run')
 def run(body: dict = Body(default={})):
-    if STATE['running']:
-        return JSONResponse(dict(ok=False, running=True, started_at=STATE['started_at'],
-                                 msg='已在跑（如确认卡死，可 POST /api/run/reset 复位）'))
-    session = body.get('session') or _auto_session()
-    _run_bg(session, body.get('screen', True))
+    # v3 审计修（P2-10）：守卫加锁——旧版 check 与 _run_bg 置 True 之间无锁，
+    # 两个并发请求可同时通过守卫、起两条流水线（task_runs 多行、日志交错）。
+    with _RUN_LOCK:
+        if STATE['running']:
+            return JSONResponse(dict(ok=False, running=True, started_at=STATE['started_at'],
+                                     msg='已在跑（如确认卡死，可 POST /api/run/reset 复位）'))
+        session = body.get('session') or _auto_session()
+        _run_bg(session, body.get('screen', True))
     return JSONResponse(dict(ok=True, running=True, started_at=STATE['started_at']))
 
 
@@ -1358,16 +1390,20 @@ def wl_del(code):
 
 @app.post('/api/settings')
 def settings_set(body: dict = Body(...)):
+    # v3 审计修（P2-11）：全量校验通过再写（事务化）——旧版「有错且无一成功才 400」，
+    # 部分键已写库却返回 ok=False，前端据 ok=False 重试会重复写。现改为：任一非法即 400 且不写。
     with qdb.db_ctx() as db:
-        done, errs = [], []
+        norms, errs = [], []
         for k, v in body.items():
-            try:
-                done.append((k, qdb.set_setting_checked(db, k, v)))
-            except ValueError as e:
-                errs.append(str(e))
-        if errs and not done:
+            ok, norm = qdb.validate_setting(k, v)
+            if ok:
+                norms.append((k, norm))
+            else:
+                errs.append(str(norm))
+        if errs:
             return JSONResponse(dict(ok=False, msg='；'.join(errs)), status_code=400)
-    return JSONResponse(dict(ok=not errs, saved=dict(done), msg='；'.join(errs)))
+        done = [(k, qdb.set_setting(db, k, norm)) for k, norm in norms]
+    return JSONResponse(dict(ok=True, saved=dict(done), msg=''))
 
 
 @app.get('/api/settings')

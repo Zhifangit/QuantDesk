@@ -69,19 +69,17 @@ def _call(fn, timeout=25, *a, **kw):
 
 
 def is_trading_day(d):
-    """粗粒度交易日判断：周末 + 常见节假日区间（比 v1 的"永远算交易日"安全）"""
+    """交易日判断：统一委托 quantdb.is_trading_day（含 2026 农历/调休休市日）。
+
+    v3 审计修（P2-5）：旧版本自带一套只含固定公历假日的日历，与 quantdb 版对同一天
+    给出相反答案（农历假日这里算交易日、那边算休市）→ backfill/patch/东财兜底空跑。
+    """
     if isinstance(d, str):
         try:
             d = datetime.date.fromisoformat(d[:10])
         except Exception:
             return False
-    if d.weekday() >= 5:
-        return False
-    holidays = ('0101', '0102', '0103', '0501', '0502', '0503', '1001', '1002', '1003',
-                '1004', '1005', '1006', '1007')
-    if d.strftime('%m%d') in holidays:
-        return False
-    return True
+    return qdb.is_trading_day(d)
 
 
 # ---------------- 复权/拆分归一化 ----------------
@@ -128,8 +126,8 @@ def normalize_splits(rows, code=None):
                 row[k] = round(row[k] * fac, 4)
         if row.get('volume'):
             row['volume'] = row['volume'] / fac
-        if row.get('amount'):
-            row['amount'] = row['amount'] / fac
+        # v3 审计修（P2-4）：成交额是换手金额、拆分下为不变量，不应随 fac 缩放；
+        # 旧版连 amount 一起除会虚高历史成交额，污染 screen_amount_min 过滤与量能口径。
     return out
 
 
@@ -296,7 +294,8 @@ def sync_code(db, code, category='stock', full=False, timeout=30):
     if category != 'etf' and (not last or last < today) and is_trading_day(today):
         try:
             import akshare as ak
-            start = (last or '20260101')
+            # v3 审计修（P2-18）：旧版硬编码 '20260101'，跨年时新票漏历史。改为动态取两年前。
+            start = (last or (datetime.date.today() - datetime.timedelta(days=730)).strftime('%Y%m%d'))
             df = _call(ak.stock_zh_a_hist, timeout, symbol=code, period='daily',
                        start_date=start.replace('-', ''), end_date=today.replace('-', ''), adjust='qfq')
             adds = []
@@ -356,7 +355,9 @@ def backfill_watch(db, timeout=20):
     for c in sorted(watch):
         if lt and qdb.is_bar_final(db, c, lt):
             continue
-        cat = 'etf' if c.startswith(('58', '56', '15', '18')) else 'stock'
+        # v3 审计修（P2-6）：旧前缀集 ('58','56','15','18') 与模块顶 ETF_PREFIX 不一致，
+        # 50/51/52/16 开头的 ETF 被当个股拉失败；'18' 根本不是 ETF 前缀。
+        cat = 'etf' if c.startswith(ETF_PREFIX) else 'stock'
         try:
             rows = fetch_kline_sina(c, category=cat, timeout=timeout)
             if rows and rows[-1]['date'] == today:
@@ -529,7 +530,9 @@ def finalize_today_from_tencent(db, force=False):
         codes |= {x.strip() for x in str(_raw).replace('，', ',').split(',') if x.strip()}
     except Exception:
         pass
-    codes = sorted(c for c in codes if c and c[:2] in ('00', '60', '30', '68'))
+    # v3 审计修（P1-1）：旧过滤只留 00/60/30/68，把 ETF（588710 等 5xx）与北交所排除在
+    # 定稿之外 → ETF 当日 bar 每次盘后批必然走不到腾讯定稿。改为全量 6 位码 + market_prefix。
+    codes = sorted(c for c in codes if c and len(c) == 6 and c.isdigit())
     if not codes:
         return 0
     ts = now.isoformat(timespec='seconds')
@@ -537,8 +540,7 @@ def finalize_today_from_tencent(db, force=False):
     B = 60
     for i in range(0, len(codes), B):
         batch = codes[i:i + B]
-        url = 'http://qt.gtimg.cn/q=' + ','.join(
-            ('sh' if c[0] == '6' else 'sz') + c for c in batch)
+        url = 'http://qt.gtimg.cn/q=' + ','.join(market_prefix(c) + c for c in batch)
         try:
             raw = _rq.get(url, timeout=10).text
         except Exception:
@@ -564,8 +566,24 @@ def finalize_today_from_tencent(db, force=False):
                 if amt:
                     sets += ',amount=?'
                     args.append(amt)
-                args += [code, today]
-                cur = db.execute(f'UPDATE kline SET {sets} WHERE code=? AND date=?', args)
+                # v3 审计修（P1-1）：旧实现只 UPDATE——当日行缺失（回填失败/spot 为空）时命中 0 行
+                # 静默跳过，定稿空转。改为 INSERT ON CONFLICT，缺失行直接插入。
+                # 注意 INSERT 列序与 UPDATE SET 序不同：插入值按 (code,date,OHLC,syn,ts[,vol][,amt]) 排。
+                ins_cols = 'code,date,open,high,low,close,is_synthetic,synced_at'
+                ins_ph = '?,?,?,?,?,?,0,?'
+                ins_args = [code, today, o, hi, lo, cl, ts]
+                if vol:
+                    ins_cols += ',volume'
+                    ins_ph += ',?'
+                    ins_args.append(vol)
+                if amt:
+                    ins_cols += ',amount'
+                    ins_ph += ',?'
+                    ins_args.append(amt)
+                cur = db.execute(
+                    f'INSERT INTO kline({ins_cols}) VALUES({ins_ph}) '
+                    f'ON CONFLICT(code,date) DO UPDATE SET {sets}',
+                    ins_args + args)
                 n += cur.rowcount
             except Exception:
                 continue
@@ -586,15 +604,22 @@ def spot_map_cached(db, ttl=60):
     c = _SNAP_MAP_CACHE
     if c['map'] and (_t.time() - c['ts']) < ttl:
         return c['map']
+    # v3 审计修（P2-7）：读表前校验 spot 新鲜度——表非空但陈旧（隔夜数据）时不能当新鲜返回。
+    # 数据日须等于「当前应存在的最近交易日」，且写入时钟须在今日。
+    rows = []
     try:
-        rows = db.execute('SELECT code,price,pct,amount FROM spot WHERE price>0').fetchall()
-        m = {r['code']: dict(price=float(r['price'] or 0), pct=float(r['pct'] or 0),
-                             amount=float(r['amount'] or 0)) for r in rows}
-        if m:
-            c.update({'ts': _t.time(), 'map': m})
-            return m
+        _fr = db.execute('SELECT MAX(ts) ts, MAX(data_date) dd FROM spot').fetchone()
+        _want = qdb.latest_bar_target()
+        if _fr and _fr['ts'] and _fr['dd'] == _want \
+                and str(_fr['ts'])[:10] == datetime.date.today().isoformat():
+            rows = db.execute('SELECT code,price,pct,amount FROM spot WHERE price>0').fetchall()
     except Exception:
-        pass
+        rows = []
+    m = {r['code']: dict(price=float(r['price'] or 0), pct=float(r['pct'] or 0),
+                         amount=float(r['amount'] or 0)) for r in rows}
+    if m:
+        c.update({'ts': _t.time(), 'map': m})
+        return m
     # 表空/异常 → 现拉一次并回填缓存
     try:
         import akshare as ak

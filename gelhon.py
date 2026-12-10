@@ -85,17 +85,27 @@ def _basalt_digest(title, desc, body):
         f'"us_boards": [{{"name":"存储","pct":3.19}}]}}\n\n'
         f'us_boards要求：美股主要板块/赛道涨跌榜8~16条(领跌pct为负,只填文中出现的)\n\n'
         f'标题：{title}\n摘要：{desc}\n正文：{body[:2800]}')
-    payload = json.dumps({'model': MODEL, 'temperature': 0.2, 'max_tokens': 900,
+    # v3 审计修（P2-8）：URL/模型走 basalt_brain 多通道配置（llm_config.json > 环境变量 > 默认），
+    # 旧版硬编码本地 8080，用户切云端 LLM 后 digest 仍打本地、本地没起时静默降级。
+    try:
+        from basalt_brain import BASALT_URL as _BURL, MODEL as _BMODEL, _extract_json as _xj
+    except Exception:
+        _BURL, _BMODEL, _xj = BASALT_URL, MODEL, None
+    payload = json.dumps({'model': _BMODEL, 'temperature': 0.2, 'max_tokens': 900,
                           'messages': [{'role': 'user', 'content': prompt}]}).encode()
-    req = urllib.request.Request(BASALT_URL, data=payload,
+    req = urllib.request.Request(_BURL, data=payload,
                                  headers={'Content-Type': 'application/json'})
     with urllib.request.urlopen(req, timeout=120) as r:
         resp = json.loads(r.read())
     txt = resp['choices'][0]['message']['content']
-    m = re.search(r'\{.*\}', txt, re.S)
-    if not m:
-        raise ValueError('basalt 未返回 JSON')
-    d = json.loads(m.group(0))          # v2：入库前校验
+    # v3 审计修（P2-7）：复用 basalt_brain 稳健 JSON 提取（raw_decode 逐个 { 尝试），
+    # 旧版贪婪正则 \{.*\} 在模型于 JSON 后追加含 } 说明文字时吞尾 → digest 降级丢板块榜。
+    d = _xj(txt) if _xj else None
+    if d is None:
+        m = re.search(r'\{.*\}', txt, re.S)
+        if not m:
+            raise ValueError('basalt 未返回 JSON')
+        d = json.loads(m.group(0))
     if not isinstance(d, dict):
         raise ValueError('digest 不是对象')
     return json.dumps(d, ensure_ascii=False)
@@ -222,7 +232,9 @@ def sync_industry_members(db):
     import akshare as ak
     today = datetime.date.today().isoformat()
     n = 0
-    have = {r['code'] for r in db.execute('SELECT code FROM ind_member').fetchall()} \
+    # v3 审计修（P2-10）：旧版 have 装成分股 code、循环里却查 label（板块标签），恒 False
+    # → 跨调用去重永不生效，每次对全部约 133 板块重拉 detail。改存 board 名并查 bname。
+    have = {r['board'] for r in db.execute('SELECT DISTINCT board FROM ind_member').fetchall()} \
         if db.execute('SELECT COUNT(*) FROM ind_member').fetchone()[0] else set()
     # v3：板块数据是「最近收盘」的，凌晨/盘前跑批时不能打 today 标签；且旧门禁会让
     # 当日已有行永远不更新（133/133 板块 pct 与昨日完全相同）。
@@ -243,7 +255,7 @@ def sync_industry_members(db):
             db.execute('INSERT OR REPLACE INTO sna_daily(date,board,pct,leader) '
                        'VALUES(?,?,?,?)',
                        (today, bname, _f(r.get('涨跌幅')), str(r.get('股票名称', '') or '')))
-            if label in labels_seen or label in have:
+            if label in labels_seen or bname in have:
                 continue
             labels_seen.add(label)
             try:
@@ -252,7 +264,7 @@ def sync_industry_members(db):
                     db.execute('INSERT OR REPLACE INTO ind_member(code,name,board) VALUES(?,?,?)',
                                (str(c['code']), str(c['name']), bname))
                     n += 1
-                have.add(label)
+                have.add(bname)
             except Exception:
                 pass
     db.commit()
@@ -379,6 +391,12 @@ def _est_to_bj(s):
         dt = _dt.datetime(yr, mon, int(m.group(2)), h, int(m.group(4)))
     except Exception:
         return ''
+    # v3 审计修（P2-14）：美东时间串不带年份，跨年时段（北京已 1 月、美东还是 12 月）年份错一天。
+    # 美东时间应不晚于「现在」；换算结果比当前时刻早于 1 天以上则年份回退一年。
+    _now_et = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=13)
+    if dt > _now_et + _dt.timedelta(days=1):
+        yr -= 1
+        dt = dt.replace(year=yr)
     # 夏令时：3月第二个周日~11月第一个周日
     def nth_sun(y, mo, n):
         d = _dt.date(y, mo, 1)
@@ -441,15 +459,20 @@ def us_realtime():
             for s in syms2:
                 if s not in lead_syms:
                     lead_syms.append(s)
+        # v3 审计修（P2-9）：领涨股请求单独包 try——旧版整个函数一个 try，主数据（指数/板块）
+        # 已拿到，仅 req2 失败就让整页美股数据消失。
         if lead_syms:
-            req2 = urllib.request.Request('https://hq.sinajs.cn/list=' + ','.join(lead_syms),
-                                          headers={**UA, 'Referer': 'https://finance.sina.com.cn'})
-            txt2 = urllib.request.urlopen(req2, timeout=8).read().decode('gbk', 'ignore')
-            for sec, syms2 in US_LEADERS.items():
-                for s in syms2:
-                    d = _gb_parse(txt2, s, 'lead', sect=sec)
-                    if d:
-                        out.append(d)
+            try:
+                req2 = urllib.request.Request('https://hq.sinajs.cn/list=' + ','.join(lead_syms),
+                                              headers={**UA, 'Referer': 'https://finance.sina.com.cn'})
+                txt2 = urllib.request.urlopen(req2, timeout=8).read().decode('gbk', 'ignore')
+                for sec, syms2 in US_LEADERS.items():
+                    for s in syms2:
+                        d = _gb_parse(txt2, s, 'lead', sect=sec)
+                        if d:
+                            out.append(d)
+            except Exception:
+                pass
         if out:
             _US_CACHE.update({'ts': now, 'data': out})
             return out
