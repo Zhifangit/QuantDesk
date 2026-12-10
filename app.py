@@ -356,11 +356,14 @@ def data_quality_check(db):
     # 6) 过期结论：只看「每只代码最新一条」结论的 data_date 是否早于最新交易日
     #    （老大 12-09 案：跨零点跑批的旧行被新结论覆盖后仍被计数 → 误报黄条）
     try:
+        # v3 审计修：排除 superseded——已掉榜被标记的结论不是「活跃结论」，
+        # 它们的 data_date 停在掉榜那天属正常，不应计入「今日结论使用过期数据」。
         stale = db.execute(
-            """SELECT COUNT(*) n FROM (SELECT code, data_date,
+            """SELECT COUNT(*) n FROM (SELECT code, data_date, superseded,
                   ROW_NUMBER() OVER (PARTITION BY code ORDER BY COALESCE(updated_at,created_at) DESC, id DESC) rn
                FROM conclusions WHERE substr(COALESCE(updated_at,created_at),1,10)=?) c
-               WHERE rn=1 AND COALESCE(data_date,'')<? AND COALESCE(data_date,'')<>''""",
+               WHERE rn=1 AND COALESCE(data_date,'')<? AND COALESCE(data_date,'')<>''
+                 AND COALESCE(superseded,0)=0""",
             (today, lt)).fetchone()['n']
         if stale:
             items.append(dict(level='warn', title='今日结论使用了过期数据',
@@ -568,7 +571,11 @@ app.mount('/static', StaticFiles(directory=os.path.join(BASE, 'static')), name='
 
 @app.get('/')
 def index():
-    return FileResponse(os.path.join(BASE, 'static', 'index.html'))
+    # v3 审计修：index.html 原本无 Cache-Control，浏览器启发式缓存 → 前端更新后
+    # 普通刷新仍可能命中旧页（「今日结论 12-09」幽灵页案：旧版页签/旧数据赖着不走）。
+    # no-cache = 用缓存前必须 revalidate（ETag 未变→304，变了→200 新文件），兼顾新鲜与省流。
+    return FileResponse(os.path.join(BASE, 'static', 'index.html'),
+                        headers={'Cache-Control': 'no-cache'})
 
 
 def _cache_path(name):
