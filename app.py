@@ -110,7 +110,7 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
         # 盘中重筛：LLM 定性盘中不会变，复用当天已有结论的观点（省 10×新闻+LLM 的 60s+）
         try:
             prev = db.execute(
-                'SELECT basalt_view, confidence, risk, rationale, note FROM conclusions '
+                'SELECT basalt_view, confidence, risk, rationale FROM conclusions '
                 'WHERE code=? AND date=? AND COALESCE(engine_version,?) = ? '
                 'AND basalt_view IS NOT NULL ORDER BY updated_at DESC, id DESC LIMIT 1',
                 (code, f['date'], engine.VERSION, engine.VERSION)).fetchone()
@@ -209,6 +209,9 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
     if level != '满仓猛干' and band[1] is not None and band[1] < 70 \
             and bj.get('view') == '乐观' and float(bj.get('confidence') or 0) >= thr_full_conf:
         band_veto = f'机器档位{band[0]}~{band[1]}({band[2]})未达满仓线70，信心不代表共振'
+    if level == '满仓猛干' and not fac.get('mkt_ok', True):
+        level = '轻仓尝试'
+        _log(f'{code}: 大盘数据缺失(罗盘无数据)，满仓降级轻仓')
     # 观点覆盖（v2.2：悲观持仓票不再越权判"立即止损"，止损只由价格决定）
     level, _view_note = engine.apply_view_override(level, bj.get('view'), below_sl,
                                                    code in holdings)
@@ -1335,7 +1338,9 @@ def sim_sell(body: dict = Body(...)):
         amt = px * r['shares']
         sell_fee = round(qdb.comm_fee(db, amt) + amt * 0.0005, 2)   # 卖佣(万一不免5)+印花0.05%
         pnl = round((px - r['buy_price']) * r['shares'] - (r.get('fee') or 0) - sell_fee, 2)
-        day = qdb.latest_trade_date(db) or datetime.date.today().isoformat()
+        _td = datetime.date.today()
+        day = _td.isoformat() if qdb.is_trading_day(_td) else \
+            (qdb.latest_trade_date(db) or _td.isoformat())
         db.execute("UPDATE sim_pos SET status='sold', sell_date=?, sell_price=?, pnl=? WHERE id=?",
                    (day, px, pnl, r['id']))
         db.commit()

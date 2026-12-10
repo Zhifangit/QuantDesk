@@ -137,14 +137,16 @@ def rs_adj_of(rs):
 # ---------------- 组合因子 ----------------
 def compute_factors(db, code):
     """{mkt, ind, rs, why[], score_adj, rs_data}；三路因子都只读库，不发网络请求（可批量调用）"""
-    out = dict(mkt=0, ind=0, rs=0, why=[], rs_data=None, score_adj=0.0)
+    out = dict(mkt=0, ind=0, rs=0, why=[], rs_data=None, score_adj=0.0, mkt_ok=True)
     try:
         import eypai as eypai_mod
         mf, why = eypai_mod.market_factor(db)
         out['mkt'] = mf
+        out['mkt_ok'] = not (mf == 0 and why and '罗盘无数据' in why)
         if why:
             out['why'].append('大盘%+d: %s' % (mf, '；'.join(why)))
     except Exception as e:
+        out['mkt_ok'] = False
         LOG(f'{code}: 大盘因子失败(忽略) {str(e)[:60]}')
     try:
         import gelhon as gelhon_mod

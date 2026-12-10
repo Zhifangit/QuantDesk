@@ -196,7 +196,7 @@ def stats(db):
     # v3 审计修（P2-2）：同 code+sig_date 在 postmarket 下可能有 watchlist/screen/sim 多条，
     # 旧版 MAX(id) 会把台账行归到「最后插入那条」（可能是 sim）的 engine_version。
     # 改为优先非 sim 来源、再取最新。
-    cur_rows = rows      # v3: 只记走势，不再按引擎版本过滤
+    cur_rows = [r for r in rows if not int(r.get('lookahead') or 0)]   # v3: 只记走势；前视样本留档不计入统计（与 docstring/前端文案一致）
     t1 = [r for r in cur_rows if (r.get('horizon') or 'T1') == 'T1']
     t5 = [r for r in cur_rows if (r.get('horizon') or 'T1') == 'T5']
     look = [r for r in rows if int(r.get('lookahead') or 0)]

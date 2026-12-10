@@ -215,7 +215,7 @@ def reassess_all(db, progress=None):
             _mkt = c.get('mkt_adj')
             _gates_ok = (lv == '满仓猛干') or (
                 _score is not None and _f(_score) >= thr_full_score
-                and (_band_hi is None or _f(_band_hi) >= 70)
+                and (_band_hi is not None and _f(_band_hi) >= 70)
                 and _f(_mkt or 0) > -6)
             can_full = (strong and vol_ok and rr_cur is not None and rr_cur >= thr_full_rr
                         and lv in ('满仓猛干', '轻仓尝试') and _gates_ok)
