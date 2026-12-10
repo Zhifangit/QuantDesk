@@ -92,6 +92,40 @@ def test_auction_verdict_volume_threshold_semantics():
     assert (v, tag) == ('观望', 'over_buy_novol')
 
 
+def test_settings_page_fields_all_saved():
+    """设置页展示的字段必须全部在 saveSettings 键列表里（旧版漏 6 键 → 改动静默丢弃）"""
+    import re
+    html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                             'static', 'index.html'), encoding='utf-8').read()
+    fm = re.search(r'const fields = \[(.*?)\];', html, re.S)
+    assert fm, '找不到 fields 数组'
+    field_keys = set(re.findall(r"\['([a-z_]+)',", fm.group(1)))
+    km = re.search(r'const keys=\[(.*?)\];', html)
+    assert km, '找不到 saveSettings keys'
+    save_keys = set(re.findall(r"'([a-z_]+)'", km.group(1)))
+    missing = field_keys - save_keys
+    assert not missing, f'设置页字段未进保存列表: {missing}'
+
+
+def test_load_rows_prefers_ledger_snapshot():
+    """IC 样本优先用台账 score_raw 快照（v4 设计：结论改写不污染台账样本）"""
+    import analysis
+    db, path = _tmp_db()
+    try:
+        db.execute("INSERT INTO conclusions(code,date,session,level,score_raw,features) "
+                   "VALUES('600000','2026-12-01','postmarket','满仓猛干',80.0,'{}')")
+        db.execute("INSERT INTO ledger(code,sig_date,chk_date,horizon,level,ret_pct,"
+                   "entry_px,fee_pct,lookahead,score_raw) "
+                   "VALUES('600000','2026-12-01','2026-12-02','T1','满仓猛干',1.5,10.0,0.0,0,70.0)")
+        db.commit()
+        rows = analysis.load_rows(db)
+        assert len(rows) == 1, rows
+        assert rows[0]['score_raw'] == 70.0, rows[0]['score_raw']
+    finally:
+        db.close()
+        os.unlink(path)
+
+
 if __name__ == '__main__':
     n = 0
     for name, fn in sorted(globals().items()):

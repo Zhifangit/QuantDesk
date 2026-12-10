@@ -1258,7 +1258,7 @@ async function loadSettings() {
       <td><button class="btn ghost" onclick="delCode('${esc(jsq(c.code))}')">移除</button></td></tr>`).join('')+'</table>';
 }
 async function saveSettings(){
-  const keys=['thr_full_score','thr_full_conf','thr_full_rr','thr_light_score','thr_light_rr','screen_amount_min','screen_top_n','auction_open_lo','auction_open_hi','auction_vol_ratio','comm_rate','comm_min','holdings','price_min','price_max','fmv_min','fmv_max','turnover_min','turnover_max','trailing_stop','trailing_mode','trailing_trigger_pct','trailing_atr_mult'];
+  const keys=['thr_full_score','thr_full_conf','thr_full_rr','thr_light_score','thr_light_rr','screen_amount_min','screen_top_n','screen_ytd_max','screen_big_day_min','pos_full_pct','pos_light_pct','reassess_vr30','ledger_pos_amount','auction_open_lo','auction_open_hi','auction_vol_ratio','comm_rate','comm_min','holdings','price_min','price_max','fmv_min','fmv_max','turnover_min','turnover_max','trailing_stop','trailing_mode','trailing_trigger_pct','trailing_atr_mult'];
   const body={}; keys.forEach(k=>{ const el=document.getElementById('set_'+k); body[k]=el?el.value:''; });
   const msg = document.getElementById('set-msg');
   if (msg) msg.textContent = '';
