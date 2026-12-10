@@ -272,6 +272,43 @@ def test_position_high_pos60_no_52w_points():
     assert engine.position_breakdown(f)['p_250'] == 0.0
 
 
+def test_max_chase_px():
+    """最高容忍价 = buy_hi × (1+CHASE_TOL=1%)，保留 2 位；空/异常 → None"""
+    assert engine.CHASE_TOL == 0.01
+    assert engine.max_chase_px(10.0) == 10.1
+    assert engine.max_chase_px(12.34) == round(12.34 * 1.01, 2)
+    assert engine.max_chase_px(None) is None
+    assert engine.max_chase_px('abc') is None
+    assert engine.max_chase_px(float('nan')) is None
+
+
+def test_rr_stars():
+    """赔率星级：>=3.0→5，>=2.5→4，>=2.0→3，>=1.5→2，其余 1；None/异常 → 0"""
+    assert engine.rr_stars(3.0) == 5
+    assert engine.rr_stars(4.8) == 5
+    assert engine.rr_stars(2.5) == 4
+    assert engine.rr_stars(2.0) == 3
+    assert engine.rr_stars(1.5) == 2
+    assert engine.rr_stars(1.0) == 1
+    assert engine.rr_stars(0.0) == 1
+    assert engine.rr_stars(None) == 0
+    assert engine.rr_stars('abc') == 0
+
+
+def test_price_zones_has_max_chase_and_rr_stars():
+    """price_zones 返回须含 max_chase（≈buy_hi×1.01）与 rr_stars（按 rr_zone 档位）"""
+    for seed in (1, 2, 3):
+        f = engine.compute_features(_fake_bars(300, seed=seed))
+        z = f['zones']
+        assert 'max_chase' in z and 'rr_stars' in z
+        assert abs(z['max_chase'] - z['buy_hi'] * 1.01) < 0.011, z
+        assert z['max_chase'] > z['buy_hi'], '容忍价必须高于买区上沿'
+        assert z['rr_stars'] == engine.rr_stars(z['rr_zone'])
+        # 星级档位抽查：rr_zone>=3 → 5 星；2.0~2.5 → 3 星
+        if z['rr_zone'] >= 3.0:
+            assert z['rr_stars'] == 5
+
+
 if __name__ == '__main__':
     n = 0
     for name, fn in sorted(globals().items()):

@@ -55,6 +55,13 @@ def test_industry_mapping():
     assert qdb.industry_of_code(db, '603345')['ind'] == '食品饮料'
     assert qdb.industry_of_code(db, '000596')['ind'] == '食品饮料'
     assert qdb.industry_of_code(db, '601100')['ind'] == '机械设备'
+    db.executescript("CREATE TABLE codes(code TEXT, name TEXT);")
+    db.executemany("INSERT INTO codes VALUES(?,?)", [('603486', '科沃斯'),
+                                                   ('300274', '阳光电源')])
+    db.execute("INSERT INTO ind_member VALUES('603486','科沃斯','电气机械和器材制造业')")
+    db.execute("INSERT INTO ind_member VALUES('300274','阳光电源','电气机械和器材制造业')")
+    assert qdb.industry_of_code(db, '603486')['ind'] == '家用电器'   # C38 里的家电
+    assert qdb.industry_of_code(db, '300274')['ind'] == '电力设备'   # C38 里的电力设备
     assert qdb.industry_of_code(db, '600048')['ind'] == '房地产'
     assert qdb.industry_of_code(db, '999999')['ind'] == '未分类'
     m = qdb.industry_map(db, ['600436', '000596'])
@@ -126,3 +133,37 @@ if __name__ == '__main__':
             n += 1
             print('PASS', name)
     print(f'\n{n} 个用例全部通过')
+
+
+def test_screen_big_day_default_restored():
+    """12-11：主榜恢复 20日内≥5%大阳硬过滤；0 才关闭（蓄势池接未启动票）"""
+    assert qdb.DEFAULT_SETTINGS['screen_big_day_min'] == '5'
+
+
+def test_unstarted_pool_settings():
+    """12-11：未启动池=蓄势池+趋势池，趋势池门槛默认 62 分 / 60日位置≥0.85"""
+    assert qdb.DEFAULT_SETTINGS['tp_score_min'] == '62'
+    assert qdb.DEFAULT_SETTINGS['tp_pos60_min'] == '0.85'
+
+
+def test_industry_override_cases():
+    """12-11：酒店≠酒、运输设备≠交通运输、中免/中车特例"""
+    import sqlite3 as _s
+    db = _s.connect(':memory:')
+    db.row_factory = _s.Row
+    db.executescript("CREATE TABLE ind_member(code TEXT, name TEXT, board TEXT);"
+                     "CREATE TABLE codes(code TEXT, name TEXT);")
+    db.executemany("INSERT INTO ind_member VALUES(?,?,?)", [
+        ('601888', '中国中免', '商务服务业'), ('601888', '中国中免', '酒店旅游'),
+        ('600482', '中国动力', '铁路、船舶、航空航天和其他运输设备制造业'),
+        ('601766', '中国中车', '铁路、船舶、航空航天和其他运输设备制造业'),
+        ('601989', '中国重工', '船舶制造'),
+        ('600150', '中国船舶', '船舶制造')])
+    db.executemany("INSERT INTO codes VALUES(?,?)", [
+        ('601888', '中国中免'), ('600482', '中国动力'),
+        ('601766', '中国中车'), ('601989', '中国重工'), ('600150', '中国船舶')])
+    assert qdb.industry_of_code(db, '601888')['ind'] == '商贸零售'   # 不能是食品饮料
+    assert qdb.industry_of_code(db, '600482')['ind'] == '国防军工'   # 不能是交通运输
+    assert qdb.industry_of_code(db, '601989')['ind'] == '国防军工'
+    assert qdb.industry_of_code(db, '600150')['ind'] == '国防军工'
+    assert qdb.industry_of_code(db, '601766')['ind'] == '机械设备'

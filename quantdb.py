@@ -52,7 +52,15 @@ CREATE TABLE IF NOT EXISTS eypai_daily(
   date TEXT PRIMARY KEY, rate REAL, total REAL, full_avail REAL,
   state TEXT, style TEXT, style_note TEXT,
   veto INTEGER, veto_reason TEXT, warns TEXT,
-  leader_inds TEXT, leaders TEXT);
+  leader_inds TEXT, leaders TEXT,
+  vix_mild INTEGER, lhb_warn INTEGER);
+CREATE TABLE IF NOT EXISTS ext_json(
+  name TEXT, date TEXT, payload TEXT, updated TEXT DEFAULT '',
+  PRIMARY KEY(name, date));
+CREATE TABLE IF NOT EXISTS concept_member(
+  concept TEXT, code TEXT, name TEXT, updated TEXT DEFAULT '',
+  PRIMARY KEY(concept, code));
+CREATE INDEX IF NOT EXISTS idx_concept_member_code ON concept_member(code);
 CREATE TABLE IF NOT EXISTS emo_daily(
   date TEXT PRIMARY KEY, red INT, green INT, zt INT, dt INT, zb INT,
   zbr REAL, lb INT, lb4 INT, maxboard INT, yizi INT,
@@ -107,7 +115,9 @@ DEFAULT_SETTINGS = {
     'screen_amount_min': '5',
     'screen_top_n': '10',
     'screen_ytd_max': '0',      # v2.2：现价/年内低点 上限（0=不限制；2=旧版"翻倍即剔除"）
-    'screen_big_day_min': '0',  # v3.0：默认关闭（硬过滤会误杀强势慢票，交给评分排序）
+    'screen_big_day_min': '5',  # 主榜：20日内须有单日≥5%大阳（12-11 恢复；未启动的票归蓄势池）
+    'tp_score_min': '62',       # 未启动池·趋势池：技术面分数门槛
+    'tp_pos60_min': '0.85',     # 未启动池·趋势池：60日位置下限（高位慢牛）
     'pos_full_pct': '100',      # 满仓档 = 单票全仓（只买这一支，12-11 老大确认）
     'pos_light_pct': '50',      # 轻仓档 = 单票半仓
                                 # 与 RS/趋势因子方向冲突，默认放行，交给 overheat 与 LLM 软降级
@@ -142,6 +152,8 @@ SETTING_SPEC = {
     'screen_top_n': ('int', 1, 50),
     'screen_ytd_max': ('float', 0, 100),
     'screen_big_day_min': ('float', 0, 20),
+    'tp_score_min': ('float', 0, 100),
+    'tp_pos60_min': ('float', 0.5, 1.0),
     'pos_full_pct': ('float', 0, 100),
     'pos_light_pct': ('float', 0, 100),
     'holdings': ('codes', None, None),
@@ -333,6 +345,14 @@ def _migrate(c):
                 c.execute(f'ALTER TABLE screen_picks ADD COLUMN {name} {typ}')
             except Exception:
                 pass
+    # eypai_daily 罗盘预警列（幂等 ALTER：旧库补列，新库建表已含）
+    try:
+        ecols = _cols(c, 'eypai_daily')
+        for _nm, _ty in (('vix_mild', 'INTEGER'), ('lhb_warn', 'INTEGER')):
+            if _nm not in ecols:
+                c.execute(f'ALTER TABLE eypai_daily ADD COLUMN {_nm} {_ty}')
+    except Exception:
+        pass
     # auction_hist 竞价额历史（v4/A2：竞价量能基准=前日竞价额）——建表即可，无旧数据迁移
     try:
         c.execute('CREATE TABLE IF NOT EXISTS auction_hist(code TEXT, date TEXT, amount REAL, '
@@ -397,6 +417,8 @@ def _migrate(c):
         c.execute("UPDATE settings SET value='65' WHERE key='thr_light_score' AND value='60'")
         # v3.0：评分口径重构（四维去重）后按候选池分布重校：满仓≈P97、轻仓≈P75
         c.execute("UPDATE settings SET value='82' WHERE key='thr_full_score' AND value='85'")
+        # 12-11：主榜恢复 big_day 硬过滤（0→5）；蓄势池接“尚未启动”的票，两池互斥
+        c.execute("UPDATE settings SET value='5' WHERE key='screen_big_day_min' AND value='0'")
         c.execute("UPDATE settings SET value='60' WHERE key='thr_light_score' AND value='65'")
     except Exception:
         pass
@@ -670,10 +692,19 @@ def resolve_code(db, text):
 
 
 _INDUSTRY_RULES = (
+    # 顺序=优先级：先特例，再大行业（避免“酒店旅游”命中“酒”、“运输设备”命中“运输”）
+    (('家用', '家电'), '家用电器'),
+    (('酒店', '旅游', '餐饮', '教育', '社会服务', '免税'), '社会服务'),
+    (('船舶', '航空航天'), '国防军工'),
+    (('银行',), '银行'),
+    (('证券', '保险', '多元金融', '非银'), '非银金融'),
+    (('房地产', '地产'), '房地产'),
+    (('商贸', '零售', '贸易', '商业'), '商贸零售'),
+    (('酿酒', '白酒', '啤酒', '黄酒', '酒类', '酒、饮料', '饮料',
+      '食品', '农副食品', '乳'), '食品饮料'),
+    (('医药', '生物', '中药', '医疗'), '医药生物'),
     (('电气机械', '电力设备', '电源设备', '电池', '光伏', '风电'), '电力设备'),
     (('专用设备', '通用设备', '机械', '仪器仪表', '自动化'), '机械设备'),
-    (('酒', '饮料', '食品', '农副食品', '乳'), '食品饮料'),
-    (('医药', '生物', '中药', '医疗'), '医药生物'),
     (('计算机', '软件', '信息技术'), '计算机'),
     (('通信', '电信'), '通信'),
     (('电子', '半导体', '元器件'), '电子'),
@@ -684,25 +715,47 @@ _INDUSTRY_RULES = (
     (('煤炭',), '煤炭'),
     (('石油', '油气'), '石油石化'),
     (('建筑', '建材', '水泥'), '建筑装饰'),
-    (('房地产', '地产'), '房地产'),
-    (('家电', '家用电器', '白色家电'), '家用电器'),
     (('纺织', '服装', '服饰'), '纺织服饰'),
     (('轻工', '造纸', '包装', '家居'), '轻工制造'),
     (('农牧', '养殖', '种植', '林业', '渔业', '农业'), '农林牧渔'),
     (('交通', '运输', '航空', '航运', '港口', '物流', '铁路'), '交通运输'),
-    (('商贸', '零售', '贸易', '商业'), '商贸零售'),
-    (('社会服务', '旅游', '酒店', '餐饮', '教育'), '社会服务'),
     (('传媒', '文化', '游戏', '广告', '影视'), '传媒'),
-    (('银行',), '银行'),
-    (('证券', '保险', '多元金融', '非银'), '非银金融'),
-    (('军工', '国防'), '国防军工'),
     (('电力', '热力', '水务', '燃气', '公用事业'), '公用事业'),
     (('环保',), '环保'),
     (('美容', '化妆品'), '美容护理'),
 )
 
+# 名称级特例（板块名本身有歧义时用）
+_NAME_OVERRIDES = {
+    '中国中免': '商贸零售',
+    '中国中车': '机械设备',
+    '中国通号': '机械设备',
+    '时代电气': '机械设备',
+}
 
-def _ind_of_boards(boards):
+
+def _name_override(name):
+    nm = str(name or '')
+    for k, v in _NAME_OVERRIDES.items():
+        if k in nm:
+            return v
+    return ''
+
+
+_HOME_APP_NAMES = ('科沃斯', '美的', '格力', '海尔', '海信家电', '石头科技', '九阳', '苏泊尔',
+                   '小熊电器', '老板电器', '万和电气', '华帝', 'TCL智家', '澳柯玛',
+                   '长虹美菱', '新宝股份', '莱克电气', '飞科电器')
+
+
+def _ind_of_boards(boards, name=''):
+    # 名称级特例优先（板块名有歧义：中免/中车等）
+    ov = _name_override(name)
+    if ov:
+        return ov
+    # 证监会 C38「电气机械和器材制造业」同时涵盖家电与电力设备；
+    # 先用股票名把家电龙头归到申万一级「家用电器」，否则按电气机械→电力设备
+    if name and any(k in str(name) for k in _HOME_APP_NAMES):
+        return '家用电器'
     boards = [b for b in (boards or []) if b]
     for kws, name in _INDUSTRY_RULES:
         if any(k in b for b in boards for k in kws):
@@ -712,12 +765,21 @@ def _ind_of_boards(boards):
 
 def industry_of_code(db, code):
     """单只标的的行业信息：dict(ind=申万一级近似, boards=[原始板块])"""
+    name = ''
+    for sql in ('SELECT name FROM codes WHERE code=?', 'SELECT name FROM spot WHERE code=?'):
+        try:
+            r = db.execute(sql, (str(code),)).fetchone()
+            if r and r['name']:
+                name = str(r['name'])
+                break
+        except Exception:
+            pass
     try:
         boards = [r['board'] for r in db.execute(
             'SELECT board FROM ind_member WHERE code=?', (str(code),))]
     except Exception:
         boards = []
-    return dict(ind=_ind_of_boards(boards), boards=boards)
+    return dict(ind=_ind_of_boards(boards, name), boards=boards)
 
 
 def industry_map(db, codes):
@@ -725,14 +787,22 @@ def industry_map(db, codes):
     codes = [str(c) for c in codes if c]
     if not codes:
         return {}
-    board_map = {}
+    board_map, name_map = {}, {}
+    ph = ','.join('?' * len(codes))
     try:
-        ph = ','.join('?' * len(codes))
         for r in db.execute(f'SELECT code, board FROM ind_member WHERE code IN ({ph})', codes):
             board_map.setdefault(r['code'], []).append(r['board'])
     except Exception:
         pass
-    return {c: dict(ind=_ind_of_boards(board_map.get(c)), boards=board_map.get(c, []))
+    for tb in ('codes', 'spot'):
+        try:
+            for r in db.execute(f'SELECT code, name FROM {tb} WHERE code IN ({ph})', codes):
+                if r['name']:
+                    name_map.setdefault(r['code'], str(r['name']))
+        except Exception:
+            pass
+    return {c: dict(ind=_ind_of_boards(board_map.get(c), name_map.get(c, '')),
+                    boards=board_map.get(c, []))
             for c in codes}
 
 

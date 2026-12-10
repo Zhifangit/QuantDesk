@@ -62,7 +62,7 @@ def _spot_now(db):
     return out, dict(up=up, down=dn, limit_down=dt, ts=datetime.datetime.now().strftime('%H:%M'))
 
 
-def _gates_ok(c, thr_full_score):
+def _gates_ok(c, thr_full_score, temp=None):
     """盘后闸门：统一口径 engine.full_gates（分数/机器档位/大盘/过热）。
     features 取不到时按空 dict 处理，缺项自然不达标（保守）。"""
     try:
@@ -71,17 +71,20 @@ def _gates_ok(c, thr_full_score):
         f = {}
     f['score_raw'] = c.get('score_raw')
     f['mkt_adj'] = c.get('mkt_adj')
-    return engine.full_gates(f, thr_full_score)
+    return engine.full_gates(f, thr_full_score, temp=temp)
 
 
 def _map_signals(r):
     """signals.price_verdict 结果 → 竞价词表：zone_full→出手；
-    zone_light / over_buy追强（轻仓尝试）→谨慎出手；其余→观望。"""
+    zone_light / over_buy追强（轻仓尝试）→谨慎出手；chase_abort（超最高容忍价）→观望；
+    其余→观望。"""
     tag = r['tag']
     if tag == 'zone_full':
         return '出手'
     if tag == 'zone_light' or (tag == 'over_buy' and r['verdict'] == '轻仓尝试'):
         return '谨慎出手'
+    if tag == 'chase_abort':
+        return '观望'
     return '观望'
 
 
@@ -140,6 +143,11 @@ def _tencent_open(codes):
 
 
 def check_auction(db):
+    try:
+        import market_temp as _mt
+        _temp = _mt.compute(db).get('score')
+    except Exception:
+        _temp = None
     """对 自选(全档位)+最新筛选的满仓/轻仓标的做竞价检查。返回 (rows, sentiment)
 
     v3（2026-12-10 老大钦定）：对象范围改为并集语义——自选池的票无论结论是
@@ -164,11 +172,24 @@ def check_auction(db):
         if code in watch or c['level'] in ('满仓猛干', '轻仓尝试'):
             hot.append(c)
     spot, sentiment = _spot_now(db)
+    # 盘中实时大盘（eypai 情绪只到收盘，用今天的指数修正档位）
+    try:
+        import live_market as _lm
+        _live = _lm.index_now()
+    except Exception:
+        _live = None
+    _idx = (_live or {}).get('pct')
+    try:
+        if isinstance(sentiment, dict):
+            sentiment['market_live'] = _live
+    except Exception:
+        pass
     opens = _tencent_open([c['code'] for c in hot])
     valid = in_window()
     today = datetime.date.today().isoformat()
     thr_lo = qdb.get_number(db, 'auction_open_lo', 2.0)
     thr_hi = qdb.get_number(db, 'auction_open_hi', 7.0)
+    thr_vol = qdb.get_number(db, 'auction_vol_ratio', 1.0) / 100.0   # 竞价额/前日全天额 门槛
     thr_full_score = qdb.get_number(db, 'thr_full_score', 85)
     results = []
     import ledger as _led
@@ -212,7 +233,7 @@ def check_auction(db):
             vol_note = '非竞价时段·量能不可用'
         key = '⭐' if c['level'] == '满仓猛干' else ''
         over_buy = bool(c['buy_hi'] and px >= c['buy_hi'])
-        gates_ok = _gates_ok(c, thr_full_score)
+        gates_ok = _gates_ok(c, thr_full_score, temp=_temp)
         if not valid:
             verdict, tag, r = '非竞价时段', 'no_window', None
         elif gap >= thr_hi:
@@ -221,9 +242,19 @@ def check_auction(db):
             r = signals.price_verdict(c['level'], px, c['buy_lo'], c['buy_hi'],
                                       c['sl'], c.get('tp1'), pct=gap, vr=vr,
                                       vr_ok=thr_vol, vr_strong=thr_vol * 1.5,
-                                      gates_ok=gates_ok, is_holding=False)
+                                      gates_ok=gates_ok, is_holding=False,
+                                      max_chase_px=engine.max_chase_px(c['buy_hi']))
             tag = r['tag']
             verdict = _map_signals(r)
+            # 温度闸门（盘中口径）：情绪只到收盘才更新，昨日数据只用于“不给重仓”
+            if _temp is not None and _temp < 50 and verdict == '出手':
+                verdict = '谨慎出手'
+            # 实时大盘修正：今天开盘就弱 → 不给重仓/不出手
+            if _idx is not None:
+                if _idx <= -1.5 and verdict in ('出手', '谨慎出手'):
+                    verdict = '观望'
+                elif _idx <= -0.7 and verdict == '出手':
+                    verdict = '谨慎出手'
         head = (f'{key}结论:{c["level"]}，买区 {c["buy_lo"]}~{c["buy_hi"]}，'
                 f'止损 {c["sl"]}')
         if tag == 'no_window':

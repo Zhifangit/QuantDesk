@@ -36,14 +36,16 @@ def zone_pos(px, buy_lo, buy_hi):
 
 def price_verdict(level, px, buy_lo=None, buy_hi=None, sl=None, tp1=None, *,
                   pct=0.0, vr=None, vr_ok=1.0, vr_strong=1.5, rr=None,
-                  thr_full_rr=1.4, gates_ok=False, is_holding=False):
+                  thr_full_rr=1.4, gates_ok=False, is_holding=False,
+                  max_chase_px=None):
     """返回 {verdict, tag, action, reasons[]}；优先级从上到下：
     1) px<=sl       → tag=stop：买入档或持仓给'立即止损'，否则'观望'
     2) px>=tp1      → tag=tp1：'观望'，止盈/不追
-    3) px>=buy_hi   → tag=over_buy：满仓猛干+上涨+放量才'轻仓尝试'（谨慎追强）
-    4) 买区内       → zone_full / zone_light / zone_heavy_down / zone_weak
-    5) px<buy_lo    → tag=below_zone：'观望'，取消计划
-    6) 其它         → tag=watch：'观望'
+    3) px>=max_chase_px（给了该参数时）→ tag=chase_abort：'观望'，放弃（已超过最高容忍买价，不追）
+    4) px>=buy_hi   → tag=over_buy：满仓猛干+上涨+放量才'轻仓尝试'（谨慎追强）
+    5) 买区内       → zone_full / zone_light / zone_heavy_down / zone_weak
+    6) px<buy_lo    → tag=below_zone：'观望'，取消计划
+    7) 其它         → tag=watch：'观望'
     reasons 为简短中文列表（含关键数字），供页面说明。
     """
     def out(verdict, tag, action, reasons):
@@ -69,7 +71,13 @@ def price_verdict(level, px, buy_lo=None, buy_hi=None, sl=None, tp1=None, *,
         return out('观望', 'tp1', '止盈/不追（持仓按计划止盈）',
                    [f'现价{px:.2f}≥第一止盈{tp1:.2f}'])
 
-    # 3) 越买区上沿
+    # 3) 超过最高容忍买价（给了 max_chase_px 时）：直接放弃，不追
+    mc = _f(max_chase_px)
+    if mc is not None and px >= mc:
+        return out('观望', 'chase_abort', '放弃（已超过最高容忍买价）',
+                   [f'现价{px:.2f}≥最高容忍价{mc:.2f}，不追'])
+
+    # 4) 越买区上沿
     if buy_hi is not None and px >= buy_hi:
         chase = level == '满仓猛干' and pct > 0 and vr is not None and vr >= vr_strong
         reasons = [f'现价{px:.2f}≥买区上沿{buy_hi:.2f}']
@@ -79,7 +87,7 @@ def price_verdict(level, px, buy_lo=None, buy_hi=None, sl=None, tp1=None, *,
             reasons.append('非满仓猛干档或缩量/量能未知，不追')
         return out('轻仓尝试' if chase else '观望', 'over_buy', '不追（已越买区上沿）', reasons)
 
-    # 4) 买区内
+    # 5) 买区内
     if buy_lo is not None and buy_hi is not None and buy_lo <= px < buy_hi:
         zp = zone_pos(px, buy_lo, buy_hi)
         strong = pct > 0 and zp >= 0.5
@@ -112,10 +120,10 @@ def price_verdict(level, px, buy_lo=None, buy_hi=None, sl=None, tp1=None, *,
                        base + ['区内弱势，仅轻仓试探'])
         return out('观望', 'zone_weak', '观察', base + ['区内弱势且非买入档'])
 
-    # 5) 跌破买区下沿
+    # 6) 跌破买区下沿
     if buy_lo is not None and px < buy_lo:
         return out('观望', 'below_zone', '取消计划（跌破买区，等站回）',
                    [f'现价{px:.2f}<买区下沿{buy_lo:.2f}'])
 
-    # 6) 其它（区间数据不全等）
+    # 7) 其它（区间数据不全等）
     return out('观望', 'watch', '观察', ['买区/止损数据不全，暂不判定'])

@@ -240,6 +240,20 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
         level = '观望'
         overheat_note = f'过热降观望({"/".join(_oh_reasons)})'
     # 操作建议：价格几何（zones.action）与评级合并成人话，避免出现"观望 + 现价可买"这种自相矛盾的展示
+    # v3.2：eypai 市场温度计——冰点禁买、偏弱最多轻仓（环境闸门，不改四维评分）
+    _temp_note = ''
+    try:
+        import market_temp as _mt
+        _mtv = _mt.compute(db)
+        _t = _mtv.get('score')
+        if _t is not None:
+            f['market_temp'] = _t
+            _lv2 = engine.apply_temp_cap(level, _t)
+            if _lv2 != level:
+                _temp_note = f'市场温度{_t:.0f}（{_mtv.get("level", "")}）：{level}\u2192{_lv2}'
+                level = _lv2
+    except Exception:
+        pass
     action = z['action']
     if level == '立即止损':
         action = '止损离场'
@@ -258,6 +272,8 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
         rationale = (rationale + ' [' + _atr_note + ']')[:460]
     if overheat_note:
         rationale = (rationale + ' [' + overheat_note + ']')[:470]
+    if _temp_note:
+        rationale = (rationale + ' [' + _temp_note + ']')[:500]
     if action not in ('现价可买', '观察（暂不参与）'):
         # v3 审计修：旧版与 overheat_note 同为 [:460]，赔率注记可能被过热注记整个挤掉。
         rationale = (rationale + f' [赔率:现价{z["rr_now"]:.2f}/回踩{z["rr_zone"]:.2f} {action}]')[:490]
@@ -452,6 +468,14 @@ def run_pipeline(session='postmarket', do_screen=True):
                 _log(f'流通市值/换手率同步: {nx} 只')
         except Exception as e:
             _log(f'ext同步失败(忽略): {str(e)[:80]}')
+        try:   # 概念成分（同花顺）盘后同步，失败不影响主流程
+            _done = db.execute('SELECT COUNT(*) n FROM concept_member').fetchone()['n']
+            if not _done:
+                import concept_sync
+                _nc, _nr = concept_sync.sync(db)
+                _log(f'概念成分同步: {_nc} 个概念 / {_nr} 行')
+        except Exception as _e:
+            _log(f'概念成分同步失败(忽略): {str(_e)[:80]}')
         try:
             import eypai as eypai_mod
             if eypai_mod.sync(db):
@@ -718,6 +742,12 @@ def overview():
                               tp1=c.get('tp1'), tp2=c.get('tp2'), sl=c.get('sl'),
                               rr_now=c.get('rr_now'), rr_zone=c.get('rr_zone'),
                               action=c.get('action'))
+            # v3.3：最高容忍买价（买区上沿+1%）与赔率星级；rr_zone 缺失时用 rr_now 兜底
+            c['max_chase'] = engine.max_chase_px(c.get('buy_hi'))
+            _rrz = c.get('rr_zone')
+            if _rrz is None:
+                _rrz = c.get('rr_now')
+            c['rr_stars'] = engine.rr_stars(_rrz)
             c['data_stale'] = 1 if (lt and c.get('date') and c['date'] < lt) else 0
             c['engine_version'] = c.get('engine_version') or feats.get('engine_version') or 'v1'
             c['engine_mismatch'] = 1 if c['engine_version'] != engine.VERSION else 0
@@ -739,6 +769,10 @@ def overview():
                 c['conf_band'] = None
                 c['conf_bands'] = None
                 c['conf_offband'] = 0
+            try:   # v3：过热标记（统一 engine.is_overheat，供前端「满仓闸门已过但过热降档」文案）
+                c['overheat'] = 1 if engine.is_overheat(feats)[0] else 0
+            except Exception:
+                c['overheat'] = 0
             # v8：EPS 软加分透传到看板结论（四维合计+EPS = score_raw 对账用）
             c['eps_bonus'] = feats.get('eps_bonus')
         picks = qdb.get_picks(db)
@@ -748,12 +782,46 @@ def overview():
                 c['industry'] = _imap.get(c['code'])
             for p in picks:
                 p['industry'] = _imap.get(p['code'])
+            try:
+                import concepts as _cp
+                for c in concls:
+                    c['concepts'] = _cp.labels_of(db, c['code'])
+                for p in picks:
+                    p['concepts'] = _cp.labels_of(db, p['code'])
+            except Exception:
+                pass
         except Exception:
             pass
+        # v3.2：eypai 市场温度/主线行业/风险标签（纯展示 + 环境闸门）
+        try:
+            import market_temp as _mt2
+            _mtv2 = _mt2.compute(db)
+        except Exception:
+            _mtv2 = None
+        try:
+            import risk_tags as _rt
+            _risk = _rt.build(db)
+        except Exception:
+            _risk = []
+        _mainline = None
+        try:
+            import eypai as _ey
+            _mlraw = _ey.get_ext(db, 'mainline') or {}
+            if isinstance(_mlraw, dict) and _mlraw:
+                _ss = [x for x in (_mlraw.get('sectors') or [])
+                       if str(x.get('tier') or '').upper() in ('S', 'A')][:10]
+                _mainline = dict(date=_mlraw.get('date'), market=_mlraw.get('market'),
+                                 sectors=[dict(name=x.get('name'), tier=x.get('tier'))
+                                          for x in _ss],
+                                 concepts=[dict(name=x.get('name'), pct=x.get('change_pct'))
+                                           for x in (_mlraw.get('concept_hot') or [])[:5]])
+        except Exception:
+            _mainline = None
         warn = [i for i in dq if i['level'] in ('error', 'warn')]
         notice = '；'.join(f'{i["title"]}' for i in warn[:3]) if warn else ''
         return JSONResponse(dict(
             conclusions=concls, watchlist=qdb.watchlist(db), picks=picks,
+            market_temp=_mtv2, mainline=_mainline, risk_tags=_risk,
             colors=engine.LEVEL_COLORS, running=STATE['running'], started_at=STATE['started_at'],
             last_run=STATE['last_run'], log=STATE['log'][-30:],
             latest_trade_date=lt, data_quality=dq, risk_notice=notice,
@@ -777,6 +845,11 @@ def kline(code):
                 pass
             try:
                 f['industry'] = qdb.industry_of_code(db, code)
+            except Exception:
+                pass
+            try:
+                import concepts as _cp
+                f['concepts'] = _cp.labels_of(db, code)
             except Exception:
                 pass
             try:
@@ -951,6 +1024,16 @@ def rescreen_api(refresh: int = 0):
         import concurrent.futures as _cf
 
         # 重筛=盘中口径，量能阈值与盘中重估一致
+        try:
+            import market_temp as _mt3
+            _temp_v = _mt3.compute(db).get('score')
+        except Exception:
+            _temp_v = None
+        try:
+            import live_market as _lm3x
+            _live_idx = (_lm3x.index_now() or {}).get('pct')
+        except Exception:
+            _live_idx = None
         _vr_set = qdb.get_number(db, 'reassess_vr30', 8)
         _vr_ok = max(0.6, min(2.5, _vr_set / 8.0))
         _vr_strong = round(_vr_ok * 1.5, 2)
@@ -1019,15 +1102,20 @@ def rescreen_api(refresh: int = 0):
                     _f2 = dict(_feat)
                     _f2['score_raw'] = _feat.get('score_raw') or 0
                     _f2['mkt_adj'] = (_feat.get('factors') or {}).get('mkt')
-                    _gates_ok = engine.full_gates(_f2, _thr_full)
+                    _gates_ok = engine.full_gates(_f2, _thr_full, temp=_temp_v)
                     _v = signals.price_verdict(out['level'], px_,
                                                buy_lo=z['buy_lo'], buy_hi=z['buy_hi'],
                                                sl=z['sl'], tp1=z['tp1'],
                                                pct=out.get('pct') or 0,
                                                vr=p.get('vol_ratio'),
                                                vr_ok=_vr_ok, vr_strong=_vr_strong,
-                                               gates_ok=_gates_ok)
-                    out['level'] = _v['verdict']
+                                               gates_ok=_gates_ok,
+                                               max_chase_px=engine.max_chase_px(z['buy_hi']))
+                    out['level'] = engine.apply_temp_cap(_v['verdict'], _temp_v, intraday=True)
+                    _lv4 = engine.intraday_market_cap(out['level'], _live_idx)
+                    if _lv4 != out['level']:
+                        out['level'] = _lv4
+                        out['detail'] += f' ｜实时大盘{_live_idx:+.1f}%降档'
                     out['action'] = _v['action']
                     if _v.get('reasons'):
                         out['detail'] += ' · ' + '；'.join(_v['reasons'])
@@ -1045,16 +1133,35 @@ def rescreen_api(refresh: int = 0):
     return JSONResponse(dict(_live_px_overwrite(out), cached=True))
 
 
+@app.get('/api/concepts')
+def concepts_api(refresh: int = 0):
+    """概念标签：同花顺概念成分（refresh=1 时同步，约 1~4 分钟）"""
+    with qdb.db_ctx() as db:
+        if refresh:
+            try:
+                import concept_sync
+                n_c, n_r = concept_sync.sync(db)
+            except Exception as e:
+                return JSONResponse(dict(ok=False, err=str(e)[:200]), status_code=500)
+            return JSONResponse(dict(ok=True, concepts=n_c, rows=n_r))
+        try:
+            import concepts as _cp
+            return JSONResponse(dict(ok=True, **_cp.stats(db)))
+        except Exception as e:
+            return JSONResponse(dict(ok=False, err=str(e)[:200]), status_code=500)
+
+
 @app.get('/api/watchpool')
 def watchpool_api(refresh: int = 0):
-    """蓄势池：主力尚未拉出大阳、但站上MA20+温和量能+技术面够格的潜伏票。
+    """预备池：还没拉出≥5%大阳的票，分两池——
+    蓄势池（中低位潜伏：站上MA20+温和量能）与趋势池（高位慢牛：趋势已成但未异动）。
     与筛选主榜(big_day_20=True)互斥；仅观察，不做买入建议、不调LLM。"""
     today = datetime.date.today().isoformat()
     if not refresh:
         c = _cache_get('watchpool')
         if c:
             return JSONResponse(dict(_live_px_overwrite(c), cached=True))
-        return JSONResponse(dict(rows=[], at='', date=today, cached=False))
+        return JSONResponse(dict(rows=[], trend_rows=[], at='', date=today, cached=False))
     with qdb.db_ctx() as db:
         try:
             datalayer.spot_snapshot(db, timeout=45)
@@ -1063,10 +1170,10 @@ def watchpool_api(refresh: int = 0):
         try:
             picks = screener.screen(db, mode='watchpool')
         except Exception as e:
-            return JSONResponse(dict(rows=[], at='', date=today,
+            return JSONResponse(dict(rows=[], trend_rows=[], at='', date=today,
                                      err=str(e)[:200], cached=True))
-        rows = []
-        for p in picks:
+
+        def _mk(p, level, action):
             sd = p.get('score_detail') or {}
             detail = (f"趋势{sd.get('trend', 0):g}/25 动能{sd.get('momentum', 0):g}/25 "
                       f"量能{sd.get('volume', 0):g}/25 位置{sd.get('position', 0):g}/25")
@@ -1077,18 +1184,30 @@ def watchpool_api(refresh: int = 0):
                 flags.append('MACD金叉')
             if flags:
                 detail += ' · ' + '、'.join(flags)
-            rows.append(dict(
-                code=p['code'], name=p['name'], score=round(p['score_raw'], 1),
-                px=p.get('price'), pct=round(p['pct'], 2),
-                close=p['close'], vol_ratio=round(p.get('vol_ratio') or 0, 2),
-                pos60=round((p.get('pos_in_60d') or 0) * 100, 1),
-                detail=detail, buy_lo=p['buy_lo'], buy_hi=p['buy_hi'],
-                sl=p['sl'], tp1=p['tp1'], level='蓄势观察',
-                action='未启动 · 等放量突破确认'))
-        out = dict(rows=rows, at=datetime.datetime.now().strftime('%H:%M'), date=today)
+            try:
+                import concepts as _cp
+                _tags = _cp.labels_of(db, p['code'])
+            except Exception:
+                _tags = []
+            return dict(code=p['code'], name=p['name'], score=round(p['score_raw'], 1),
+                        concepts=_tags,
+                        px=p.get('price'), pct=round(p['pct'], 2),
+                        close=p['close'], vol_ratio=round(p.get('vol_ratio') or 0, 2),
+                        pos60=round((p.get('pos_in_60d') or 0) * 100, 1),
+                        detail=detail, buy_lo=p['buy_lo'], buy_hi=p['buy_hi'],
+                        sl=p['sl'], tp1=p['tp1'], level=level, action=action)
+
+        rows = [_mk(p, '蓄势观察', '未启动 · 等放量突破确认') for p in picks]
+        trend_rows = []
+        try:
+            trend_picks = screener.screen(db, mode='trendpool')
+            trend_rows = [_mk(p, '趋势观察', '高位慢牛 · 等异动确认') for p in trend_picks]
+        except Exception as e:
+            _log(f'趋势池筛选失败: {str(e)[:80]}')
+        out = dict(rows=rows, trend_rows=trend_rows,
+                   at=datetime.datetime.now().strftime('%H:%M'), date=today)
     _cache_put('watchpool', out)
     return JSONResponse(dict(_live_px_overwrite(out), cached=True))
-
 
 @app.get('/api/eypai')
 def eypai_api(refresh: int = 0):

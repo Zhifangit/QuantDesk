@@ -285,31 +285,76 @@ def _ind_snapshot(db):
         return _IND_CACHE['rows'], _IND_CACHE['pcts']
 
 
+def _mainline_hit(db, boards):
+    """主线行业命中（任务 C）：读 ext_json('mainline') 的 sectors，
+    board 与 sector.name 互相包含（大小写/空值安全）即命中。
+    tier=='S' 或 tier_label 含"主线核心" → +2；tier=='A' → +1；
+    tier in ('D','E') 或 tier_label 含"退潮/弱" → -1；其余命中 0。
+    返回最优 (delta, tag, name) 或 None；get_ext 失败/数据缺失返回 None 不抛异常。"""
+    try:
+        import eypai as eypai_mod
+        ml = eypai_mod.get_ext(db, 'mainline')
+    except Exception:
+        return None
+    if not isinstance(ml, dict):
+        return None
+    sectors = ml.get('sectors')
+    if not isinstance(sectors, list):
+        return None
+    best = None
+    for sec in sectors:
+        if not isinstance(sec, dict):
+            continue
+        sname = str(sec.get('name') or '').strip()
+        if not sname:
+            continue
+        tier = str(sec.get('tier') or '').strip().upper()
+        tlabel = str(sec.get('tier_label') or '')
+        sl = sname.lower()
+        hit = any(b and (b.lower() in sl or sl in b.lower()) for b in boards)
+        if not hit:
+            continue
+        if tier == 'S' or '主线核心' in tlabel:
+            delta, tag = 2, 'S'
+        elif tier == 'A':
+            delta, tag = 1, 'A'
+        elif tier in ('D', 'E') or '退潮' in tlabel or '弱' in tlabel:
+            delta, tag = -1, (tier if tier in ('D', 'E') else '弱')
+        else:
+            delta, tag = 0, (tier or '?')
+        if best is None or delta > best[0]:
+            best = (delta, tag, sname)
+    return best
+
+
 def ind_factor(db, code):
-    """行业共振因子 ±4：个股所属板块涨幅在全部板块中的分位"""
+    """行业共振因子 ±4：板块涨幅分位（原逻辑）+ 主线行业叠加，总分限幅 ±4"""
     boards = [r['board'] for r in db.execute(
         'SELECT board FROM ind_member WHERE code=?', (str(code),)).fetchall()]
-    if not boards:
-        return 0, []
-    rows, pcts = _ind_snapshot(db)
-    if not pcts or not rows:
-        return 0, []
-    best = None
-    for b in boards:
-        m = next((r for r in rows if r['board'] == b), None)
-        if m and m['pct'] is not None and (best is None or m['pct'] > best[1]):
-            best = (b, m['pct'])
-    if not best:
-        return 0, []
-    bname, bpct = best
-    rank = sum(1 for x in pcts if x <= bpct) / len(pcts)
-    if rank >= 0.90:
-        return 4, [f'行业共振强:{bname}+{bpct:.1f}%居前10% +4']
-    if rank >= 0.75:
-        return 2, [f'板块走强:{bname}+{bpct:.1f}%居前25% +2']
-    if rank <= 0.25:
-        return -2, [f'板块拖累:{bname}{bpct:+.1f}%居后25% -2']
-    return 0, []
+    adj, why = 0, []
+    if boards:
+        rows, pcts = _ind_snapshot(db)
+        if pcts and rows:
+            best = None
+            for b in boards:
+                m = next((r for r in rows if r['board'] == b), None)
+                if m and m['pct'] is not None and (best is None or m['pct'] > best[1]):
+                    best = (b, m['pct'])
+            if best:
+                bname, bpct = best
+                rank = sum(1 for x in pcts if x <= bpct) / len(pcts)
+                if rank >= 0.90:
+                    adj, why = 4, [f'行业共振强:{bname}+{bpct:.1f}%居前10% +4']
+                elif rank >= 0.75:
+                    adj, why = 2, [f'板块走强:{bname}+{bpct:.1f}%居前25% +2']
+                elif rank <= 0.25:
+                    adj, why = -2, [f'板块拖累:{bname}{bpct:+.1f}%居后25% -2']
+        hit = _mainline_hit(db, boards)
+        if hit and hit[0]:
+            delta, tag, sname = hit
+            adj += delta
+            why.append(f'主线行业({tag}): {sname}{delta:+d}')
+    return max(-4, min(4, adj)), why
 
 
 # ---- 美股实时行情（老大 12-09 钦定接入：新浪 gb_ 一家全拉，含盘前盘后扩展时段）----

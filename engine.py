@@ -24,6 +24,7 @@ VERSION = 'v3.0'
 RR_ACTION = 2.0        # v3：现价入场赔率 ≥2.0 才说'现价可买'（旧 1.4 因止损口径几乎恒真）
 RR_ZONE_ACTION = 2.0   # v3：回踩赔率 ≥2.0 才说'等回踩 x 再买'，否则'不参与'
 MIN_BARS = 60          # 少于 60 根无法算 MA60，v1 用 30 导致 ma60=NaN 使 /api/kline 500
+CHASE_TOL = 0.01       # 最高容忍价：买区上沿再上浮 1%，超过即放弃（不追）
 
 
 def _f(x, default=0.0):
@@ -361,12 +362,15 @@ def is_overheat(f):
     return bool(reasons), reasons
 
 
-def full_gates(f, thr_full_score=82):
+def full_gates(f, thr_full_score=82, temp=None):
     """盘后满仓闸门（唯一口径）：分数达标 + 机器档位上限>=85 + 大盘>-6 + 未过热。
 
     v3.1：档位上限≥85 = 三条共振全中且 60日位置<70%、RSI6<80；
     「成立两条」的 70~84 档最多轻仓，不再给满仓（12-11 定）。
+    v3.2（任务 B）：市场温度计 temp 非 None 且 <50 → 不给满仓（直接 False）。
     """
+    if temp is not None and _f(temp, 100.0) < 50:
+        return False
     band = f.get('conf_band') or [None, None]
     band_hi = band[1] if isinstance(band, (list, tuple)) and len(band) > 1 else None
     over, _ = is_overheat(f)
@@ -374,6 +378,83 @@ def full_gates(f, thr_full_score=82):
                 and (band_hi is not None and _f(band_hi, 0) >= 85)
                 and (_f(f.get('mkt_adj'), 0) > -6)
                 and not over)
+
+
+def intraday_market_cap(level, idx_pct):
+    """盘中实时大盘修正（针对「昨天情绪好、今天开盘差」的滞后问题）。
+
+    - 沪深300 实时跌幅 <= -1.5%：买入档 → '观望'
+    - -1.5% < 跌幅 <= -0.7%：满仓猛干 → '轻仓尝试'（轻仓保留）
+    - 其余原样；idx_pct 为 None/非数值不修正。
+    """
+    if idx_pct is None:
+        return level
+    try:
+        p = float(idx_pct)
+    except (TypeError, ValueError):
+        return level
+    if level in ('满仓猛干', '轻仓尝试'):
+        if p <= -1.5:
+            return '观望'
+        if p <= -0.7 and level == '满仓猛干':
+            return '轻仓尝试'
+    return level
+
+
+def apply_temp_cap(level, temp, intraday=False):
+    """市场温度计对买入档位的封顶（任务 B，12-11）：
+
+    - 收盘口径（intraday=False）：temp<30 → 买入档全部 '观望'；30<=temp<50 → 满仓降轻仓
+    - 盘中口径（intraday=True）：情绪数据是上一交易日收盘值，只做「不给满仓」
+      （temp<50 时满仓→轻仓），不拿昨日冰点去禁今天的新开仓
+    - 其余原样返回；temp 为 None/非数值视为无温度计，不封顶。
+    """
+    if temp is None:
+        return level
+    try:
+        t = float(temp)
+    except (TypeError, ValueError):
+        return level
+    if not intraday and t < 30 and level in ('满仓猛干', '轻仓尝试'):
+        return '观望'
+    if t < 50 and level == '满仓猛干':
+        return '轻仓尝试'
+    return level
+
+
+def max_chase_px(buy_hi):
+    """最高容忍买价：买区上沿 buy_hi 上浮 CHASE_TOL(1%)。空/异常返回 None。"""
+    try:
+        if buy_hi is None:
+            return None
+        v = float(buy_hi)
+        if not math.isfinite(v):
+            return None
+        return round(v * (1 + CHASE_TOL), 2)
+    except Exception:
+        return None
+
+
+def rr_stars(rr_zone):
+    """赔率星级（1~5 星，按回踩赔率 rr_zone）：>=3.0→5，>=2.5→4，>=2.0→3，>=1.5→2，其余 1；
+    None/异常 → 0。"""
+    try:
+        if rr_zone is None:
+            return 0
+        v = float(rr_zone)
+        if not math.isfinite(v):
+            return 0
+    except Exception:
+        return 0
+    if v >= 3.0:
+        return 5
+    if v >= 2.5:
+        return 4
+    if v >= 2.0:
+        return 3
+    if v >= 1.5:
+        return 2
+    return 1
 
 
 def price_zones(f):
@@ -389,7 +470,8 @@ def price_zones(f):
     if close <= 0:
         return dict(buy_lo=0.0, buy_hi=0.0, tp1=0.0, tp2=0.0, sl=0.0,
                     rr_now=0.0, rr_zone=0.0, action='不参与', atr_N=0.0,
-                    risk_pct=0.0, target_pct=0.0)
+                    risk_pct=0.0, target_pct=0.0,
+                    max_chase=max_chase_px(0.0), rr_stars=rr_stars(0.0))
     N = max(_f(f.get('atr20'), 0.0), close * 0.015)      # ATR 下限 1.5%，防退化
     # v3 修：旧实现 max(MA20*0.99, close-1.6N) 再 min(close*0.97)，在现价≤MA20 时
     # 会把止损钳成固定 −3%（高波动票仅 0.2~0.6×ATR，必被日内噪声扫损，且赔率虚高）。
@@ -432,7 +514,9 @@ def price_zones(f):
                 rr_now=round(rr_now, 2), rr_zone=round(rr_zone, 2), action=action,
                 atr_N=round(N, 3),
                 risk_pct=round((1 - sl / close) * 100, 2),
-                target_pct=round((tp1 / close - 1) * 100, 2))
+                target_pct=round((tp1 / close - 1) * 100, 2),
+                max_chase=max_chase_px(buy_hi),
+                rr_stars=rr_stars(round(rr_zone, 2)))   # 星级与下发的 rr_zone 同口径（避免舍入边界错位）
 
 
 def trailing_stop(entry_px, base_sl, high_since, cur_px, atr_N,

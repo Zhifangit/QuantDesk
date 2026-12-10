@@ -86,6 +86,8 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
     wp_vr_lo = qdb.get_number(db, 'wp_vr_lo', 0.5)             # 温和量能带下沿
     wp_vr_hi = qdb.get_number(db, 'wp_vr_hi', 1.5)             # 温和量带上沿
     wp_pos60_max = qdb.get_number(db, 'wp_pos60_max', 0.9)     # 60日位置上限（蓄势应在中低位）
+    tp_score_min = qdb.get_number(db, 'tp_score_min', 62.0)     # 趋势池技术面门槛
+    tp_pos60_min = qdb.get_number(db, 'tp_pos60_min', 0.85)     # 趋势池：60日位置下限（高位慢牛）
     lt = qdb.latest_trade_date(db)
     # v3.2（12-10 老大钦定）：盘中放宽滞后门槛。
     # 旧逻辑「最新bar != latest_trade_date 即剔除」在盘中早期会把大票成批剔掉：
@@ -146,7 +148,17 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
             ytd = f.get('ytd_ratio') or 0
             if not ytd_allowed(ytd, ytd_lim):
                 continue
-            if mode == 'watchpool':
+            if mode == 'trendpool':
+                # 趋势池（12-11）：没有≥5%大阳（未启动），但高位、趋势已成（慢牛）
+                if f.get('big_day_20'):
+                    continue
+                if not (f['ma5'] > f['ma10'] > f['ma20'] and f['close'] >= f['ma20']):
+                    continue
+                if (f['pos_in_60d'] or 0) < tp_pos60_min:
+                    continue
+                if f['score_raw'] < tp_score_min:
+                    continue
+            elif mode == 'watchpool':
                 # 蓄势池过滤（照抄专家团 screener.py，与主榜互斥）：主力尚未拉出大阳，
                 # 但技术面已蓄势待发。注意 vol_ratio 已在上方按时段进度归一，盘中口径一致。
                 if f.get('big_day_20'):

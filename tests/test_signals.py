@@ -91,6 +91,35 @@ def test_zone_weak_buy_level_is_light():
     assert r['verdict'] == '轻仓尝试' and r['tag'] == 'zone_weak'
 
 
+def test_chase_abort_over_max_chase():
+    """超过最高容忍价 max_chase_px → 观望/chase_abort，放弃不追（即使满仓档+放量）"""
+    r = _check(price_verdict('满仓猛干', 13.0, buy_lo=BL, buy_hi=BH, sl=SL, tp1=TP,
+                             pct=2.0, vr=2.0, max_chase_px=12.5))
+    assert r['verdict'] == '观望' and r['tag'] == 'chase_abort'
+    assert '放弃' in r['action'] and '最高容忍' in r['action']
+    assert any('最高容忍价' in s for s in r['reasons'])
+    # 恰好等于容忍价也放弃（px >= max_chase）
+    r2 = _check(price_verdict('满仓猛干', 12.5, buy_lo=BL, buy_hi=BH, sl=SL, tp1=TP,
+                              pct=2.0, vr=2.0, max_chase_px=12.5))
+    assert r2['verdict'] == '观望' and r2['tag'] == 'chase_abort'
+
+
+def test_no_max_chase_keeps_original_behavior():
+    """未超过（或不传）max_chase_px → 维持原 over_buy/区内行为"""
+    # 越买区上沿但未超容忍价：满仓档+上涨+放量 → 轻仓尝试（谨慎追强），同旧行为
+    r = _check(price_verdict('满仓猛干', 12.5, buy_lo=BL, buy_hi=BH, sl=SL, tp1=TP,
+                             pct=2.0, vr=2.0, max_chase_px=13.0))
+    assert r['verdict'] == '轻仓尝试' and r['tag'] == 'over_buy'
+    # 不传 max_chase_px → 完全旧行为
+    r2 = _check(price_verdict('满仓猛干', 12.5, buy_lo=BL, buy_hi=BH, sl=SL, tp1=TP,
+                              pct=2.0, vr=2.0))
+    assert r2['verdict'] == '轻仓尝试' and r2['tag'] == 'over_buy'
+    # 区内不受影响
+    r3 = _check(price_verdict('满仓猛干', 11.5, buy_lo=BL, buy_hi=BH, sl=SL, tp1=TP,
+                              pct=3.0, vr=2.0, gates_ok=True, max_chase_px=12.5))
+    assert r3['verdict'] == '满仓猛干' and r3['tag'] == 'zone_full'
+
+
 if __name__ == '__main__':
     n = 0
     for name, fn in sorted(globals().items()):

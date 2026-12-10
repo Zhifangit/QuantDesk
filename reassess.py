@@ -120,6 +120,12 @@ def reassess_all(db, progress=None):
     except Exception:
         pass
     now = datetime.datetime.now()
+    try:
+        import live_market as _lm2
+        _live2 = _lm2.index_now()
+    except Exception:
+        _live2 = None
+    _idx2 = (_live2 or {}).get('pct')
     _today = now.date().isoformat()
     prev = {}
     for c in hot:
@@ -187,22 +193,43 @@ def reassess_all(db, progress=None):
         except Exception:
             _feat = {}
         # 盘后闸门：统一口径 engine.full_gates（分数/机器档位/大盘/过热）；数据缺失按不满足处理
+        try:
+            import market_temp as _mt4
+            _db4 = qdb.get_conn()
+            try:
+                _temp = _mt4.compute(_db4).get('score')
+            finally:
+                _db4.close()
+        except Exception:
+            _temp = None
         gates_ok = engine.full_gates({**_feat, 'score_raw': c.get('score_raw'),
-                                      'mkt_adj': c.get('mkt_adj')}, thr_full_score)
+                                      'mkt_adj': c.get('mkt_adj')}, thr_full_score,
+                                     temp=_temp)
         res = signals.price_verdict(
             lv, cur, buy_lo=blo, buy_hi=bhi, sl=sl, tp1=tp1,
             pct=pct, vr=vr, vr_ok=vr_ok, vr_strong=vr_strong,
             rr=rr_cur, thr_full_rr=thr_full_rr,
-            gates_ok=gates_ok, is_holding=code in holdings)
+            gates_ok=gates_ok, is_holding=code in holdings,
+            max_chase_px=engine.max_chase_px(bhi))
         row['verdict'] = res['verdict']
+        _v2 = engine.apply_temp_cap(row['verdict'], _temp, intraday=True)
+        _temp_extra = ''
+        if _v2 != row['verdict']:
+            _temp_extra = f'｜市场温度{_temp:.0f}降档'
+            row['verdict'] = _v2
+        _v4 = engine.intraday_market_cap(row['verdict'], _idx2)
+        if _v4 != row['verdict']:
+            _temp_extra = (_temp_extra + f'｜实时大盘{_idx2:+.1f}%降档')
+            row['verdict'] = _v4
         row['action'] = res['action']
-        row['note'] = '；'.join([head] + list(res.get('reasons') or []) + [vr_txt, rr_txt])
+        row['note'] = '；'.join([head] + list(res.get('reasons') or [])
+                               + [vr_txt, rr_txt] + ([_temp_extra] if _temp_extra else []))
         return row
 
     results = [r for r in (judge(c) for c in hot) if r]   # 纯本地快照查询，无需并发；None=剔除（无快照ETF）
     results.sort(key=lambda r: ({'立即止损': -1, '满仓猛干': 0, '轻仓尝试': 1, '无数据': 9}.get(r['verdict'], 2),
                                 -(r['cur_px'] or 0)))
-    return dict(rows=results, at=now.strftime('%H:%M'),
+    return dict(rows=results, at=now.strftime('%H:%M'), market_live=_live2,
                 vr_thr=round(vr_ok, 2), vr_strong=round(vr_strong, 2),
                 window_ok=valid, window_msg=window_msg(now),
                 vr_mode='时点修正量能（今日累计额/前5日均额/时段进度）')
