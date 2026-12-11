@@ -7,6 +7,8 @@ build(db) → list[dict(tag, level, text)]，纯读库、不发网络请求、�
 - 散户情绪极端：sentiment.score100 <= -60（恐慌/反向）或 >= 60（亢奋/反向）
 - 期指贴水扩大：basis_conv.sign > 0 且 improve_pt < 0
 - 今日事件：event_cal.today 第一条高影响事件
+- 科技联动：tech_linkage latest.state == 'bear'（外盘偏空联动）
+- ETF 资金面：etf_share 近 5 日净流入趋势（持续流入 info / 持续流出 warn）
 """
 import eypai
 
@@ -78,10 +80,41 @@ def _events(db, out):
             return
 
 
+def _tech(db, out):
+    t = eypai.get_ext(db, 'tech_linkage')
+    if not isinstance(t, dict):
+        return
+    latest = t.get('latest') or {}
+    if str(latest.get('state') or '').lower() == 'bear':
+        out.append(dict(tag='科技联动偏空', level='warn',
+                        text=f'外盘与科技板块联动转空(state={latest.get("state")})，科创系标的谨慎'))
+
+
+def _etf(db, out):
+    d = eypai.get_ext(db, 'etf_share')
+    if not isinstance(d, dict):
+        return
+    days = d.get('days') or []
+    recent = [x for x in days[-5:] if isinstance(x, dict)]
+    if len(recent) < 3:
+        return
+    flows = [_num(x.get('inflow_yi')) for x in recent]
+    flows = [v for v in flows if v is not None]
+    if len(flows) < 3:
+        return
+    s = sum(flows[-3:])
+    all_pos = all(v > 0 for v in flows[-3:])
+    all_neg = all(v < 0 for v in flows[-3:])
+    if all_pos and s >= 20:
+        out.append(dict(tag='ETF持续净流入', level='info', text=f'近3日ETF净申购{s:.0f}亿，增量资金确认'))
+    elif all_neg and s <= -20:
+        out.append(dict(tag='ETF持续净流出', level='warn', text=f'近3日ETF净赎回{abs(s):.0f}亿，资金面转弱'))
+
+
 def build(db):
     """→ list[dict(tag,level,text)]；数据缺失返回 []，任何一路失败跳过不抛异常"""
     out = []
-    for fn in (_lhb, _sentiment, _basis, _events):
+    for fn in (_lhb, _sentiment, _basis, _events, _tech, _etf):
         try:
             fn(db, out)
         except Exception:
