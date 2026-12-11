@@ -42,6 +42,19 @@ def _clamp(x, lo=0.0, hi=100.0):
     return max(lo, min(hi, x))
 
 
+def _coalesce(*xs):
+    """依次取第一个非 None（emo_daily 缺失用 mainline 顶替的统一写法）。多处调用统一走这里。"""
+    for x in xs:
+        if x is not None:
+            return x
+    return None
+
+
+def _hist_pct(hist, key, v):
+    """hist[key] 序列中 v 的分位；取不到返回 None。多处调用统一走这里。"""
+    return _pct([_f(h.get(key)) for h in hist], v)
+
+
 def compute(db):
     """市场温度计 → dict(score, level, parts, advice, data_date, note)
 
@@ -85,36 +98,30 @@ def compute(db):
     if red is not None and green is not None and (red + green) > 0:
         add('涨跌家数比', W_RED, red / (red + green) * 100.0)
     # ② 涨停-跌停差 分位（zt 缺失用 mainline.zt_count 顶替）
-    zt = _f(last.get('zt'))
-    if zt is None:
-        zt = _f(main.get('zt_count'))
+    zt = _coalesce(_f(last.get('zt')), _f(main.get('zt_count')))
     dt = _f(last.get('dt'))
     if zt is not None:
         diffs = [(_f(h.get('zt')) - _f(h.get('dt'))) for h in hist
                  if _f(h.get('zt')) is not None and _f(h.get('dt')) is not None]
         add('涨停-跌停差', W_ZTDT, _pct(diffs, zt - (dt or 0.0)))
     # ③ 连板高度 maxboard 分位（缺失用 mainline.max_h 顶替）
-    mb = _f(last.get('maxboard'))
-    if mb is None:
-        mb = _f(main.get('max_h'))
+    mb = _coalesce(_f(last.get('maxboard')), _f(main.get('max_h')))
     if mb is not None:
-        add('连板高度', W_MB, _pct([_f(h.get('maxboard')) for h in hist], mb))
+        add('连板高度', W_MB, _hist_pct(hist, 'maxboard', mb))
     # ④ 炸板率 zbr 低分位（反向：分位越低越好）
     zbr = _f(last.get('zbr'))
     if zbr is not None:
-        p = _pct([_f(h.get('zbr')) for h in hist], zbr)
+        p = _hist_pct(hist, 'zbr', zbr)
         if p is not None:
             add('炸板率(反向)', W_ZBR, 100.0 - p)
     # ⑤ 成交额 amt 分位
     amt = _f(last.get('amt'))
     if amt is not None:
-        add('成交额', W_AMT, _pct([_f(h.get('amt')) for h in hist], amt))
+        add('成交额', W_AMT, _hist_pct(hist, 'amt', amt))
     # ⑥ 连板家数 lb 分位（缺失用 mainline.lianban 顶替）
-    lb = _f(last.get('lb'))
-    if lb is None:
-        lb = _f(main.get('lianban'))
+    lb = _coalesce(_f(last.get('lb')), _f(main.get('lianban')))
     if lb is not None:
-        add('连板家数', W_LB, _pct([_f(h.get('lb')) for h in hist], lb))
+        add('连板家数', W_LB, _hist_pct(hist, 'lb', lb))
     # ⑦ 散户情绪 score100（−100~+100 → 0~100）
     s100 = _f(senti.get('score100'))
     if s100 is not None:

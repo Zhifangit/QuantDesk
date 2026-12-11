@@ -29,6 +29,16 @@ def _f(x, d=0.0):
     except Exception:
         return d
 
+def _in_session(hm):
+    """整个交易时段（9:30–15:00，含午休）；子窗口细节由调用方叠加。两处调用统一走这里。"""
+    return (9 * 60 + 30) <= hm < (15 * 60)
+
+
+def _window_text():
+    """WINDOW 常量生成时段文案，避免硬编码漂移。"""
+    return ' / '.join(f'{a[0]}:{a[1]:02d}–{b[0]}:{b[1]:02d}' for a, b in WINDOW)
+
+
 def in_window(now=None):
     now = now or datetime.datetime.now()
     if not qdb.is_trading_day(now.date()):      # v3：节假日不出结论
@@ -37,14 +47,15 @@ def in_window(now=None):
         return False
     hm = (now.hour, now.minute)
     # v3：上界开区间，15:00:00 起不再算盘中时段（原 <= 会把 15:00:30 也算进去）
-    return any(a <= hm < b for a, b in WINDOW)
+    return _in_session(hm[0] * 60 + hm[1]) and any(a <= hm < b for a, b in WINDOW)
 
 
 def window_msg(now=None):
     now = now or datetime.datetime.now()
+    _wt = _window_text()
     if in_window(now):
-        return '盘中重估时段（9:30–11:30 / 13:00–15:00）：现价 + 时点修正量能 + 位置强弱三维确认'
-    return (f'当前 {now.strftime("%H:%M")} 不在盘中时段（仅 9:30–11:30 / 13:00–15:00 有效）：'
+        return f'盘中重估时段（{_wt}）：现价 + 时点修正量能 + 位置强弱三维确认'
+    return (f'当前 {now.strftime("%H:%M")} 不在盘中时段（仅 {_wt} 有效）：'
             f'非交易时间现价快照不更新')
 
 
@@ -59,7 +70,7 @@ def _elapsed_frac(now=None):
     hm = now.hour * 60 + now.minute
     if now.weekday() >= 5:
         return 1.0
-    if hm < 9 * 60 + 30 or hm >= 15 * 60:
+    if not _in_session(hm):
         return 1.0
     if 11 * 60 + 30 < hm < 13 * 60:
         return 0.42

@@ -111,6 +111,19 @@ def _basalt_digest(title, desc, body):
     return json.dumps(d, ensure_ascii=False)
 
 
+def _stage_article(aid, title):
+    """抓文章 + basalt 提炼 → (aid, date, title, desc, digest)；提炼失败降级为摘要。两处调用统一走这里。"""
+    try:
+        atitle, desc, body = _article_text(aid)
+    except Exception:
+        atitle, desc, body = title, '', ''
+    try:
+        digest = _basalt_digest(atitle or title, desc, body)
+    except Exception:
+        digest = json.dumps({'overnight': desc}, ensure_ascii=False)
+    return (aid, datetime.date.today().isoformat(), atitle or title, desc, digest)
+
+
 def sync(db, max_new=2):
     """拉专栏 → 新文章入库 + basalt 提炼。返回处理条数（失败不影响已入库数据）"""
     col = _get(COL_URL)
@@ -119,18 +132,11 @@ def sync(db, max_new=2):
     for aid, title, tlabel in arts:
         if db.execute('SELECT 1 FROM gelhon_daily WHERE aid=?', (aid,)).fetchone():
             continue
-        try:
-            atitle, desc, body = _article_text(aid)
-        except Exception:
-            atitle, desc, body = title, '', ''
-        try:
-            digest = _basalt_digest(atitle or title, desc, body)
-        except Exception:
-            digest = json.dumps({'overnight': desc}, ensure_ascii=False)
+        aid2, d, atitle, desc, digest = _stage_article(aid, title)
         db.execute(
             'INSERT OR REPLACE INTO gelhon_daily(aid,date,title,time_label,summary,digest,synced_at) '
             'VALUES(?,?,?,?,?,?,?)',
-            (aid, datetime.date.today().isoformat(), atitle or title, tlabel, desc, digest,
+            (aid2, d, atitle, tlabel, desc, digest,
              datetime.datetime.now().isoformat(timespec='seconds')))
         n += 1
         if n >= max_new:
@@ -148,15 +154,8 @@ def refetch(db, n=8):
         return 0
     staged = []
     for aid, title, tlabel in arts:
-        try:
-            atitle, desc, body = _article_text(aid)
-        except Exception:
-            atitle, desc, body = title, '', ''
-        try:
-            digest = _basalt_digest(atitle or title, desc, body)
-        except Exception:
-            digest = json.dumps({'overnight': desc}, ensure_ascii=False)
-        staged.append((aid, datetime.date.today().isoformat(), atitle or title, tlabel, desc,
+        aid2, d, atitle, desc, digest = _stage_article(aid, title)
+        staged.append((aid2, d, atitle, tlabel, desc,
                        digest, datetime.datetime.now().isoformat(timespec='seconds')))
     if not staged:
         return 0
@@ -167,29 +166,42 @@ def refetch(db, n=8):
     return len(staged)
 
 
+def _latest_kline_date(db):
+    """K 线最新数据日（板块数据打标签的统一口径），无则 None。两处调用统一走这里。"""
+    try:
+        _lt = db.execute('SELECT MAX(date) FROM kline').fetchone()[0]
+        if _lt:
+            return str(_lt)[:10]
+    except Exception:
+        pass
+    return None
+
+
+def _write_ind_daily(db, today, rows, mapper):
+    """ind_daily 批量写入（两个数据源共用）；mapper: row → (name,pct,net_in,up,dn,leader)。两处调用统一走这里。"""
+    n = 0
+    for _, r in rows.iterrows():
+        name, pct, net, up, dn, lead = mapper(r)
+        db.execute(
+            'INSERT OR REPLACE INTO ind_daily(date,name,pct,net_in,up_cnt,dn_cnt,leader) '
+            'VALUES(?,?,?,?,?,?,?)',
+            (today, name, pct, net, up, dn, lead))
+        n += 1
+    return n
+
+
 def sync_industry(db):
     """A股行业板块涨跌（同花顺90板块，新浪49板块兜底）→ ind_daily"""
     # v4 修（P0-8 同类）：板块数据是「最近收盘」的，凌晨/盘前跑批时不能打日历今天标签；
     # 改用 K 线最新数据日（与 sync_industry_members 同口径）。
-    today = datetime.date.today().isoformat()
-    try:
-        _lt = db.execute('SELECT MAX(date) FROM kline').fetchone()[0]
-        if _lt:
-            today = str(_lt)[:10]
-    except Exception:
-        pass
+    today = _latest_kline_date(db) or datetime.date.today().isoformat()
     try:
         import akshare as ak
         import datalayer
         df = datalayer._call(ak.stock_board_industry_summary_ths, 30)
-        n = 0
-        for _, r in df.iterrows():
-            db.execute(
-                'INSERT OR REPLACE INTO ind_daily(date,name,pct,net_in,up_cnt,dn_cnt,leader) '
-                'VALUES(?,?,?,?,?,?,?)',
-                (today, str(r.get('板块', '')), _f(r.get('涨跌幅')), _f(r.get('净流入')),
-                 _i(r.get('上涨家数')), _i(r.get('下跌家数')), str(r.get('领涨股', '') or '')))
-            n += 1
+        n = _write_ind_daily(db, today, df, lambda r: (
+            str(r.get('板块', '')), _f(r.get('涨跌幅')), _f(r.get('净流入')),
+            _i(r.get('上涨家数')), _i(r.get('下跌家数')), str(r.get('领涨股', '') or '')))
         db.commit()
         _IND_CACHE['key'] = None
         return n
@@ -198,14 +210,9 @@ def sync_industry(db):
     try:
         import akshare as ak
         df = ak.stock_sector_spot(indicator='新浪行业')
-        n = 0
-        for _, r in df.iterrows():
-            db.execute(
-                'INSERT OR REPLACE INTO ind_daily(date,name,pct,net_in,up_cnt,dn_cnt,leader) '
-                'VALUES(?,?,?,?,?,?,?)',
-                (today, str(r.get('板块', '')), _f(r.get('涨跌幅')), _f(r.get('总成交额')),
-                 None, None, str(r.get('股票名称', '') or '')))
-            n += 1
+        n = _write_ind_daily(db, today, df, lambda r: (
+            str(r.get('板块', '')), _f(r.get('涨跌幅')), _f(r.get('总成交额')),
+            None, None, str(r.get('股票名称', '') or '')))
         db.commit()
         _IND_CACHE['key'] = None
         return n
@@ -231,6 +238,7 @@ def sync_industry_members(db):
     """新浪行业成分股 → ind_member 映射 + 当日板块涨跌 → sna_daily"""
     import akshare as ak
     today = datetime.date.today().isoformat()
+    today = datetime.date.today().isoformat()
     n = 0
     # v3 审计修（P2-10）：旧版 have 装成分股 code、循环里却查 label（板块标签），恒 False
     # → 跨调用去重永不生效，每次对全部约 133 板块重拉 detail。改存 board 名并查 bname。
@@ -238,12 +246,7 @@ def sync_industry_members(db):
         if db.execute('SELECT COUNT(*) FROM ind_member').fetchone()[0] else set()
     # v3：板块数据是「最近收盘」的，凌晨/盘前跑批时不能打 today 标签；且旧门禁会让
     # 当日已有行永远不更新（133/133 板块 pct 与昨日完全相同）。
-    try:
-        _lt = db.execute('SELECT MAX(date) FROM kline').fetchone()[0]
-        if _lt:
-            today = str(_lt)[:10]
-    except Exception:
-        pass
+    today = _latest_kline_date(db) or datetime.date.today().isoformat()
     for ind_key in ('新浪行业', '行业'):
         try:
             sp = ak.stock_sector_spot(indicator=ind_key)
@@ -398,10 +401,9 @@ def cn_index_realtime():
         txt = urllib.request.urlopen(req, timeout=8).read().decode('gbk', 'ignore')
         out = []
         for s, label in _CN_IDX:
-            i = txt.find('hq_str_' + s + '="')
-            if i < 0:
+            seg = _sina_seg(txt, s)
+            if seg is None:
                 continue
-            seg = txt[i + len(s) + 9: txt.find('"', i + len(s) + 9)]
             f = seg.split(',')
             if len(f) < 4:
                 continue
@@ -459,11 +461,18 @@ def _est_to_bj(s):
     return bj.strftime('%m-%d %H:%M')
 
 
-def _gb_parse(txt, s, kind, sect=None):
+def _sina_seg(txt, s):
+    """新浪 hq_str 单只行情段提取；缺失返回 None。两处调用统一走这里。"""
     i = txt.find('hq_str_' + s + '="')
     if i < 0:
         return None
-    seg = txt[i + len(s) + 9: txt.find('"', i + len(s) + 9)]
+    return txt[i + len(s) + 9: txt.find('"', i + len(s) + 9)]
+
+
+def _gb_parse(txt, s, kind, sect=None):
+    seg = _sina_seg(txt, s)
+    if seg is None:
+        return None
     f = seg.split(',')
     if len(f) < 26:
         return None

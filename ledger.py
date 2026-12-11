@@ -23,7 +23,15 @@ import json
 
 import quantdb as qdb
 
-VERDICT_OK = '✅'
+LEVELS = ('满仓猛干', '轻仓尝试', '观望', '立即止损')
+
+# ledger ← conclusions 的公共 LEFT JOIN 子查询（优先非 sim 来源、再取最新）；两处调用统一走这里
+_CONCL_JOIN = (
+    "LEFT JOIN conclusions c ON c.id=("
+    "  SELECT id FROM conclusions WHERE code=l.code AND date=l.sig_date "
+    "  AND session='postmarket' AND COALESCE(source,'')<>'watchpool' "
+    "  ORDER BY (source='sim'), id DESC LIMIT 1)")
+
 
 
 def _name_of(db, code):
@@ -45,25 +53,6 @@ def _bars_after(db, code, sig_date, limit=6):
         'ORDER BY date LIMIT ?', (code, sig_date, limit))]
 
 
-def _verdict(level, buy_hit, tp1_hit, sl_hit, ret):
-    """按真实路径给评语（v2：同日双触时明确标注顺序未知）"""
-    r = ret or 0
-    if tp1_hit and sl_hit:
-        return '↔ 同日均触及止盈/止损（日线无法判定先后，计入噪声样本）'
-    if sl_hit:
-        return '⛔触止损，符合悲观预期' if r <= 0 else '⛔触止损但收盘回升（止损被扫）'
-    if tp1_hit:
-        return '🎯触止盈，符合预期' if level != '观望' else '🎯触止盈，观望判断偏保守'
-    if level == '立即止损':
-        return '止损信号兑现' if r < 0 else '止损信号但反涨，判错方向'
-    if level == '满仓猛干':
-        return '满仓档兑现上涨' if r > 1 else ('满仓档滞涨，略低于预期' if r >= 0 else '满仓档反向，不符合预期')
-    if level == '轻仓尝试':
-        return '轻仓档上涨，符合预期' if r > 0.5 else ('方向对但幅度小' if r > 0 else '轻仓档反向，不符合预期')
-    if level == '观望':
-        return '观望判断合理（横盘）' if abs(r) <= 1.5 else \
-            ('观望但上涨，错过%.1f%%' % abs(r) if r > 0 else '观望但下跌，避开了%.1f%%' % abs(r))
-    return '-'
 
 
 def _judge_one(db, c, fee, now=None):
@@ -190,9 +179,8 @@ def get_rows_named(db, horizon=None):
 def stats(db):
     """台账概览：只描述走势事实（不按引擎版本过滤，避免"有样本却显示 0 笔"）"""
     rows = [dict(r) for r in db.execute(
-        "SELECT l.*, c.engine_version FROM ledger l LEFT JOIN conclusions c ON c.id=("
-        "  SELECT id FROM conclusions WHERE code=l.code AND date=l.sig_date "
-        "  AND session='postmarket' AND COALESCE(source,'')<>'watchpool' ORDER BY (source='sim'), id DESC LIMIT 1)")]
+        f'SELECT l.*, c.engine_version FROM ledger l {_CONCL_JOIN}')]
+
     # v3 审计修（P2-2）：同 code+sig_date 在 postmarket 下可能有 watchlist/screen/sim 多条，
     # 旧版 MAX(id) 会把台账行归到「最后插入那条」（可能是 sim）的 engine_version。
     # 改为优先非 sim 来源、再取最新。
@@ -201,7 +189,7 @@ def stats(db):
     t5 = [r for r in cur_rows if (r.get('horizon') or 'T1') == 'T5']
     look = [r for r in rows if int(r.get('lookahead') or 0)]
     by_level = []
-    for lv in ('满仓猛干', '轻仓尝试', '观望', '立即止损'):
+    for lv in LEVELS:
         sub = [r for r in t1 if r.get('level') == lv]
         if sub:
             a = _agg(sub)
@@ -232,11 +220,9 @@ def _mean(xs):
 def health_report(db):
     """台账概览（v3：只做事实描述，不给参数建议——周/月报表由 AI 读导出日志生成）"""
     rows = [dict(r) for r in db.execute(
-        "SELECT l.*, COALESCE(l.score_raw, c.score_raw) AS score_raw, "
-        "c.basalt_view, c.confidence, c.features, c.engine_version "
-        "FROM ledger l LEFT JOIN conclusions c ON c.id=("
-        "  SELECT id FROM conclusions WHERE code=l.code AND date=l.sig_date "
-        "  AND session='postmarket' AND COALESCE(source,'')<>'watchpool' ORDER BY (source='sim'), id DESC LIMIT 1) "
+        'SELECT l.*, COALESCE(l.score_raw, c.score_raw) AS score_raw, '
+        'c.basalt_view, c.confidence, c.features, c.engine_version '
+        f'FROM ledger l {_CONCL_JOIN} '
         "WHERE l.horizon='T1'")]
     cur = rows          # v3: 同上
     n = len(cur)
@@ -256,7 +242,7 @@ def health_report(db):
              f'均盈 {a["avg_win"]}% / 均亏 {a["avg_loss"]}% · '
              f'触止盈 {a["tp"]} 笔 / 触止损 {a["sl"]} 笔（未扣费，原始走势）'))
     lv_rows = []
-    for lv in ('满仓猛干', '轻仓尝试', '观望', '立即止损'):
+    for lv in LEVELS:
         sub = [r for r in cur if r.get('level') == lv]
         if sub:
             aa = _agg(sub)
@@ -346,9 +332,6 @@ def export_report(db, period='week', asof=None, out_dir=None):
             alpha=(round(rets[-1] - bench, 2) if (rets and bench is not None) else None)))
     # 汇总
     done = [r for r in rows if len(r['rets']) >= 5]
-    def _mean(xs):
-        xs = [x for x in xs if x is not None]
-        return round(sum(xs) / len(xs), 2) if xs else None
     def _med(xs):
         xs = sorted(x for x in xs if x is not None)
         return round(xs[len(xs) // 2], 2) if xs else None
@@ -403,7 +386,7 @@ def export_report(db, period='week', asof=None, out_dir=None):
               '- 最差：' + ' · '.join(f'{r["code"]}{r["name"]} {r["rets"][-1]:+.1f}%'
                                      for r in losers if r['rets']),
               '', '## 按档位', '']
-    for lv in ('满仓猛干', '轻仓尝试', '观望', '立即止损'):
+    for lv in LEVELS:
         sub = [r for r in rows if r['level'] == lv]
         if sub:
             lines.append(f'- {lv}: n={len(sub)} · T+1 均 {_mean([r["rets"][0] for r in sub if r["rets"]])}%'

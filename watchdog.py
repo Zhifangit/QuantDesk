@@ -26,12 +26,17 @@ INTERVAL = 120          # 检查间隔（秒）
 CREATE_NO_WINDOW = 0x08000000
 
 
-def log(msg):
+def _append(path, text):
+    """追加写文件（失败吞掉）。多处调用统一走这里。"""
     try:
-        with open(LOG, 'a', encoding='utf-8') as f:
-            f.write('%s %s\n' % (datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'), msg))
+        with open(path, 'a', encoding='utf-8') as f:
+            f.write(text)
     except Exception:
         pass
+
+
+def log(msg):
+    _append(LOG, '%s %s\n' % (datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'), msg))
 
 
 def healthy():

@@ -45,8 +45,43 @@ def market_prefix(code):
     return 'sz'
 
 
-def _market_prefix(code):
-    return market_prefix(code)
+def _watch_universe(db, today=None):
+    """关注池：codes ∪ 最新筛选 ∪ 近10日结论（三处调用统一走这里）"""
+    today = today or datetime.date.today().isoformat()
+    uni = {r['code'] for r in db.execute('SELECT code FROM codes')}
+    try:
+        uni |= {r['code'] for r in db.execute(
+            'SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks)')}
+        uni |= {r['code'] for r in db.execute(
+            "SELECT DISTINCT code FROM conclusions WHERE date>=date(?, '-10 day')", (today,))}
+    except Exception:
+        pass
+    return uni
+
+
+def _synth_bar(db, code, today):
+    """快照合成当日 bar（O=H=L=C=现价），无快照返回 None。两处调用统一走这里。"""
+    row = db.execute('SELECT * FROM spot WHERE code=? AND price>0', (code,)).fetchone()
+    if not row:
+        return None
+    return dict(date=today, open=float(row['price']), high=float(row['price']),
+                low=float(row['price']), close=float(row['price']),
+                volume=float(row['amount'] or 0) / float(row['price']) if row['price'] else 0.0,
+                amount=float(row['amount'] or 0))
+
+
+def _parse_spot_row(r):
+    """akshare spot 单行 → {code,price,pct,amount}；非法/异常返回 None。两处调用统一走这里。"""
+    raw = str(getattr(r, '代码', '') or getattr(r, 'code', '')).strip()
+    code = raw[2:8] if raw[:2] in ('sh', 'sz', 'bj') else raw[:6]
+    if not (len(code) == 6 and code.isdigit()):
+        return None
+    try:
+        return dict(code=code, price=float(getattr(r, '最新价', 0) or 0),
+                    pct=float(getattr(r, '涨跌幅', 0) or 0),
+                    amount=float(getattr(r, '成交额', 0) or 0))
+    except Exception:
+        return None
 
 
 def _call(fn, timeout=25, *a, **kw):
@@ -141,14 +176,7 @@ def check_split_anomalies(db, limit=250):
     """
     out = []
     today = datetime.date.today().isoformat()
-    universe = {r['code'] for r in db.execute('SELECT code FROM codes')}
-    try:
-        universe |= {r['code'] for r in db.execute(
-            'SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks)')}
-        universe |= {r['code'] for r in db.execute(
-            "SELECT DISTINCT code FROM conclusions WHERE date>=date(?, '-10 day')", (today,))}
-    except Exception:
-        pass
+    universe = _watch_universe(db, today)
     if not universe:
         universe = {r['code'] for r in db.execute('SELECT code FROM kline GROUP BY code')}
     for code in sorted(universe):
@@ -175,7 +203,7 @@ def check_split_anomalies(db, limit=250):
 def fetch_kline_sina(code, category='stock', timeout=30):
     """返回 list[dict]，按日期升序"""
     import akshare as ak
-    sym = _market_prefix(code) + code
+    sym = market_prefix(code) + code
     if category == 'etf':
         df = _call(ak.fund_etf_hist_sina, timeout, symbol=sym)
     else:
@@ -375,11 +403,7 @@ def backfill_watch(db, timeout=20):
     # v2.2：目标交易日不是今天（凌晨/盘前/周末）→ 没有可回填的当日数据，直接退出
     if qdb.latest_bar_target(now) != today:
         return 0
-    watch = {r['code'] for r in db.execute('SELECT code FROM codes')}
-    watch |= {r['code'] for r in db.execute(
-        'SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks)')}
-    watch |= {r['code'] for r in db.execute(
-        "SELECT DISTINCT code FROM conclusions WHERE date>=date(?, '-10 day')", (today,))}
+    watch = _watch_universe(db, today)
     n = 0
     lt = qdb.latest_trade_date(db)
     for c in sorted(watch):
@@ -413,13 +437,9 @@ def backfill_watch(db, timeout=20):
         try:   # 盘中兑底：快照合成
             now = datetime.datetime.now()
             if (now.hour, now.minute) >= (9, 30):
-                row = db.execute('SELECT * FROM spot WHERE code=? AND price>0', (c,)).fetchone()
-                if row:
-                    qdb.save_kline(db, c, [dict(
-                        date=today, open=float(row['price']), high=float(row['price']),
-                        low=float(row['price']), close=float(row['price']),
-                        volume=float(row['amount'] or 0) / float(row['price']) if row['price'] else 0.0,
-                        amount=float(row['amount'] or 0))], synthetic=1)
+                bar = _synth_bar(db, c, today)
+                if bar:
+                    qdb.save_kline(db, c, [bar], synthetic=1)
                     n += 1
         except Exception:
             pass
@@ -448,23 +468,16 @@ def patch_today_from_spot(db, codes=None):
     if ts_dt.date().isoformat() != today or (ts_dt.hour, ts_dt.minute) < (14, 55):
         return 0
     if codes is None:
-        codes = [c['code'] for c in qdb.watchlist(db)]
-        codes += [r['code'] for r in db.execute(
-            'SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks)')]
-        codes = sorted(set(codes))
+        codes = sorted(_watch_universe(db, today))
     n = 0
     for code in codes:
         last = qdb.last_kline_date(db, code)
         if last and last >= today:
             continue
-        row = db.execute('SELECT * FROM spot WHERE code=? AND price>0', (code,)).fetchone()
-        if not row:
+        bar = _synth_bar(db, code, today)
+        if not bar:
             continue
-        qdb.save_kline(db, code, [dict(
-            date=today, open=float(row['price']), high=float(row['price']),
-            low=float(row['price']), close=float(row['price']),
-            volume=float(row['amount'] or 0) / float(row['price']) if row['price'] else 0.0,
-            amount=float(row['amount'] or 0))], synthetic=1)
+        qdb.save_kline(db, code, [bar], synthetic=1)
         n += 1
     return n
 
@@ -666,16 +679,9 @@ def spot_map_cached(db, ttl=60):
         df = _call(ak.stock_zh_a_spot, 40).rename(columns=str.lower)
         m = {}
         for r in df.itertuples(index=False):
-            raw = str(getattr(r, '代码', '') or '')
-            code = raw[2:8] if raw[:2] in ('sh', 'sz', 'bj') else raw[:6]
-            if not (len(code) == 6 and code.isdigit()):
-                continue
-            try:
-                m[code] = dict(price=float(getattr(r, '最新价', 0) or 0),
-                               pct=float(getattr(r, '涨跌幅', 0) or 0),
-                               amount=float(getattr(r, '成交额', 0) or 0))
-            except Exception:
-                continue
+            p = _parse_spot_row(r)
+            if p:
+                m[p['code']] = {k: p[k] for k in ('price', 'pct', 'amount')}
         c.update({'ts': _t.time(), 'map': m})
         return m
     except Exception:
@@ -723,19 +729,12 @@ def spot_snapshot(db, timeout=45, min_interval=0):
         pass
     rows = []
     for r in df.itertuples(index=False):
-        raw = str(getattr(r, '代码', '') or getattr(r, 'code', '')).strip()
-        code = raw[2:8] if raw[:2] in ('sh', 'sz', 'bj') else raw[:6]
-        # v2.2：只接受 6 位数字代码（历史版本把 'sh601899' 截成 'sh6018' 留下 102 行幽灵码）
-        if not (len(code) == 6 and code.isdigit()):
+        p = _parse_spot_row(r)
+        if not p:
             continue
-        try:
-            rows.append(dict(code=code, name=str(getattr(r, '名称', '')),
-                             price=float(getattr(r, '最新价', 0) or 0),
-                             pct=float(getattr(r, '涨跌幅', 0) or 0),
-                             amount=float(getattr(r, '成交额', 0) or 0), ts=ts,
-                             data_date=data_date))
-        except Exception:
-            continue
+        rows.append(dict(code=p['code'], name=str(getattr(r, '名称', '')),
+                         price=p['price'], pct=p['pct'], amount=p['amount'], ts=ts,
+                         data_date=data_date))
     db.executemany('INSERT OR REPLACE INTO spot(code,name,price,pct,amount,ts,data_date) '
                    'VALUES(:code,:name,:price,:pct,:amount,:ts,:data_date)', rows)
     try:   # 清掉非 6 位数字的历史幽灵码，避免污染候选池/统计

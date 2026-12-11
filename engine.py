@@ -41,6 +41,26 @@ def _r(x, n=2):
     return round(_f(x), n)
 
 
+def _safe_num(x):
+    """严格数值防御：非数值/None 返回 None（不用 _f，调用方需要区分“缺失”与 0）。多处调用统一走这里。"""
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def _ma3_bull(f):
+    """MA5>MA10>MA20 三元组多头判定。多处调用统一走这里。"""
+    return bool(_f(f.get('ma5')) > _f(f.get('ma10')) > _f(f.get('ma20')))
+
+
+def _band_hi(f):
+    """conf_band 上限（机器档位）；缺失返回 None。多处调用统一走这里。"""
+    band = f.get('conf_band') or [None, None]
+    return band[1] if isinstance(band, (list, tuple)) and len(band) > 1 else None
+
+
 def compute_features(kline, min_bars=MIN_BARS):
     """kline: list[dict] 按日期升序。返回特征 dict（末行为最新交易日），不足 min_bars 返回 None"""
     if not kline or len(kline) < min_bars:
@@ -80,7 +100,6 @@ def compute_features(kline, min_bars=MIN_BARS):
     lo20 = _f(df['low'].tail(20).min())
     hi60 = _f(df['high'].tail(60).max())
     lo60 = _f(df['low'].tail(60).min())
-    lo5 = _f(df['low'].tail(5).min())
     pc = c.shift(1)
     tr = pd.concat([(df['high'] - df['low']),
                     (df['high'] - pc).abs(),
@@ -123,7 +142,7 @@ def compute_features(kline, min_bars=MIN_BARS):
         boll_up=_r(last['boll_up']), boll_mid=_r(last['boll_mid']), boll_dn=_r(last['boll_dn']),
         vol_ratio=_r(vol_ratio, 2), vol_ratio_prev=_r(vol_ratio_prev, 2),
         day_close_pos=_r(day_close_pos, 3),
-        hi20=_r(hi20), lo20=_r(lo20), hi60=_r(hi60), lo60=_r(lo60), lo5=_r(lo5),
+        hi20=_r(hi20), lo20=_r(lo20), hi60=_r(hi60), lo60=_r(lo60),
         hi20_fresh=bool(hi20_fresh),
         atr20=_r(atr20, 3), hi250=_r(hi250), lo250=_r(lo250),
         pct_chg=_r((close / _f(prev['close'], close) - 1) * 100, 2),
@@ -151,8 +170,6 @@ def compute_features(kline, min_bars=MIN_BARS):
     f['dist_52w_hi'] = _r((close / hi250 - 1) * 100, 1) if hi250 else 0.0
     f['ma20_dev'] = _r((close / f['ma20'] - 1) * 100, 2) if f['ma20'] else 0.0
     f['ma_bull'] = bool(f['ma5'] > f['ma10'] > f['ma20'] > f['ma60'])
-    f['above_all_ma'] = bool(close > f['ma5'] and close > f['ma10']
-                             and close > f['ma20'] and close > f['ma60'])
     f['macd_golden'] = bool(f['dif'] > f['dea'] and f['macd_hist'] > 0)
     f['hist_expand'] = bool(f['macd_hist'] > f['hist_prev'])
     f['near_hi20'] = bool(close >= hi20 * 0.97)
@@ -181,7 +198,7 @@ def quant_score(f):
     d, s = {}, 0.0
     # ---- 趋势 25：完全多头 12 + MA20 斜率 7 + 收盘在 MA20 上方 6（完全多头时降为 2）----
     t = 0.0
-    bull_all = bool(f['ma5'] > f['ma10'] > f['ma20'] > f['ma60'])
+    bull_all = bool(f.get('ma_bull', f['ma5'] > f['ma10'] > f['ma20'] > f['ma60']))
     if bull_all:
         t += 12
     if _f(f.get('ma20_slope5'), 0.0) > 0:
@@ -233,9 +250,9 @@ def quant_score(f):
         v += 5            # 收盘收在当日振幅上半部
     if pct < 0 and vr >= 1.5:
         v -= 4            # 放量下跌：出货嫌疑
-    if 0.6 <= vr < 0.9 and f['close'] >= f['ma20'] and not (f['ma5'] > f['ma10'] > f['ma20']):
+    if 0.6 <= vr < 0.9 and f['close'] >= f['ma20'] and not _ma3_bull(f):
         v += 3            # 温和缩量回踩 MA20 未破
-    if vr < 0.85 and (f['ma5'] > f['ma10'] > f['ma20']):
+    if vr < 0.85 and _ma3_bull(f):
         v += 4            # 多头缩量回调：洗盘
     v = max(0.0, min(25.0, v))
     d['volume'] = round(v, 1)
@@ -261,15 +278,7 @@ def resonance(f):
         ('多头排列', bool(f.get('ma_bull'))),
         ('红柱放大', bool(f.get('hist_expand')) and _f(f.get('macd_hist'), 0) > 0),
     )
-    over = []
-    if _f(f.get('rsi6'), 0) >= 80:
-        over.append('RSI6≥80')
-    if _f(f.get('vol_ratio'), 9) < 0.8 and _f(f.get('pct_chg'), 0) > 0:
-        over.append('缩量上涨')
-    if _f(f.get('chg20'), 0) > 30:
-        over.append('20日涨>30%')
-    if _f(f.get('pos_in_60d'), 0) >= 0.95:
-        over.append('60日位置≥95%')
+    over = is_overheat(f)[1]     # 过热判定唯一口径：is_overheat（RSI6/60日位置/20日涨幅）
     hits = [n for n, ok in conds if ok]
     return dict(n_hit=len(hits), total=3, hits=hits,
                 missing=[n for n, ok in conds if not ok], over=over)
@@ -380,8 +389,7 @@ def full_gates(f, thr_full_score=None, temp=None):
     thr_full_score = _f(thr_full_score, float(_DS['thr_full_score']))
     if temp is not None and _f(temp, 100.0) < 50:
         return False
-    band = f.get('conf_band') or [None, None]
-    band_hi = band[1] if isinstance(band, (list, tuple)) and len(band) > 1 else None
+    band_hi = _band_hi(f)
     over, _ = is_overheat(f)
     return bool((_f(f.get('score_raw'), 0) >= thr_full_score)
                 and (band_hi is not None and _f(band_hi, 0) >= 85)
@@ -398,9 +406,8 @@ def intraday_market_cap(level, idx_pct):
     """
     if idx_pct is None:
         return level
-    try:
-        p = float(idx_pct)
-    except (TypeError, ValueError):
+    p = _safe_num(idx_pct)
+    if p is None:
         return level
     if level in ('满仓猛干', '轻仓尝试'):
         if p <= -1.5:
@@ -420,9 +427,8 @@ def apply_temp_cap(level, temp, intraday=False):
     """
     if temp is None:
         return level
-    try:
-        t = float(temp)
-    except (TypeError, ValueError):
+    t = _safe_num(temp)
+    if t is None:
         return level
     if not intraday and t < 30 and level in ('满仓猛干', '轻仓尝试'):
         return '观望'
@@ -486,8 +492,7 @@ def intraday_level_guard(level, f, temp=None):
     level2 = apply_temp_cap(level, temp, intraday=True)
     if level2 != level:
         notes.append(f'温度计降档：{level}→{level2}')
-    band = f.get('conf_band') or [None, None]
-    band_hi = band[1] if isinstance(band, (list, tuple)) and len(band) > 1 else None
+    band_hi = _band_hi(f)
     if band_hi is not None:
         if _f(band_hi, 100) < 40:
             level2 = '观望'
@@ -500,27 +505,15 @@ def intraday_level_guard(level, f, temp=None):
 
 def max_chase_px(buy_hi):
     """最高容忍买价：买区上沿 buy_hi 上浮 CHASE_TOL(1%)。空/异常返回 None。"""
-    try:
-        if buy_hi is None:
-            return None
-        v = float(buy_hi)
-        if not math.isfinite(v):
-            return None
-        return round(v * (1 + CHASE_TOL), 2)
-    except Exception:
-        return None
+    v = _safe_num(buy_hi)
+    return None if v is None else round(v * (1 + CHASE_TOL), 2)
 
 
 def rr_stars(rr_zone):
     """赔率星级（1~5 星，按回踩赔率 rr_zone）：>=3.0→5，>=2.5→4，>=2.0→3，>=1.5→2，其余 1；
     None/异常 → 0。"""
-    try:
-        if rr_zone is None:
-            return 0
-        v = float(rr_zone)
-        if not math.isfinite(v):
-            return 0
-    except Exception:
+    v = _safe_num(rr_zone)
+    if v is None:
         return 0
     if v >= 3.0:
         return 5

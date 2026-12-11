@@ -30,6 +30,16 @@ def _f(x):
         return None
 
 
+def _guard_blocked(overheat, cur_level):
+    """盘中守卫：返回 (tag, action, extra_reasons) 或 None。两处分支统一走这里。"""
+    if overheat:
+        return ('overheat_block', '观望（过热不追）', ['过热：盘中不追高'])
+    if cur_level is not None and cur_level not in BUY_LEVELS:
+        return ('level_block', '观望（原档位不支持买入）',
+                [f'原档位{cur_level}非买入档，盘中不给轻仓'])
+    return None
+
+
 def zone_pos(px, buy_lo, buy_hi):
     """现价在买区中的位置 0~1；买卖区异常（区间颠倒/缺数据）时返回 1.0。"""
     px, buy_lo, buy_hi = _f(px), _f(buy_lo), _f(buy_hi)
@@ -129,23 +139,17 @@ def price_verdict(level, px, buy_lo=None, buy_hi=None, sl=None, tp1=None, *,
                 why.append('盘后闸门未过')
             if level not in BUY_LEVELS:
                 why.append(f'档位{level}非买入档')
-            if overheat:
-                return out('观望', 'overheat_block', '观望（过热不追）',
-                           base + why + ['过热：盘中不追高'])
-            if cur_level is not None and cur_level not in BUY_LEVELS:
-                return out('观望', 'level_block', '观望（原档位不支持买入）',
-                           base + why + [f'原档位{cur_level}非买入档，盘中不给轻仓'])
+            g = _guard_blocked(overheat, cur_level)
+            if g:
+                return out('观望', g[0], g[1], base + why + g[2])
             return out('轻仓尝试', 'zone_light', '现价可买（轻仓）', base + why)
         if pct <= 0 and vr is not None and vr >= vr_strong:
             return out('观望', 'zone_heavy_down', '观察（放量下跌不接）',
                        base + [f'跌{pct:+.1f}%且量比{vr:.2f}≥{vr_strong}，放量下跌不接'])
         if level in BUY_LEVELS:
-            if overheat:
-                return out('观望', 'overheat_block', '观望（过热不追）',
-                           base + ['区内弱势，仅轻仓试探', '过热：盘中不追高'])
-            if cur_level is not None and cur_level not in BUY_LEVELS:
-                return out('观望', 'level_block', '观望（原档位不支持买入）',
-                           base + ['区内弱势，仅轻仓试探', f'原档位{cur_level}非买入档，盘中不给轻仓'])
+            g = _guard_blocked(overheat, cur_level)
+            if g:
+                return out('观望', g[0], g[1], base + ['区内弱势，仅轻仓试探'] + g[2])
             return out('轻仓尝试', 'zone_weak', '现价可买（轻仓）',
                        base + ['区内弱势，仅轻仓试探'])
         return out('观望', 'zone_weak', '观察', base + ['区内弱势且非买入档'])
