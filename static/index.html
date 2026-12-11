@@ -832,21 +832,23 @@ function renderGelhInd() {
     if (rows.length) {
       const chip = u => { const pv = isDark ? u.pct : u.ext_pct; const up = (pv||0) >= 0; const col = up ? '#dc2626' : '#16a34a';
         const val = isDark ? u.price : u.ext_price;
+        if (!isDark && (val == null || pv == null)) return ''; 
         return `<span style="display:inline-flex;gap:6px;align-items:center;background:${up?'rgba(220,38,38,.07)':'rgba(22,163,74,.07)'};border:1px solid rgba(15,23,42,.06);border-radius:8px;padding:4px 10px;margin:0 6px 6px 0;font-size:12.5px"><b>${esc(u.name)}</b><span style="color:#333">${fmt(val,2)}</span><b style="color:${col}">${up?'+':''}${fmt(pv,2)}%</b></span>`; };
       const r0 = isDark ? (rows[0]||{}) : (rows.find(r=>r.ext_ts)||rows[0]||{});
       const tstamp = (isDark ? r0.ts : r0.ext_ts) || '';
       const tbj = (isDark ? r0.ts_bj : r0.ext_ts_bj) || '';
-      rt = `<div style="margin-bottom:10px"><small style="color:#8b98ad">${isDark?'美股实盘行情（常规时段收盘 · 新浪报价）':'美股盘前/盘后扩展时段（新浪报价）'} · 数据时间 ${esc(tstamp)}${tbj?`（北京 ${esc(tbj)}）`:''}</small><br>` + rows.map(chip).join('') + `</div>`;
+      rt = `<div style="margin-bottom:10px"><small style="color:#8b98ad">${isDark?'美股实盘行情（常规时段收盘 · 新浪报价）':'美股盘前/盘后扩展时段（新浪报价）'}${(!isDark&&d.us_ext_stale)?' · ⚠️最近一次扩展时段快照':''} · 数据时间 ${esc(tstamp)}${tbj?`（北京 ${esc(tbj)}）`:''}</small><br>` + rows.map(chip).join('') + `</div>`;
     }
-    const sect = us.filter(u => u.kind === 'sect');
+    const sect = us.filter(u => u.kind === 'sect' && (isDark || (u.ext_pct != null && u.ext_pct !== 0)));
     let sectGrid = '';
+    if (!sect.length && !isDark) sectGrid = `<div class="toolbar">扩展时段暂无数据（北京时间约 05:00–09:00 盘前/盘后才有）</div>`;
     if (sect.length) {
-      const sv = u => isDark ? u.pct : ((u.ext_pct != null && u.ext_pct !== 0) ? u.ext_pct : u.pct);
+      const sv = u => isDark ? u.pct : ((u.ext_pct != null && u.ext_pct !== 0) ? u.ext_pct : null);
       const sorted = sect.slice().sort((a, b) => sv(b) - sv(a));
       sectGrid = `<div style="font-weight:700;margin:10px 0 8px">🇺🇸 美股行业数据 <small style="color:#8b98ad;font-weight:400">板块ETF · ${isDark?'常规时段':'扩展时段优先'} · 按涨幅排序 · 共${sect.length}个</small></div>` +
         `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">` + sorted.map(s => {
           const leads = us.filter(u => u.kind === 'lead' && u.sect === s.name);
-          const sub = leads.map(l => { const pv = isDark ? l.pct : ((l.ext_pct != null && l.ext_pct !== 0) ? l.ext_pct : l.pct); return `${l.name} ${pv >= 0 ? '+' : ''}${fmt(pv, 2)}%`; }).join(' · ');
+          const sub = leads.map(l => { const pv = isDark ? l.pct : (l.ext_pct != null && l.ext_pct !== 0 ? l.ext_pct : null); return `${l.name} ${pv == null ? '—' : (pv >= 0 ? '+' : '') + fmt(pv, 2) + '%'}`; }).join(' · ');
           return cell(s.name, sv(s), sub);
         }).join('') + `</div>`;
     }

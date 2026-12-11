@@ -1523,16 +1523,42 @@ def gelh_api(refresh: int = 0):
             'SELECT name,pct,net_in,up_cnt,dn_cnt,leader,date FROM ind_daily '
             'WHERE date=(SELECT MAX(date) FROM ind_daily) ORDER BY pct DESC')]
         us_rt = None
+        us_ext_stale = False
         try:
             us_rt = gelhon_mod.us_realtime()
+            if us_rt and any(x.get('ext_price') for x in us_rt):
+                try:
+                    import datetime as _dtm
+                    db.execute("INSERT OR REPLACE INTO ext_json(name,date,payload,updated) "
+                               "VALUES('us_ext',?,?,?)",
+                               ('us_ext', _dtm.date.today().isoformat(), json.dumps(us_rt), ''))
+                except Exception:
+                    pass
         except Exception:
             pass
+        if us_rt is not None and not any(x.get('ext_price') for x in us_rt):
+            try:
+                r = db.execute("SELECT payload FROM ext_json WHERE name='us_ext' "
+                               "ORDER BY date DESC LIMIT 1").fetchone()
+                if r and r['payload']:
+                    snap = {x['sym']: x for x in json.loads(r['payload'])}
+                    filled = False
+                    for x in us_rt:
+                        s = snap.get(x['sym'])
+                        if s and not x.get('ext_price') and s.get('ext_price'):
+                            x['ext_price'] = s['ext_price']; x['ext_pct'] = s['ext_pct']
+                            x['ext_ts'] = s['ext_ts']; x['ext_ts_bj'] = s.get('ext_ts_bj')
+                            filled = True
+                    us_ext_stale = filled
+            except Exception:
+                pass
         cn_idx = None
         try:
             cn_idx = gelhon_mod.cn_index_realtime()
         except Exception:
             pass
-    return JSONResponse(dict(arts=arts, ind=ind, us_views=us_views, us=us_rt, cn_idx=cn_idx))
+    return JSONResponse(dict(arts=arts, ind=ind, us_views=us_views, us=us_rt,
+                             cn_idx=cn_idx, us_ext_stale=us_ext_stale))
 
 
 @app.get('/api/analysis')
