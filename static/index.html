@@ -438,12 +438,11 @@ async function loadWatchpool(force, rescreen) {
   if (!sec) return;
   const tb = '<div class="toolbar">🌱 <b>预备池</b>：还没拉出 ≥5% 大阳的票——' +
     '<b>蓄势</b>=中低位潜伏 / <b>趋势</b>=高位慢牛。仅观察，不构成买入建议。' +
-    '<button class="btn" onclick="loadWatchpool(true)" style="margin-left:10px">🔄 刷新</button>' +
-    '<button class="btn" onclick="loadWatchpool(false,true)" style="margin-left:6px">⚡ 盘中重筛</button></div>';
+    '<button class="btn" onclick="loadWatchpool(true)" style="margin-left:10px">🔄 刷新</button></div>';
   sec.innerHTML = tb +
     '<span style="font-size:13px;color:#6b7280">⏳ ' + (rescreen ? '盘中重估两池（实时价+量能+买区判定）...' : (force ? '筛选两池中（约20秒）...' : '读取今日缓存...')) + '</span>';
   let d;
-  const q = []; if (force) q.push('refresh=1'); if (rescreen) q.push('rescreen=1');
+  const q = ['rescreen=1']; if (force) q.push('refresh=1');
   try { d = await api('/api/watchpool' + (q.length ? '?' + q.join('&') : ''), null, 300000); }
   catch (e) {
     sec.innerHTML = `⚠️ 预备池读取失败（${esc((e && e.message) || e || '服务重启中')}）` +
