@@ -27,6 +27,7 @@ HOT_KEYWORDS = (
     '数据要素', '稳定币', '数字货币', '跨境支付', '创新药', 'AI', '大模型',
     '信创', '国产软件', '军工', '黄金', '稀土', '核电', '船舶', '光伏', '储能',
     '白酒', '消费电子', '智能驾驶', '汽车零部件', '商业航天', '卫星', '6G',
+    '氢能', '智能家居', '免税店', '水泥', '无人零售', '旅游',
 )
 
 MAX_PAGES = 40
@@ -49,8 +50,8 @@ def _rows_of(html):
     return out
 
 
-def concept_codes():
-    """→ [(概念名, 同花顺概念代码)]，取名称命中白名单的"""
+def concept_codes(full=False):
+    """→ [(概念名, 同花顺概念代码)]；full=True 返回全部概念，否则取名称命中白名单的"""
     df = ak.stock_board_concept_name_ths()
     cols = list(df.columns)
     name_col = 'name' if 'name' in cols else cols[0]
@@ -58,22 +59,27 @@ def concept_codes():
     out = []
     for _, r in df.iterrows():
         name = str(r[name_col]).strip()
-        if any(k in name for k in HOT_KEYWORDS):
+        if full or any(k in name for k in HOT_KEYWORDS):
             out.append((name, str(r[code_col]).strip()))
     return out
 
 
-def sync(db, progress=None, max_concepts=60):
-    """抓取白名单概念成分 → concept_member；返回 (概念数, 成分行数)"""
+def sync(db, progress=None, max_concepts=60, full=False):
+    """抓取概念成分 → concept_member；返回 (概念数, 成分行数)
+
+    full=False：只抓 HOT_KEYWORDS 白名单（约 47 个，日常增量用）；
+    full=True：抓同花顺全部概念（约 375 个，一次性全量铺底用，耗时约 20~40 分钟）。
+    """
     today = datetime.date.today().isoformat()
     try:
-        pairs = concept_codes()[:max_concepts]
+        pairs = concept_codes(True) if full else concept_codes()[:max_concepts]
     except Exception as e:
         if progress:
             progress(f'概念列表获取失败: {str(e)[:80]}')
         return 0, 0
     n_c, n_r = 0, 0
     db.execute('DELETE FROM concept_member')
+    db.commit()
     for ci, (cname, ccode) in enumerate(pairs):
         got = 0
         for page in range(1, MAX_PAGES + 1):
@@ -97,6 +103,7 @@ def sync(db, progress=None, max_concepts=60):
         if got:
             n_c += 1
             n_r += got
+        db.commit()  # 逐概念提交：同步中途页面也有标签，崩溃不丢已抓部分
         if progress and (ci + 1) % 10 == 0:
             progress(f'概念 {ci+1}/{len(pairs)}: {n_r} 行')
         time.sleep(0.15)
