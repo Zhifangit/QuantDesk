@@ -691,8 +691,9 @@ app = FastAPI(title='QuantDesk', version=engine.VERSION, lifespan=lifespan)
 async def _api_no_store(request, call_next):
     """API 响应禁止浏览器/代理缓存：数据类 GET 每次必须拿最新，避免旧缓存冒充新口径"""
     resp = await call_next(request)
-    if request.url.path.startswith('/api/'):
-        resp.headers['Cache-Control'] = 'no-store'
+    p = request.url.path
+    if p.startswith('/api/') or p in ('/', '/index.html'):
+        resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate'
     return resp
 app.mount('/static', StaticFiles(directory=os.path.join(BASE, 'static')), name='static')
 
