@@ -120,6 +120,55 @@ def test_no_max_chase_keeps_original_behavior():
     assert r3['verdict'] == '满仓猛干' and r3['tag'] == 'zone_full'
 
 
+def test_overheat_blocks_zone_light():
+    """过热时 zone_light 不给轻仓 → 观望/overheat_block（盘中不追高）"""
+    r = _check(price_verdict('满仓猛干', 11.5, buy_lo=BL, buy_hi=BH, sl=SL, tp1=TP,
+                             pct=3.0, vr=2.0, gates_ok=False, overheat=True))
+    assert r['verdict'] == '观望' and r['tag'] == 'overheat_block'
+    assert '过热不追' in r['action']
+    assert any('过热：盘中不追高' in s for s in r['reasons'])
+
+
+def test_overheat_blocks_zone_weak():
+    """过热时 zone_weak 也不给轻仓"""
+    r = _check(price_verdict('轻仓尝试', 10.2, buy_lo=BL, buy_hi=BH, sl=SL, tp1=TP,
+                             pct=-0.5, vr=0.5, overheat=True))
+    assert r['verdict'] == '观望' and r['tag'] == 'overheat_block'
+    assert any('过热：盘中不追高' in s for s in r['reasons'])
+
+
+def test_cur_level_block_zone_light():
+    """盘后终档为观望 → 盘中 zone_light 不给轻仓 → level_block"""
+    r = _check(price_verdict('满仓猛干', 11.5, buy_lo=BL, buy_hi=BH, sl=SL, tp1=TP,
+                             pct=3.0, vr=2.0, gates_ok=False, cur_level='观望'))
+    assert r['verdict'] == '观望' and r['tag'] == 'level_block'
+    assert '原档位不支持买入' in r['action']
+
+
+def test_cur_level_block_zone_weak():
+    """盘后终档为观望 → zone_weak 也不给轻仓"""
+    r = _check(price_verdict('轻仓尝试', 10.2, buy_lo=BL, buy_hi=BH, sl=SL, tp1=TP,
+                             pct=-0.5, vr=0.5, cur_level='观望'))
+    assert r['verdict'] == '观望' and r['tag'] == 'level_block'
+
+
+def test_cur_level_buy_level_not_blocked():
+    """原档位是买入档 → 不拦截，维持旧行为"""
+    r = _check(price_verdict('满仓猛干', 11.5, buy_lo=BL, buy_hi=BH, sl=SL, tp1=TP,
+                             pct=3.0, vr=2.0, gates_ok=False, cur_level='满仓猛干'))
+    assert r['verdict'] == '轻仓尝试' and r['tag'] == 'zone_light'
+
+
+def test_new_params_default_keep_old_behavior():
+    """不传 cur_level/overheat → 与旧行为完全一致"""
+    r = _check(price_verdict('满仓猛干', 11.5, buy_lo=BL, buy_hi=BH, sl=SL, tp1=TP,
+                             pct=3.0, vr=2.0, gates_ok=False))
+    assert r['verdict'] == '轻仓尝试' and r['tag'] == 'zone_light'
+    r2 = _check(price_verdict('轻仓尝试', 10.2, buy_lo=BL, buy_hi=BH, sl=SL, tp1=TP,
+                              pct=-0.5, vr=0.5))
+    assert r2['verdict'] == '轻仓尝试' and r2['tag'] == 'zone_weak'
+
+
 if __name__ == '__main__':
     n = 0
     for name, fn in sorted(globals().items()):

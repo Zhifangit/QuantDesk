@@ -210,17 +210,18 @@ def reassess_all(db, progress=None):
             pct=pct, vr=vr, vr_ok=vr_ok, vr_strong=vr_strong,
             rr=rr_cur, thr_full_rr=thr_full_rr,
             gates_ok=gates_ok, is_holding=code in holdings,
-            max_chase_px=engine.max_chase_px(bhi))
+            max_chase_px=engine.max_chase_px(bhi),
+            cur_level=lv, overheat=engine.is_overheat(_feat)[0])
         row['verdict'] = res['verdict']
-        _v2 = engine.apply_temp_cap(row['verdict'], _temp, intraday=True)
-        _temp_extra = ''
-        if _v2 != row['verdict']:
-            _temp_extra = f'｜市场温度{_temp:.0f}降档'
-            row['verdict'] = _v2
+        # 盘中守卫（与竞价/重筛同口径）：过热降档 → 温度计封顶 → 机器档位闸
+        row['verdict'], _notes = engine.intraday_level_guard(
+            row['verdict'], {**_feat, 'score_raw': c.get('score_raw'),
+                             'mkt_adj': c.get('mkt_adj')}, _temp)
         _v4 = engine.intraday_market_cap(row['verdict'], _idx2)
         if _v4 != row['verdict']:
-            _temp_extra = (_temp_extra + f'｜实时大盘{_idx2:+.1f}%降档')
+            _notes.append(f'实时大盘{_idx2:+.1f}%降档')
             row['verdict'] = _v4
+        _temp_extra = ('｜' + '；'.join(_notes)) if _notes else ''
         row['action'] = res['action']
         row['note'] = '；'.join([head] + list(res.get('reasons') or [])
                                + [vr_txt, rr_txt] + ([_temp_extra] if _temp_extra else []))

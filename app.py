@@ -94,7 +94,8 @@ def _holdings_set(db):
 
 
 def score_and_level(db, code, name, category='stock', view=None, session='postmarket',
-                    source='watchlist', do_sync=True, with_llm=True, reuse_llm=False):
+                    source='watchlist', do_sync=True, with_llm=True, reuse_llm=False,
+                    intraday=False):
     """统一分析链路：同步K线 → 特征 → LLM定性 → 因子 → 四色 + 操作建议。返回 dict 或 None
 
     rescreen（盘中重筛）与盘后批共用这一套口径，避免 v1 里两份重复逻辑漂移。
@@ -106,6 +107,13 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
     if not f:
         _log(f'{code}: K线不足 {engine.MIN_BARS} 根，跳过')
         return None
+    # 盘中口径：当日 bar 未走完，vol_ratio 系统性偏低 → 按时间进度归一后重算分
+    # （与 screener/再评估同源；非交易时段/开盘15分钟内 normalize_intraday 原样返回）
+    if intraday:
+        try:
+            engine.normalize_intraday(f)
+        except Exception:
+            pass
     bj = None
     if with_llm and reuse_llm:
         # 盘中重筛：LLM 定性盘中不会变，复用当天已有结论的观点（省 10×新闻+LLM 的 60s+）
@@ -1035,6 +1043,10 @@ def rescreen_api(refresh: int = 0):
                     _log(f'盘中重筛：关注池K线回填 {nb} 只')
             except Exception:
                 pass
+        try:  # 盘中重筛前先把当日 bar 定稿（修 603486 这类当日 bar 还是 09:55 合成 bar 的过期数据）
+            datalayer.finalize_today_from_tencent(db)
+        except Exception as e:
+            _log(f'盘中重筛：当日bar定稿失败(用旧数据): {str(e)[:60]}')
         try:
             picks = screener.screen(db)
         except Exception as e:
@@ -1090,7 +1102,8 @@ def rescreen_api(refresh: int = 0):
                 try:
                     a = score_and_level(d2, p['code'], p['name'], 'stock',
                                         session='intraday', source='rescreen',
-                                        do_sync=False, with_llm=True, reuse_llm=True)
+                                        do_sync=False, with_llm=True, reuse_llm=True,
+                                        intraday=True)
                     # v2.2：重筛落库必须在连接 close 之前执行（之前写在 finally 之后，
                     # 触发 Cannot operate on a closed database 被 except 吞掉 → 一直没落库）
                     if a:
@@ -1134,8 +1147,15 @@ def rescreen_api(refresh: int = 0):
                                                vr=p.get('vol_ratio'),
                                                vr_ok=_vr_ok, vr_strong=_vr_strong,
                                                gates_ok=_gates_ok,
+                                               rr=z.get('rr_now'),
+                                               cur_level=out['level'],
+                                               overheat=engine.is_overheat(_feat)[0],
                                                max_chase_px=engine.max_chase_px(z['buy_hi']))
-                    out['level'] = engine.apply_temp_cap(_v['verdict'], _temp_v, intraday=True)
+                    # 盘中档位守卫（过热降档/温度计封顶/机器档位闸）→ notes 进 detail；
+                    # 再保留实时大盘修正（intraday_market_cap）
+                    out['level'], _notes = engine.intraday_level_guard(_v['verdict'], _feat, _temp_v)
+                    if _notes:
+                        out['detail'] += ' · ' + '；'.join(_notes)
                     _lv4 = engine.intraday_market_cap(out['level'], _live_idx)
                     if _lv4 != out['level']:
                         out['level'] = _lv4

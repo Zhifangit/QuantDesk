@@ -148,10 +148,22 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
             ytd = f.get('ytd_ratio') or 0
             if not ytd_allowed(ytd, ytd_lim):
                 continue
+            # 盘中口径（当日实时）：spot 当日 pct 可用时，涨停/大阳过滤用实时涨幅，
+            # 不用昨日日K的 pct_chg（只影响当日盘中；收盘后 spot data_date 过期自动回退）
+            live_pct = None
+            try:
+                import datetime as _dt2
+                _sq = db.execute('SELECT data_date FROM spot WHERE code=?',
+                                 (c['code'],)).fetchone()
+                if c.get('pct') is not None and _sq \
+                        and str(_sq['data_date'])[:10] == _dt2.date.today().isoformat():
+                    live_pct = float(c['pct'])
+            except Exception:
+                live_pct = None
             if mode == 'trendpool':
                 # 趋势池（12-11）：没有≥5%大阳（未启动），但高位、趋势已成（慢牛）
-                if f.get('big_day_20'):
-                    continue
+                if f.get('big_day_20') or (live_pct is not None and abs(live_pct) >= 5.0):
+                    continue   # 盘中实时涨幅≥5% 视同已启动
                 if not (f['ma5'] > f['ma10'] > f['ma20'] and f['close'] >= f['ma20']):
                     continue
                 if (f['pos_in_60d'] or 0) < tp_pos60_min:
@@ -161,8 +173,8 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
             elif mode == 'watchpool':
                 # 蓄势池过滤（照抄专家团 screener.py，与主榜互斥）：主力尚未拉出大阳，
                 # 但技术面已蓄势待发。注意 vol_ratio 已在上方按时段进度归一，盘中口径一致。
-                if f.get('big_day_20'):
-                    continue                       # 已启动的归主榜
+                if f.get('big_day_20') or (live_pct is not None and abs(live_pct) >= 5.0):
+                    continue                       # 已启动的归主榜（盘中实时涨幅≥5%同口径）
                 if f['close'] < f['ma20']:
                     continue                       # 需站上MA20（趋势基础在）
                 if not (wp_vr_lo <= (f['vol_ratio'] or 0) <= wp_vr_hi):
@@ -177,14 +189,16 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
                     _bd_min = float(cfg.get('screen_big_day_min') or 0)
                 except Exception:
                     _bd_min = 5.0
-                if _bd_min > 0 and not f.get('big_day_20'):
-                    continue
-            if abs(f['pct_chg']) >= 9.75:
-                continue      # 今日涨跌停
+                if _bd_min > 0 and not (f.get('big_day_20')
+                                        or (live_pct is not None and abs(live_pct) >= 5.0)):
+                    continue   # 盘中实时涨幅≥5% 视同大阳（只影响当日盘中）
+            _eff_pct = live_pct if live_pct is not None else f['pct_chg']
+            if abs(_eff_pct) >= 9.75:
+                continue      # 今日涨跌停（盘中用实时涨幅）
             # v4/B4：EPS 由硬过滤改软加分（原「≤0 剔除」误杀优质票）；EPS>0 加 1 分
             eps = qdb.get_eps(db, c['code'])
             if eps is not None and eps > 0:
-                f['score_raw'] = (f.get('score_raw') or 0) + 1.0
+                f['score_raw'] = min(100.0, (f.get('score_raw') or 0) + 1.0)
             eq = db.execute('SELECT float_mv, turnover FROM ext_quote WHERE code=?',
                             (c['code'],)).fetchone()
             if eq is not None:

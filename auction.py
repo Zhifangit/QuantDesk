@@ -62,13 +62,18 @@ def _spot_now(db):
     return out, dict(up=up, down=dn, limit_down=dt, ts=datetime.datetime.now().strftime('%H:%M'))
 
 
+def _features(c):
+    """conclusions.features → dict；取不到/坏 JSON 按空 dict 处理（缺项自然不达标）。"""
+    try:
+        return json.loads(c.get('features') or '{}')
+    except Exception:
+        return {}
+
+
 def _gates_ok(c, thr_full_score, temp=None):
     """盘后闸门：统一口径 engine.full_gates（分数/机器档位/大盘/过热）。
     features 取不到时按空 dict 处理，缺项自然不达标（保守）。"""
-    try:
-        f = json.loads(c.get('features') or '{}')
-    except Exception:
-        f = {}
+    f = _features(c)
     f['score_raw'] = c.get('score_raw')
     f['mkt_adj'] = c.get('mkt_adj')
     return engine.full_gates(f, thr_full_score, temp=temp)
@@ -234,6 +239,12 @@ def check_auction(db):
         key = '⭐' if c['level'] == '满仓猛干' else ''
         over_buy = bool(c['buy_hi'] and px >= c['buy_hi'])
         gates_ok = _gates_ok(c, thr_full_score, temp=_temp)
+        # 过热统一口径（与盘中重估/重筛一致）：过热股不得给买入档
+        f = _features(c)
+        f['score_raw'] = c.get('score_raw')
+        f['mkt_adj'] = c.get('mkt_adj')
+        _over, _over_reasons = engine.is_overheat(f)
+        _over_down = False
         if not valid:
             verdict, tag, r = '非竞价时段', 'no_window', None
         elif gap >= thr_hi:
@@ -243,9 +254,14 @@ def check_auction(db):
                                       c['sl'], c.get('tp1'), pct=gap, vr=vr,
                                       vr_ok=thr_vol, vr_strong=thr_vol * 1.5,
                                       gates_ok=gates_ok, is_holding=False,
-                                      max_chase_px=engine.max_chase_px(c['buy_hi']))
+                                      max_chase_px=engine.max_chase_px(c['buy_hi']),
+                                      cur_level=c['level'], overheat=_over)
             tag = r['tag']
             verdict = _map_signals(r)
+            # 过热降档：映射后仍是买入档 → 观望，原因保留进 note
+            if _over and verdict in ('出手', '谨慎出手'):
+                verdict = '观望'
+                _over_down = True
             # 温度闸门（盘中口径）：情绪只到收盘才更新，昨日数据只用于“不给重仓”
             if _temp is not None and _temp < 50 and verdict == '出手':
                 verdict = '谨慎出手'
@@ -267,6 +283,8 @@ def check_auction(db):
             over_txt = (f'（已越买区上沿{c["buy_hi"]:.2f} {(px / c["buy_hi"] - 1) * 100:+.1f}%）'
                         if over_buy else '')
             note = (f'{head}{over_txt}；' + '；'.join(r['reasons']) + f' {vol_note}')
+            if _over_down:
+                note += f'；过热降档（{"、".join(_over_reasons)}）'
         row['verdict'] = verdict
         row['note'] = note
         row.update(auction_px=px, gap_pct=round(gap, 2), over_buy=int(over_buy),

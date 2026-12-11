@@ -37,7 +37,7 @@ def zone_pos(px, buy_lo, buy_hi):
 def price_verdict(level, px, buy_lo=None, buy_hi=None, sl=None, tp1=None, *,
                   pct=0.0, vr=None, vr_ok=1.0, vr_strong=1.5, rr=None,
                   thr_full_rr=1.4, gates_ok=False, is_holding=False,
-                  max_chase_px=None):
+                  max_chase_px=None, cur_level=None, overheat=False):
     """返回 {verdict, tag, action, reasons[]}；优先级从上到下：
     1) px<=sl       → tag=stop：买入档或持仓给'立即止损'，否则'观望'
     2) px>=tp1      → tag=tp1：'观望'，止盈/不追
@@ -47,6 +47,11 @@ def price_verdict(level, px, buy_lo=None, buy_hi=None, sl=None, tp1=None, *,
     6) px<buy_lo    → tag=below_zone：'观望'，取消计划
     7) 其它         → tag=watch：'观望'
     reasons 为简短中文列表（含关键数字），供页面说明。
+
+    盘中守卫（可选参数，默认关闭=旧行为）：
+    - overheat=True：zone_light/zone_weak 不给买入档 → '观望'/overheat_block（过热不追高）
+    - cur_level 非 None 且不在买入档：zone_light/zone_weak 不给'轻仓尝试' → '观望'/level_block
+      （盘中重筛/重估不得把盘后终档不是买入档的票覆写成轻仓）
     """
     def out(verdict, tag, action, reasons):
         return {'verdict': verdict, 'tag': tag, 'action': action, 'reasons': reasons}
@@ -111,11 +116,23 @@ def price_verdict(level, px, buy_lo=None, buy_hi=None, sl=None, tp1=None, *,
                 why.append('盘后闸门未过')
             if level not in BUY_LEVELS:
                 why.append(f'档位{level}非买入档')
+            if overheat:
+                return out('观望', 'overheat_block', '观望（过热不追）',
+                           base + why + ['过热：盘中不追高'])
+            if cur_level is not None and cur_level not in BUY_LEVELS:
+                return out('观望', 'level_block', '观望（原档位不支持买入）',
+                           base + why + [f'原档位{cur_level}非买入档，盘中不给轻仓'])
             return out('轻仓尝试', 'zone_light', '现价可买（轻仓）', base + why)
         if pct <= 0 and vr is not None and vr >= vr_strong:
             return out('观望', 'zone_heavy_down', '观察（放量下跌不接）',
                        base + [f'跌{pct:+.1f}%且量比{vr:.2f}≥{vr_strong}，放量下跌不接'])
         if level in BUY_LEVELS:
+            if overheat:
+                return out('观望', 'overheat_block', '观望（过热不追）',
+                           base + ['区内弱势，仅轻仓试探', '过热：盘中不追高'])
+            if cur_level is not None and cur_level not in BUY_LEVELS:
+                return out('观望', 'level_block', '观望（原档位不支持买入）',
+                           base + ['区内弱势，仅轻仓试探', f'原档位{cur_level}非买入档，盘中不给轻仓'])
             return out('轻仓尝试', 'zone_weak', '现价可买（轻仓）',
                        base + ['区内弱势，仅轻仓试探'])
         return out('观望', 'zone_weak', '观察', base + ['区内弱势且非买入档'])

@@ -322,6 +322,70 @@ def test_dynamic_buy_lo_and_pullback_floor():
     assert fl2['entry'] == 100.0
 
 
+def test_intraday_frac():
+    """时段进度：10:30→0.25、14:00→0.75、午休按11:30计；盘后/开盘15分钟内/周末→None"""
+    import datetime as dt
+    fri = dt.datetime(2026, 12, 11)            # 周五
+    assert engine._intraday_frac(fri.replace(hour=10, minute=30)) == 0.25
+    assert engine._intraday_frac(fri.replace(hour=14, minute=0)) == 0.75
+    assert engine._intraday_frac(fri.replace(hour=12, minute=0)) == 0.5   # 午休按11:30计
+    assert engine._intraday_frac(fri.replace(hour=20, minute=0)) is None  # 非交易时段
+    assert engine._intraday_frac(fri.replace(hour=9, minute=40)) is None  # 开盘15分钟内
+    assert engine._intraday_frac(dt.datetime(2026, 12, 12, 10, 30)) is None  # 周六
+
+
+def test_normalize_intraday_scales_vol_ratio_and_rescores():
+    """盘中归一：vol_ratio 按时段进度放大，且 score_raw/score 同步重算"""
+    import datetime as dt
+    base = dict(ma5=11, ma10=10.8, ma20=10.5, ma60=10, close=10.6, ma20_dev=3.0,
+                dif=0.1, dea=0.05, macd_hist=0.1, hist_expand=True,
+                rsi6=60, rsi12=62, rsi24=58,
+                vol_ratio=0.3, pct_chg=1.0, day_close_pos=0.7, ma20_slope5=1.0,
+                hi20=10.6, lo20=9.5, hi60=11, lo60=9, lo5=10,
+                pos_in_60d=0.5, pos_in_250d=0.5, atr20=0.2)
+    fri = dt.datetime(2026, 12, 11)
+    # 10:30 → frac=0.25：0.3/0.25=1.2
+    f = dict(base)
+    out = engine.normalize_intraday(f, now=fri.replace(hour=10, minute=30))
+    assert out['vol_ratio'] == 1.2
+    sr, sd = engine.quant_score(out)
+    assert out['score_raw'] == sr and out['score'] == sr and out['score_detail'] == sd
+    # 14:00 → frac=0.75：0.3/0.75=0.4
+    f2 = dict(base)
+    out2 = engine.normalize_intraday(f2, now=fri.replace(hour=14, minute=0))
+    assert out2['vol_ratio'] == 0.4
+    # 20:00 非交易时段 → f 原样不动
+    f3 = dict(base)
+    out3 = engine.normalize_intraday(f3, now=fri.replace(hour=20, minute=0))
+    assert out3['vol_ratio'] == 0.3 and 'score_raw' not in out3
+
+
+def test_intraday_level_guard_overheat():
+    """过热买入档 → 观望/过热降档"""
+    f = dict(rsi6=90.7, pos_in_60d=0.98, chg20=30)
+    lv, notes = engine.intraday_level_guard('满仓猛干', f)
+    assert lv == '观望' and notes == ['过热降档']
+    lv2, _ = engine.intraday_level_guard('轻仓尝试', f)
+    assert lv2 == '观望'
+
+
+def test_intraday_level_guard_temp_cap():
+    """温度计 temp=40（盘中口径）→ 满仓降轻仓，记 note"""
+    f = dict(rsi6=50, pos_in_60d=0.5, chg20=5, conf_band=[70, 84])
+    lv, notes = engine.intraday_level_guard('满仓猛干', f, temp=40)
+    assert lv == '轻仓尝试' and any('温度计' in n for n in notes)
+
+
+def test_intraday_level_guard_band_gates():
+    """机器档位闸：band_hi<40 → 观望；40~69 且满仓 → 轻仓"""
+    f_lo = dict(rsi6=50, pos_in_60d=0.5, chg20=5, conf_band=[0, 39])
+    lv, notes = engine.intraday_level_guard('满仓猛干', f_lo)
+    assert lv == '观望' and any('机器档位' in n for n in notes)
+    f_mid = dict(rsi6=50, pos_in_60d=0.5, chg20=5, conf_band=[40, 69])
+    lv2, notes2 = engine.intraday_level_guard('满仓猛干', f_mid)
+    assert lv2 == '轻仓尝试' and any('机器档位' in n for n in notes2)
+
+
 if __name__ == '__main__':
     n = 0
     for name, fn in sorted(globals().items()):

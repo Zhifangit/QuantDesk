@@ -429,6 +429,73 @@ def apply_temp_cap(level, temp, intraday=False):
     return level
 
 
+def _intraday_frac(now=None):
+    """当前时点的交易时段进度 frac（线性口径，与 screener 归一同源）。
+
+    两段：9:30–11:30 + 13:00–15:00，共 240 分钟；午休按 11:30 计（frac=0.5）。
+    非交易时段 / 周末 / 开盘 15 分钟内（量未稳定）→ None（不归一）。
+    now 可显式传入（datetime），便于测试不依赖真实时间。
+    """
+    import datetime as _dt
+    now = now or _dt.datetime.now()
+    if now.weekday() >= 5:
+        return None
+    hm = now.hour * 60 + now.minute
+    if hm < 9 * 60 + 30 or hm >= 15 * 60:
+        return None
+    if hm < 9 * 60 + 45:                       # 开盘 15 分钟内不归一
+        return None
+    if hm <= 11 * 60 + 30:
+        elapsed = hm - (9 * 60 + 30)
+    elif hm < 13 * 60:
+        elapsed = 120                          # 午休按 11:30 计
+    else:
+        elapsed = 120 + (hm - 13 * 60)
+    return round(elapsed / 240.0, 4)
+
+
+def normalize_intraday(f, now=None):
+    """盘中 vol_ratio 归一到全天口径并重算分（与 screener 同口径，修分数口径不一致）。
+
+    - frac = _intraday_frac(now)；非交易时段/开盘15分钟内/frac<0.15 → f 原样返回
+    - 否则 vol_ratio = clamp(vr/frac, 0.02, 6.0)，再 quant_score 重算 score_raw/score_detail/score
+    """
+    frac = _intraday_frac(now)
+    if frac is None or not (0.15 <= frac <= 1.0):
+        return f
+    vr = _f(f.get('vol_ratio'), 1.0)
+    f['vol_ratio'] = round(min(6.0, max(0.02, vr / frac)), 2)
+    f['score_raw'], f['score_detail'] = quant_score(f)
+    f['score'] = f['score_raw']
+    return f
+
+
+def intraday_level_guard(level, f, temp=None):
+    """盘中档位守卫 → (level2, notes[])：过热降档 → 温度计封顶 → 机器档位闸。
+
+    ① is_overheat 且买入档 → '观望'（过热不追，盘中口径）
+    ② apply_temp_cap(intraday=True)：情绪为上一交易日收盘值，只做「不给满仓」
+    ③ 机器档位 conf_band[1]：<40 → '观望'；<70 且满仓 → '轻仓尝试'
+    """
+    notes = []
+    over, _ = is_overheat(f)
+    if over and level in ('满仓猛干', '轻仓尝试'):
+        return '观望', ['过热降档']
+    level2 = apply_temp_cap(level, temp, intraday=True)
+    if level2 != level:
+        notes.append(f'温度计降档：{level}→{level2}')
+    band = f.get('conf_band') or [None, None]
+    band_hi = band[1] if isinstance(band, (list, tuple)) and len(band) > 1 else None
+    if band_hi is not None:
+        if _f(band_hi, 100) < 40:
+            level2 = '观望'
+            notes.append(f'机器档位{band_hi}<40：过热封顶，观望')
+        elif _f(band_hi, 100) < 70 and level2 == '满仓猛干':
+            level2 = '轻仓尝试'
+            notes.append(f'机器档位{band_hi}<70：满仓降轻仓')
+    return level2, notes
+
+
 def max_chase_px(buy_hi):
     """最高容忍买价：买区上沿 buy_hi 上浮 CHASE_TOL(1%)。空/异常返回 None。"""
     try:

@@ -879,7 +879,9 @@ def latest_conclusions(db, only_current=True, engine_version=None):
     sql = """
         SELECT c.*, COALESCE(w.name,'') name, COALESCE(w.category,'stock') category
         FROM (SELECT *, ROW_NUMBER() OVER (
-                  PARTITION BY code ORDER BY COALESCE(updated_at, created_at) DESC, id DESC) rn
+                  PARTITION BY code ORDER BY date DESC,
+                      CASE session WHEN 'postmarket' THEN 0 WHEN 'intraday' THEN 1 ELSE 2 END,
+                      COALESCE(updated_at, created_at) DESC, id DESC) rn
               FROM conclusions) c
         LEFT JOIN codes w ON w.code = c.code
         WHERE c.rn = 1 AND COALESCE(c.superseded, 0) = 0"""
