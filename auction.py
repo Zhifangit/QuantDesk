@@ -70,13 +70,18 @@ def _features(c):
         return {}
 
 
-def _gates_ok(c, thr_full_score, temp=None):
-    """盘后闸门：统一口径 engine.full_gates（分数/机器档位/大盘/过热）。
-    features 取不到时按空 dict 处理，缺项自然不达标（保守）。"""
+def _build_features(c):
+    """conclusions → 闸门用特征 dict（features + score_raw + mkt_adj）。多处调用统一走这里。"""
     f = _features(c)
     f['score_raw'] = c.get('score_raw')
     f['mkt_adj'] = c.get('mkt_adj')
-    return engine.full_gates(f, thr_full_score, temp=temp)
+    return f
+
+
+def _gates_ok(c, thr_full_score, temp=None):
+    """盘后闸门：统一口径 engine.full_gates（分数/机器档位/大盘/过热）。
+    features 取不到时按空 dict 处理，缺项自然不达标（保守）。"""
+    return engine.full_gates(_build_features(c), thr_full_score, temp=temp)
 
 
 def _map_signals(r):
@@ -114,14 +119,14 @@ def auction_verdict(gap, in_zone, over_buy, vr, thr_lo, thr_hi, thr_vol):
                               pct=pct, vr=vr, vr_ok=thr_vol, vr_strong=thr_vol,
                               gates_ok=True, is_holding=False)
     tag = r['tag']
+    verdict = _map_signals(r)      # 词表映射统一走 _map_signals，不再双写
     if tag == 'zone_full':
-        return '出手', 'in_zone'
+        return verdict, 'in_zone'
     if tag == 'zone_light':
-        return '谨慎出手', 'in_zone'
+        return verdict, 'in_zone'
     if tag == 'over_buy':
-        return (('谨慎出手', 'over_buy_vol') if r['verdict'] == '轻仓尝试'
-                else ('观望', 'over_buy_novol'))
-    return '观望', ('flat' if gap > -thr_lo else 'low')
+        return verdict, ('over_buy_vol' if r['verdict'] == '轻仓尝试' else 'over_buy_novol')
+    return verdict, ('flat' if gap > -thr_lo else 'low')
 
 
 def _tencent_open(codes):
@@ -240,10 +245,7 @@ def check_auction(db):
         over_buy = bool(c['buy_hi'] and px >= c['buy_hi'])
         gates_ok = _gates_ok(c, thr_full_score, temp=_temp)
         # 过热统一口径（与盘中重估/重筛一致）：过热股不得给买入档
-        f = _features(c)
-        f['score_raw'] = c.get('score_raw')
-        f['mkt_adj'] = c.get('mkt_adj')
-        _over, _over_reasons = engine.is_overheat(f)
+        _over, _over_reasons = engine.is_overheat(_build_features(c))
         _over_down = False
         if not valid:
             verdict, tag, r = '非竞价时段', 'no_window', None

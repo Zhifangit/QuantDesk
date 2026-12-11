@@ -77,10 +77,15 @@ def cmd_rebuild_ledger(db):
     print(f'  T+5: {st["t5"]}')
 
 
-def cmd_vacuum(db):
-    before = os.path.getsize(qdb.DB_PATH) / 1024 / 1024
+def vacuum(db):
+    """wal_checkpoint(TRUNCATE) + VACUUM：数据库收缩的唯一入口。多处调用统一走这里。"""
     db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
     db.execute('VACUUM')
+
+
+def cmd_vacuum(db):
+    before = os.path.getsize(qdb.DB_PATH) / 1024 / 1024
+    vacuum(db)
     after = os.path.getsize(qdb.DB_PATH) / 1024 / 1024
     print(f'[VACUUM] {before:.1f} MB → {after:.1f} MB')
 
@@ -95,8 +100,7 @@ def cmd_prune_kline(db, years=5):
     db.execute('DELETE FROM kline WHERE date<?', (cutoff,))
     db.commit()
     # 删除只释放页、不缩小文件，必须 VACUUM 才能真正瘦身
-    db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
-    db.execute('VACUUM')
+    vacuum(db)
     after = os.path.getsize(qdb.DB_PATH) / 1024 / 1024
     print(f'[K线裁剪] 删除 {cutoff} 之前 {n:,} 行（指标最长只需 250 个交易日）')
     print(f'  数据库 {before:.1f} MB → {after:.1f} MB')
@@ -148,42 +152,42 @@ def cmd_backup(db):
     d = os.path.join(BASE, 'data', 'backup')
     os.makedirs(d, exist_ok=True)
     dst = os.path.join(d, f'quant_{datetime.date.today():%Y%m%d}.db')
-    db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+    vacuum(db)
     db.close()
     shutil.copy2(qdb.DB_PATH, dst)
     print(f'[备份] → {dst} ({os.path.getsize(dst) / 1024 / 1024:.1f} MB)')
 
 
+def _cmd_export(db, period):
+    import ledger as _lg
+    r = _lg.export_report(db, period=period)
+    print(f'[导出] {r["range"]} · {r["rows"]} 条信号（完整 {r["complete"]}）')
+    print('  MD :', r['md'])
+    print('  CSV:', r['csv'])
+
+
+_DISPATCH = {
+    'check': lambda db, a: cmd_check(db),
+    'fix-etf': lambda db, a: cmd_fix_etf(db),
+    'rebuild-ledger': lambda db, a: cmd_rebuild_ledger(db),
+    'vacuum': lambda db, a: cmd_vacuum(db),
+    'prune-kline': lambda db, a: cmd_prune_kline(db, int(a.arg or 5)),
+    'backup': lambda db, a: cmd_backup(db),
+    'expand-rs': lambda db, a: cmd_expand_rs(db),
+    'export': lambda db, a: _cmd_export(db, 'week'),
+    'week': lambda db, a: _cmd_export(db, 'week'),
+    'month': lambda db, a: _cmd_export(db, 'month'),
+}
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('cmd', choices=['check', 'fix-etf', 'rebuild-ledger', 'vacuum',
-                                    'prune-kline', 'backup', 'expand-rs',
-                                    'export', 'week', 'month'])
+    ap.add_argument('cmd', choices=sorted(_DISPATCH))
     ap.add_argument('arg', nargs='?', default=None)
     a = ap.parse_args()
     db = qdb.get_conn()
     try:
-        if a.cmd == 'check':
-            cmd_check(db)
-        elif a.cmd == 'fix-etf':
-            cmd_fix_etf(db)
-        elif a.cmd == 'rebuild-ledger':
-            cmd_rebuild_ledger(db)
-        elif a.cmd == 'vacuum':
-            cmd_vacuum(db)
-        elif a.cmd == 'prune-kline':
-            cmd_prune_kline(db, int(a.arg or 5))
-        elif a.cmd == 'backup':
-            cmd_backup(db)
-        elif a.cmd in ('export', 'week', 'month'):
-            import ledger as _lg
-            per = 'month' if a.cmd == 'month' else 'week'
-            r = _lg.export_report(db, period=per)
-            print(f'[导出] {r["range"]} · {r["rows"]} 条信号（完整 {r["complete"]}）')
-            print('  MD :', r['md'])
-            print('  CSV:', r['csv'])
-        elif a.cmd == 'expand-rs':
-            cmd_expand_rs(db)
+        _DISPATCH[a.cmd](db, a)
     finally:
         try:
             db.close()

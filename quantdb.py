@@ -201,14 +201,21 @@ def is_trading_day(d):
     return d.weekday() < 5 and d.strftime('%m%d') not in HOLIDAY_MD
 
 
+def _find_trading_day(d, step):
+    """从 d（含）出发沿 step(+1/-1) 找最近交易日；找不到返回末端日期。多处调用统一走这里。"""
+    if isinstance(d, str):
+        d = datetime.date.fromisoformat(d[:10])
+    for _ in range(30):
+        if is_trading_day(d):
+            return d
+        d = d + datetime.timedelta(days=step)
+    return d
+
+
 def next_trading_day(d):
     if isinstance(d, str):
         d = datetime.date.fromisoformat(d[:10])
-    for _ in range(20):
-        d = d + datetime.timedelta(days=1)
-        if is_trading_day(d):
-            return d
-    return d
+    return _find_trading_day(d + datetime.timedelta(days=1), 1)
 
 
 def is_lookahead(data_date, created_at):
@@ -298,61 +305,39 @@ def _cols(c, table):
         return set()
 
 
+def _ensure_cols(c, table, cols):
+    """幂等补列：(name, type) 列表中存在但表里没有的列逐一 ALTER，失败吞掉。_migrate 内统一走这里。"""
+    have = _cols(c, table)
+    for name, typ in cols:
+        if name not in have:
+            try:
+                c.execute(f'ALTER TABLE {table} ADD COLUMN {name} {typ}')
+            except Exception:
+                pass
+
+
 def _migrate(c):
     """旧库迁移：列补齐 + 结论去重 + 台账重建 + 索引"""
     # 1) conclusions 新列
-    add = [('updated_at', 'TEXT'), ('rr_now', 'REAL'), ('rr_zone', 'REAL'), ('action', 'TEXT'),
-           ('score_raw', 'REAL'), ('score_adj', 'REAL'), ('mkt_adj', 'REAL'),
-           ('ind_adj', 'REAL'), ('rs_adj', 'REAL'), ('engine_version', 'TEXT'),
-           ('data_date', 'TEXT'), ('is_synthetic', 'INTEGER DEFAULT 0'),
-           ('lookahead', 'INTEGER DEFAULT 0'), ('superseded', 'INTEGER DEFAULT 0')]
-    have = _cols(c, 'conclusions')
-    for name, typ in add:
-        if name not in have:
-            try:
-                c.execute(f'ALTER TABLE conclusions ADD COLUMN {name} {typ}')
-            except Exception:
-                pass
+    _ensure_cols(c, 'conclusions', [
+        ('updated_at', 'TEXT'), ('rr_now', 'REAL'), ('rr_zone', 'REAL'), ('action', 'TEXT'),
+        ('score_raw', 'REAL'), ('score_adj', 'REAL'), ('mkt_adj', 'REAL'),
+        ('ind_adj', 'REAL'), ('rs_adj', 'REAL'), ('engine_version', 'TEXT'),
+        ('data_date', 'TEXT'), ('is_synthetic', 'INTEGER DEFAULT 0'),
+        ('lookahead', 'INTEGER DEFAULT 0'), ('superseded', 'INTEGER DEFAULT 0')])
     # conclusions 审计/溯源列（v3：模型名/提示词版本/兜底标记/改写前的分数）
-    try:
-        ccols = _cols(c, 'conclusions')
-        for _nm, _ty in (('model', 'TEXT'), ('prompt_version', 'TEXT'),
-                         ('fallback', 'INTEGER DEFAULT 0'), ('parse_error', 'INTEGER DEFAULT 0'),
-                         ('risk_llm', 'REAL'), ('score_prev', 'REAL'), ('revised', 'INTEGER DEFAULT 0')):
-            if _nm not in ccols:
-                c.execute(f'ALTER TABLE conclusions ADD COLUMN {_nm} {_ty}')
-    except Exception:
-        pass
+    _ensure_cols(c, 'conclusions', [
+        ('model', 'TEXT'), ('prompt_version', 'TEXT'),
+        ('fallback', 'INTEGER DEFAULT 0'), ('parse_error', 'INTEGER DEFAULT 0'),
+        ('risk_llm', 'REAL'), ('score_prev', 'REAL'), ('revised', 'INTEGER DEFAULT 0')])
     # kline 合成 bar 标记
-    kcols = _cols(c, 'kline')
-    for _name, _typ in (('is_synthetic', 'INTEGER DEFAULT 0'), ('synced_at', 'TEXT')):
-        if _name not in kcols:
-            try:
-                c.execute(f'ALTER TABLE kline ADD COLUMN {_name} {_typ}')
-            except Exception:
-                pass
+    _ensure_cols(c, 'kline', [('is_synthetic', 'INTEGER DEFAULT 0'), ('synced_at', 'TEXT')])
     # spot 数据日（v3：区分「写入时钟」与「行情数据日」）
-    try:
-        if 'data_date' not in _cols(c, 'spot'):
-            c.execute('ALTER TABLE spot ADD COLUMN data_date TEXT')
-    except Exception:
-        pass
+    _ensure_cols(c, 'spot', [('data_date', 'TEXT')])
     # screen_picks 新列
-    sp = _cols(c, 'screen_picks')
-    for name, typ in (('score_raw', 'REAL'), ('action', 'TEXT')):
-        if name not in sp:
-            try:
-                c.execute(f'ALTER TABLE screen_picks ADD COLUMN {name} {typ}')
-            except Exception:
-                pass
+    _ensure_cols(c, 'screen_picks', [('score_raw', 'REAL'), ('action', 'TEXT')])
     # eypai_daily 罗盘预警列（幂等 ALTER：旧库补列，新库建表已含）
-    try:
-        ecols = _cols(c, 'eypai_daily')
-        for _nm, _ty in (('vix_mild', 'INTEGER'), ('lhb_warn', 'INTEGER')):
-            if _nm not in ecols:
-                c.execute(f'ALTER TABLE eypai_daily ADD COLUMN {_nm} {_ty}')
-    except Exception:
-        pass
+    _ensure_cols(c, 'eypai_daily', [('vix_mild', 'INTEGER'), ('lhb_warn', 'INTEGER')])
     # auction_hist 竞价额历史（v4/A2：竞价量能基准=前日竞价额）——建表即可，无旧数据迁移
     try:
         c.execute('CREATE TABLE IF NOT EXISTS auction_hist(code TEXT, date TEXT, amount REAL, '
@@ -360,19 +345,9 @@ def _migrate(c):
     except Exception:
         pass
     # ledger 分数快照列（v4：结论 upsert 改写分数时，台账样本不被污染）
-    try:
-        if 'score_raw' not in _cols(c, 'ledger'):
-            c.execute('ALTER TABLE ledger ADD COLUMN score_raw REAL')
-    except Exception:
-        pass
+    _ensure_cols(c, 'ledger', [('score_raw', 'REAL')])
     # sim_pos 费用列
-    sim = _cols(c, 'sim_pos')
-    for name, typ in (('fee', 'REAL DEFAULT 0'),):
-        if name not in sim:
-            try:
-                c.execute(f'ALTER TABLE sim_pos ADD COLUMN {name} {typ}')
-            except Exception:
-                pass
+    _ensure_cols(c, 'sim_pos', [('fee', 'REAL DEFAULT 0')])
     # 2) 结论去重（保留每个 (code,date,session,source) 的最后一版）+ 回填 updated_at/lookahead
     try:
         c.execute("UPDATE conclusions SET session=COALESCE(session,'postmarket'), "
@@ -542,12 +517,7 @@ def latest_bar_target(now=None):
     today = now.date()
     if is_trading_day(today) and (now.hour, now.minute) >= (9, 30):
         return today.isoformat()
-    d = today - datetime.timedelta(days=1)
-    for _ in range(30):
-        if is_trading_day(d):
-            return d.isoformat()
-        d -= datetime.timedelta(days=1)
-    return (today - datetime.timedelta(days=1)).isoformat()
+    return _find_trading_day(today - datetime.timedelta(days=1), -1).isoformat()
 
 
 def is_bar_final(db, code, date, now=None):
@@ -559,20 +529,16 @@ def is_bar_final(db, code, date, now=None):
     now = now or datetime.datetime.now()
     d = str(date)[:10]
     today = now.date().isoformat()
-    # v3：合成 bar 任何日期都不算定稿（原先历史日期直接 return True，合成/半截 bar 会污染回测）
-    r0 = db.execute('SELECT is_synthetic FROM kline WHERE code=? AND date=?',
-                    (code, d)).fetchone()
-    if not r0 or int(r0['is_synthetic'] or 0):
+    # v3：合成 bar 任何日期都不算定稿；一次 SELECT 同时取 synced_at 与 is_synthetic
+    r = db.execute('SELECT synced_at, is_synthetic FROM kline WHERE code=? AND date=?',
+                   (code, d)).fetchone()
+    if not r or int(r['is_synthetic'] or 0):
         return False
     if d < today:
         return True
     if d > today:
         return False
     if (now.hour, now.minute) < (15, 5):     # 当天还没收盘，任何 bar 都不算定稿
-        return False
-    r = db.execute('SELECT synced_at, is_synthetic FROM kline WHERE code=? AND date=?',
-                   (code, d)).fetchone()
-    if not r or int(r['is_synthetic'] or 0):    # 快照合成的 bar 永远不算完整
         return False
     ts = r['synced_at']
     if not ts:
@@ -757,32 +723,13 @@ def _ind_of_boards(boards, name=''):
     return '其他' if boards else '未分类'
 
 
-def industry_of_code(db, code):
-    """单只标的的行业信息：dict(ind=申万一级近似, boards=[原始板块])"""
-    name = ''
-    for sql in ('SELECT name FROM codes WHERE code=?', 'SELECT name FROM spot WHERE code=?'):
-        try:
-            r = db.execute(sql, (str(code),)).fetchone()
-            if r and r['name']:
-                name = str(r['name'])
-                break
-        except Exception:
-            pass
-    try:
-        boards = [r['board'] for r in db.execute(
-            'SELECT board FROM ind_member WHERE code=?', (str(code),))]
-    except Exception:
-        boards = []
-    return dict(ind=_ind_of_boards(boards, name), boards=boards)
-
-
-def industry_map(db, codes):
-    """批量：{code: dict(ind=..., boards=[...])}"""
+def _name_and_boards(db, codes):
+    """批量取 {code: (name, [boards])}：名字从 codes/spot 链，板块从 ind_member。两处调用统一走这里。"""
     codes = [str(c) for c in codes if c]
     if not codes:
         return {}
-    board_map, name_map = {}, {}
     ph = ','.join('?' * len(codes))
+    board_map, name_map = {}, {}
     try:
         for r in db.execute(f'SELECT code, board FROM ind_member WHERE code IN ({ph})', codes):
             board_map.setdefault(r['code'], []).append(r['board'])
@@ -795,8 +742,22 @@ def industry_map(db, codes):
                     name_map.setdefault(r['code'], str(r['name']))
         except Exception:
             pass
-    return {c: dict(ind=_ind_of_boards(board_map.get(c), name_map.get(c, '')),
-                    boards=board_map.get(c, []))
+    return {c: (name_map.get(c, ''), board_map.get(c, [])) for c in codes}
+
+
+def industry_of_code(db, code):
+    """单只标的的行业信息：dict(ind=申万一级近似, boards=[原始板块])"""
+    nm, boards = _name_and_boards(db, [str(code)]).get(str(code), ('', []))
+    return dict(ind=_ind_of_boards(boards, nm), boards=boards)
+
+
+def industry_map(db, codes):
+    """批量：{code: dict(ind=..., boards=[...])}"""
+    codes = [str(c) for c in codes if c]
+    if not codes:
+        return {}
+    nb = _name_and_boards(db, codes)
+    return {c: dict(ind=_ind_of_boards(nb[c][1], nb[c][0]), boards=nb[c][1])
             for c in codes}
 
 

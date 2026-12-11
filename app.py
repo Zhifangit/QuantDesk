@@ -53,6 +53,36 @@ if not _logger.handlers:
 STATE = dict(running=False, log=[], last_run=None, started_at=None, last_error=None)
 
 
+def _sell_fee(db, amt):
+    """卖出费用：卖佣（万一不免5）+ 印花 0.05%。多处调用统一走这里，调用方自行 round。"""
+    return qdb.comm_fee(db, amt) + amt * 0.0005
+
+
+def _vr_clamp(raw):
+    """VR 阈值钳制到 [0.6, 2.5]。多处调用统一走这里。"""
+    return max(0.6, min(2.5, raw))
+
+
+def _build_detail(p, flags_vol=False):
+    """榜单行 detail 拼装：四维分数 + 技术面旗标；flags_vol=True 额外追加放量/逼近20日高。两处调用统一走这里。"""
+    sd = p.get('score_detail') or {}
+    detail = (f"趋势{sd.get('trend', 0):g}/25 动能{sd.get('momentum', 0):g}/25 "
+              f"量能{sd.get('volume', 0):g}/25 位置{sd.get('position', 0):g}/25")
+    flags = []
+    if p.get('ma_bull'):
+        flags.append('多头排列')
+    if p.get('macd_golden'):
+        flags.append('MACD金叉')
+    if flags_vol:
+        if (p.get('vol_ratio') or 0) >= 1.1:
+            flags.append(f"量比{p['vol_ratio']:.1f}放量")
+        if p.get('near_hi20'):
+            flags.append('逼近20日高')
+    if flags:
+        detail += ' · ' + '、'.join(flags)
+    return detail
+
+
 def _log(msg):
     t = datetime.datetime.now().strftime('%H:%M:%S')
     line = f'[{t}] {msg}'
@@ -994,7 +1024,7 @@ def reassess_api(refresh: int = 0):
         # v3 审计修（P2-12）：空响应 vr_thr 用派生阈值（与 reassess 模块同源），不再硬编码设置原值 8。
         with qdb.db_ctx() as _db:
             _vrs = qdb.get_number(_db, 'reassess_vr_thr', 1.0)
-        _vr_ok = max(0.6, min(2.5, _vrs))
+        _vr_ok = _vr_clamp(_vrs)
         return JSONResponse(dict(rows=[], at='', vr_thr=round(_vr_ok, 2), window_ok=False,
                                  window_msg='今日尚未评估', cached=False))
     with qdb.db_ctx() as db:
@@ -1003,7 +1033,7 @@ def reassess_api(refresh: int = 0):
         except Exception as e:
             with qdb.db_ctx() as _db2:
                 _vrs2 = qdb.get_number(_db2, 'reassess_vr_thr', 1.0)
-            rep = dict(rows=[], at='', vr_thr=round(max(0.6, min(2.5, _vrs2)), 2),
+            rep = dict(rows=[], at='', vr_thr=round(_vr_clamp(_vrs2), 2),
                        err=str(e)[:200])
     rep['window_ok'] = reassess_mod.in_window()
     rep['window_msg'] = reassess_mod.window_msg()
@@ -1024,7 +1054,7 @@ def _live_px_overwrite(out):
     for r in rows:
         c = str(r.get('code') or '')
         if len(c) == 6:
-            syms.append(datalayer._market_prefix(c) + c)
+            syms.append(datalayer.market_prefix(c) + c)
     if not syms:
         return out
     try:
@@ -1110,7 +1140,7 @@ def rescreen_api(refresh: int = 0):
         except Exception as e:
             _log(f'盘中重筛快照刷新失败(用旧快照): {str(e)[:60]}')
         _now = datetime.datetime.now()
-        _intraday = _now.weekday() < 5 and datetime.time(9, 25) <= _now.time() < datetime.time(15, 0)
+        _intraday = _auto_session(_now) == 'intraday'
         if _intraday:
             # 盘中当日 bar 均非 final，backfill_watch 逐只走新浪拉当日K线（实测约234s），
             # 且盘中数据本不完整（收盘后 finalize 会覆盖）→ 纯浪费，跳过；盘后 run_pipeline 仍回填
@@ -1150,7 +1180,7 @@ def rescreen_api(refresh: int = 0):
         except Exception:
             _live_idx = None
         _vr_set = qdb.get_number(db, 'reassess_vr30', 8)
-        _vr_ok = max(0.6, min(2.5, _vr_set / 8.0))
+        _vr_ok = _vr_clamp(_vr_set / 8.0)
         _vr_strong = round(_vr_ok * 1.5, 2)
 
         def _deep(p):
@@ -1159,21 +1189,7 @@ def rescreen_api(refresh: int = 0):
                        level='观望', action='', view='', conf=None, risk=None,
                        buy_lo=None, buy_hi=None, sl=None, tp1=None, rr_now=None,
                        score_raw=None, score_adj=None, rationale='', detail='')
-            sd = p.get('score_detail') or {}
-            detail = (f"趋势{sd.get('trend', 0):g}/25 动能{sd.get('momentum', 0):g}/25 "
-                      f"量能{sd.get('volume', 0):g}/25 位置{sd.get('position', 0):g}/25")
-            flags = []
-            if p.get('ma_bull'):
-                flags.append('多头排列')
-            if p.get('macd_golden'):
-                flags.append('MACD金叉')
-            if (p.get('vol_ratio') or 0) >= 1.1:
-                flags.append(f"量比{p['vol_ratio']:.1f}放量")
-            if p.get('near_hi20'):
-                flags.append('逼近20日高')
-            if flags:
-                detail += ' · ' + '、'.join(flags)
-            out['detail'] = detail
+            out['detail'] = _build_detail(p, flags_vol=True)
             try:
                 d2 = qdb.get_conn()
                 _thr_full = qdb.get_number(d2, 'thr_full_score', 85)
@@ -1325,7 +1341,7 @@ def _wp_live(db, r, temp_score, idx_pct):
                 vr = reassess.time_adjusted_vr(amts[-1], sum(amts[-6:-1]) / 5)
         except Exception:
             pass
-        vr_ok = max(0.6, min(2.5, qdb.get_number(db, 'reassess_vr_thr', 1.0)))
+        vr_ok = _vr_clamp(qdb.get_number(db, 'reassess_vr_thr', 1.0))
         v = signals.price_verdict(base, out['px'], z.get('buy_lo'), z.get('buy_hi'),
                                   z.get('sl'), z.get('tp1'),
                                   pct=out['pct'] or 0, vr=vr, vr_ok=vr_ok,
@@ -1357,16 +1373,7 @@ def watchpool_api(refresh: int = 0, rescreen: int = 0):
         out = base
 
         def _mk(p, level, action):
-            sd = p.get('score_detail') or {}
-            detail = (f"趋势{sd.get('trend', 0):g}/25 动能{sd.get('momentum', 0):g}/25 "
-                      f"量能{sd.get('volume', 0):g}/25 位置{sd.get('position', 0):g}/25")
-            flags = []
-            if p.get('ma_bull'):
-                flags.append('多头排列')
-            if p.get('macd_golden'):
-                flags.append('MACD金叉')
-            if flags:
-                detail += ' · ' + '、'.join(flags)
+            detail = _build_detail(p)
             try:
                 import concepts as _cp
                 _tags = _cp.labels_of(db, p['code'])
@@ -1609,7 +1616,7 @@ def _sim_cash(db):
         if r['status'] == 'sold':
             amt = (r['sell_price'] or 0) * r['shares']
             if amt > 0:
-                cash += amt - (qdb.comm_fee(db, amt) + amt * 0.0005)
+                cash += amt - _sell_fee(db, amt)
     return init, round(cash, 2)
 
 
@@ -1641,7 +1648,7 @@ def sim_api():
             if r['status'] == 'holding' and px:
                 item['updown'] = round((px / r['buy_price'] - 1) * 100, 2)
                 gross = (px - r['buy_price']) * r['shares']
-                sell_fee = qdb.comm_fee(db, px * r['shares']) + px * r['shares'] * 0.0005  # 卖佣(万一不免5)+印花
+                sell_fee = _sell_fee(db, px * r['shares'])
                 item['pnl_amt'] = round(gross - (r.get('fee') or 0) - sell_fee, 2)
             c = qdb.sim_conclusion(db, r['code'])
             if c:
@@ -1766,7 +1773,7 @@ def sim_sell(body: dict = Body(...)):
             kl = qdb.get_kline(db, code, 3)
             px = kl[-1]['close'] if kl else r['buy_price']
         amt = px * r['shares']
-        sell_fee = round(qdb.comm_fee(db, amt) + amt * 0.0005, 2)   # 卖佣(万一不免5)+印花0.05%
+        sell_fee = round(_sell_fee(db, amt), 2)
         pnl = round((px - r['buy_price']) * r['shares'] - (r.get('fee') or 0) - sell_fee, 2)
         _td = datetime.date.today()
         day = _td.isoformat() if qdb.is_trading_day(_td) else \
