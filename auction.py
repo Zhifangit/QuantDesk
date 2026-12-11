@@ -1,20 +1,5 @@
 # -*- coding: utf-8 -*-
-"""竞价策略 v3：统一走 signals.price_verdict 判定（三模块重构·规格第2节）
-
-v2 的问题
-- 没有时间窗：收盘后跑「竞价策略」，用的是全天成交额，却显示成「竞价量/前日额 117%」，
-  结论照常输出"出手/观望"——看起来正确，含义完全错误
-- `in_zone` 只判买区上沿（px<=buy_hi），603667 竞价 49.84 已跌破买区 50.48~50.93 仍判"回踩进买区→出手"
-- 大盘情绪读的是 `spot` 表（可能是前一交易日的快照）
-v3（本次重构）
-- 判定矩阵收敛为一次 signals.price_verdict() 调用；删除不可达的 gap_ok 分支
-  （buy_hi=信号收盘×1.005，高开≥thr_lo 必然已越沿，旧 gap_ok 分支永远走不到）
-- verdict 映射保持现有词表：zone_full→出手；zone_light / over_buy追强→谨慎出手；其余→观望；
-  量能未知（vr=None）时 price_verdict 不给 zone_full，故不会出「出手」
-- 盘后闸门 gates_ok = score_raw>=thr_full_score 且 conf_band[1]>=70 且 mkt_adj>-6
-  （从 conclusions 的 features/列取；取不到时 gates_ok=False）
-- 竞价窗口 9:25–9:30、window_msg、check_auction 返回结构 (rows, sentiment) 不变
-"""
+"""竞价策略：统一走 signals.price_verdict 判定，窗口 9:25–9:30，返回 (rows, sentiment)"""
 import datetime
 import json
 import urllib.request
@@ -45,7 +30,7 @@ def window_msg(now=None):
 
 
 def _spot_now(db):
-    """全市场快照 → (map, 涨跌家数统计)。v4：读缓存快照（A4）；涨跌家数只统计主板 00/60（老大：不看 300/688/北交所）"""
+    """全市场快照 → (map, 涨跌家数统计)，读缓存快照；涨跌家数只统计主板 00/60"""
     import datalayer
     out = datalayer.spot_map_cached(db)
     up, dn, dt = 0, 0, 0
@@ -160,11 +145,8 @@ def check_auction(db):
         _temp = None
     """对 自选(全档位)+最新筛选的满仓/轻仓标的做竞价检查。返回 (rows, sentiment)
 
-    v3（2026-12-10 老大钦定）：对象范围改为并集语义——自选池的票无论结论是
-    满仓/轻仓还是观望/止损，都进竞价检查（结论列显示真实档位）；筛选榜标的
-    仍只取满仓/轻仓。自选但无结论的票跳过（没有买区/止损可判）。
-    v3 重构：判定统一走 signals.price_verdict；vr=竞价额/前日全天额；
-    gates_ok=盘后闸门（features.score_raw/conf_band + mkt_adj）。
+    对象范围：自选池的票无论结论档位都进竞价检查；筛选榜标的只取满仓/轻仓。
+    自选但无结论的票跳过。判定统一走 signals.price_verdict。
     """
     import engine as _engine
     conclusions = qdb.latest_conclusions(db, engine_version=_engine.VERSION)

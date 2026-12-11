@@ -125,14 +125,7 @@ def test_latest_conclusions_excludes_superseded():
     assert got == {'600001'}, got
 
 
-if __name__ == '__main__':
-    n = 0
-    for name, fn in sorted(globals().items()):
-        if name.startswith('test_') and callable(fn):
-            fn()
-            n += 1
-            print('PASS', name)
-    print(f'\n{n} 个用例全部通过')
+
 
 
 def test_screen_big_day_default_restored():

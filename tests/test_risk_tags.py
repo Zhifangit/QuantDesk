@@ -172,9 +172,3 @@ def test_risk_tags_partial_missing():
         db.close()
 
 
-if __name__ == '__main__':
-    fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
-    for fn in fns:
-        fn()
-        print('ok', fn.__name__)
-    print(f'{len(fns)} cases passed')

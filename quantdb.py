@@ -1,14 +1,5 @@
 # -*- coding: utf-8 -*-
-"""QuantDesk 数据层 v2：SQLite(WAL) + 幂等结论 + 台账拆周期 + 设置校验
-
-v2 变更
-- 连接：WAL / synchronous=NORMAL / busy_timeout，读写不再互相阻塞；``get_conn`` 配合 ``db_ctx`` 保证 close
-- ``init_db()`` 只在进程内第一次建立连接时执行 schema+迁移+默认设置（v1 是每个 GET 都写库）
-- conclusions 增加 (code,date,session,source) 唯一索引 → 跑批幂等，重复点不再堆行
-- conclusions 增加 rr_now/rr_zone/action/score_raw/score_adj/因子/engine_version/lookahead 等审计列
-- ledger 重建：horizon(T1/T5) + entry_px + fee_pct + lookahead，唯一键含 horizon
-- 设置项白名单 + 类型/范围校验（v1 任意 key/value 直写）
-"""
+"""QuantDesk 数据层：SQLite(WAL) + 幂等结论 + 台账拆周期 + 设置校验"""
 import datetime
 import os
 import sqlite3
@@ -118,7 +109,7 @@ DEFAULT_SETTINGS = {
     'screen_big_day_min': '5',  # 主榜：20日内须有单日≥5%大阳（12-11 恢复；未启动的票归蓄势池）
     'tp_score_min': '62',       # 未启动池·趋势池：技术面分数门槛
     'tp_pos60_min': '0.85',     # 未启动池·趋势池：60日位置下限（高位慢牛）
-    'pos_full_pct': '100',      # 满仓档 = 单票全仓（只买这一支，12-11 老大确认）
+    'pos_full_pct': '100',      # 满仓档 = 单票全仓（只买这一支）
     'pos_light_pct': '50',      # 轻仓档 = 单票半仓
                                 # 与 RS/趋势因子方向冲突，默认放行，交给 overheat 与 LLM 软降级
     'holdings': '603893,603236,603667',
@@ -136,7 +127,7 @@ DEFAULT_SETTINGS = {
     'ledger_fee_pct': '0.12',    # 旧口径固定费（仅作展示兜底，实际按下面金额算）
     'ledger_pos_amount': '36667',  # v2.2：台账费用按「组合单仓金额」计（11万/3仓），与真实仓位一致
     'sim_fee_pct': '0.12',       # 模拟盘成交扣费（v2 新增；旧平费兑底）
-    'comm_rate': '0.0001',       # 佣金万一（老大 12-09：万一·不免5）
+    'comm_rate': '0.0001',       # 佣金万一，不免5
     'comm_min': '5',             # 单笔最低佣金 5 元（不免5）
     'data_stale_days': '1',      # 结论日落后最新交易日超过 N 天视为过期（v2）
 }
@@ -174,7 +165,7 @@ SETTING_SPEC = {
     'comm_rate': ('float', 0, 0.01),
     'comm_min': ('float', 0, 50),
     'data_stale_days': ('int', 0, 30),
-    # 移动止损（老大 12-10 钦定）
+    # 移动止损
     'trailing_stop': ('float', 0, 1),          # 0=关 1=开
     'trailing_mode': ('str', None, None),      # breakeven=保本 / atr=跟踪
     'trailing_trigger_pct': ('float', 0.5, 50),  # 保本模式触发涨幅%
@@ -359,8 +350,7 @@ def _migrate(c):
         c.execute("UPDATE conclusions SET updated_at=COALESCE(created_at, datetime('now','localtime')) "
                   "WHERE updated_at IS NULL")
         # 前视：结论生成时间晚于"数据日之后第一个交易日 09:30" → 事后补的结论，不能当回测样本
-        # v3 审计修（P2-1）：只重算当前 lookahead=0 的行——合成 bar 结论在 score_and_level
-        # 已显式置 lookahead=1，旧版全表重算会把它冲回 0（违反「审计字段只落一次」）。
+        # 只重算当前 lookahead=0 的行。
         try:
             rows = c.execute(
                 'SELECT id, date, created_at FROM conclusions '
@@ -442,7 +432,7 @@ def get_number(db, key, default=0.0):
 
 
 def comm_fee(db, amount):
-    """单边佣金：万一，不免5（单笔最低 5 元）。老大 12-09 实盘口径"""
+    """单边佣金：万一，不免5（单笔最低 5 元）"""
     return max(amount * get_number(db, 'comm_rate', 0.0001), get_number(db, 'comm_min', 5.0))
 
 
@@ -762,7 +752,7 @@ def industry_map(db, codes):
 
 
 def add_code(db, code, name='', category='stock'):
-    # 名字兼容修复（老大 12-09 "又看不到名字了"）：name 缺失或==代码时从 spot 快照取真名
+    # name 缺失或==代码时从 spot 快照取真名
     if (not name or name == code) and code[:1] != '_':
         try:
             s = db.execute('SELECT name FROM spot WHERE code=?', (code,)).fetchone()
@@ -824,11 +814,7 @@ def save_conclusion(db, **kw):
 def latest_conclusions(db, only_current=True, engine_version=None):
     """每只代码的最新一条结论。
 
-    only_current=True 时仍只取每只代码自己 rn=1 的最新结论，但不再加全局日期门槛。
-    老大 12-09 盘中案两阶段教训：
-      ① 用 latest_trade_date（K线日，含合成bar）做门槛 → 盘中滤掉昨日盘后结论；
-      ② 改用结论表全局 MAX(date) 做门槛 → 盘中重筛给部分标的写了今日结论后，
-         全局日期跳升，其余标的的昨日结论被整体滤掉（再评估只剩8只案）。
+    only_current=True 时仍只取每只代码自己 rn=1 的最新结论，不加全局日期门槛。
     正解：门槛只认「每只代码自己的最新结论」，新鲜度靠 data_stale/DQ 横幅提示。
     """
     sql = """
@@ -850,9 +836,7 @@ def latest_conclusions(db, only_current=True, engine_version=None):
 def mark_superseded(db, date, keep_codes, session='postmarket', source='screen'):
     """把已不在榜单里的 screen 结论标记 superseded（不删数据，看板/决策不再引用）
 
-    v3 审计修（P2-14）：旧版只标 date=data_date 的结论——同步滞后的标的（结论 date 早于
-    data_date）掉榜后不会被标记，看板仍显示。改为按代码维度标记（不限定 date）。
-    date 参数保留仅为签名兼容。
+    按代码维度标记（不限定 date）。date 参数保留仅为签名兼容。
     """
     keep = [str(c) for c in (keep_codes or [])]
     ph = ','.join('?' * len(keep)) if keep else None

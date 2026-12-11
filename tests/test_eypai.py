@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""eypai 数据层增强回归测试（任务 A，12-11）
+"""eypai 数据层增强回归测试
 
 覆盖：ext_json 存取 / get_ext 最新日 / leaders_full 全字段 /
 sync_ext 离线 fixture（monkeypatch _get，不联网）/ eypai_daily 迁移幂等。
@@ -145,9 +145,3 @@ def test_migration_idempotent():
     c.close()
 
 
-if __name__ == '__main__':
-    fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
-    for fn in fns:
-        fn()
-        print('ok', fn.__name__)
-    print(f'{len(fns)} cases passed')

@@ -161,11 +161,4 @@ def test_normalize_splits_board_aware():
     assert out4[0]['close'] == 10, out4[0]
 
 
-if __name__ == '__main__':
-    n = 0
-    for name, fn in sorted(globals().items()):
-        if name.startswith('test_') and callable(fn):
-            fn()
-            n += 1
-            print('PASS', name)
-    print(f'\n{n} 个用例全部通过')
+

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v2.3 四项失真修复回归测试（合并 WorkBuddy 云端评审 P0-15/16/17 + P1-2）
+"""四项失真修复回归测试
 
 跑法：python -m pytest tests/test_v23.py -q
 """
@@ -25,7 +25,7 @@ def _base(**kw):
     return f
 
 
-# ---------- P0-15 红柱衰减扣分 ----------
+# ---------- 红柱衰减扣分 ----------
 
 def test_momentum_decay_penalty_30():
     f = _base(macd_hist=0.4, hist_prev=1.0, hist_expand=False)  # 缩 60%
@@ -45,7 +45,7 @@ def test_momentum_no_penalty_when_expand():
     assert d['momentum_decay_pen'] == 0.0
 
 
-# ---------- P0-16 弱势缩量回踩 +3 ----------
+# ---------- 弱势缩量回踩 +3 ----------
 
 def test_weak_volume_pullback_plus3():
     f = _base(vol_ratio=0.7, ma_bull=False, ma5=9.6, ma10=9.7, ma20=9.9,
@@ -62,7 +62,7 @@ def test_weak_volume_not_given_when_below_ma20():
     assert d['volume'] == 0.0
 
 
-# ---------- P0-17 新鲜压力位封顶止盈 ----------
+# ---------- 新鲜压力位封顶止盈 ----------
 
 def test_fresh_resistance_caps_tp1():
     f = _base(hi20_fresh=True, hi20=10.2, close=9.5)
@@ -77,7 +77,7 @@ def test_no_fresh_no_cap():
     assert z['tp1'] > 9.5 * 1.08  # 正常锚点应高于 +8%
 
 
-# ---------- P1-2 位置维互斥修复 ----------
+# ---------- 位置维互斥修复 ----------
 
 def test_position_prox_from_ma20_when_pulled_back():
     # 回踩到 MA20 附近（距 MA20 1%），远离 20 日高（距 10%）→ 应拿贴近分，来源 MA20

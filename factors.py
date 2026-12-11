@@ -18,15 +18,11 @@ LOG = lambda msg: None
 
 _RS_CACHE = {'key': None, 'data': {}, 'sorted': None, 'lock': threading.Lock()}
 
-# v3 审计修（RS 可复现）：RS 全域原为「本地 kline 里 ≥125 根的票」——随库积累漂移，
-# 新实例与老实例百分位不同 → 满仓/轻仓漂移。改为随部署包发布的固定清单 rs_universe.txt，
-# 任何实例都在同一清单上算百分位。清单缺失/空时回退旧行为（向后兼容）。
+# RS 全域用随部署包发布的固定清单 rs_universe.txt，任何实例在同一清单上算百分位；清单缺失/空时回退本地库。
 _RS_UNIVERSE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rs_universe.txt')
 _RS_UNI_CACHE = {'codes': None}
 
-# RS 固定基准分布（专家团移植）：随部署包分发，替代「本地库恰好有多少只长历史K线」作为评级分母。
-# 新部署空库只有几十只票时，同样超额收益会被算到 86 分位，老库 354 只只有 60 分位，
-# 造成「本地满仓 / 线上轻仓」的口径漂移。固定基准保证同日同票任何实例评级一致。
+# RS 固定基准分布：随部署包分发，保证同日同票任何实例评级一致。
 _BASELINE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rs_baseline.json')
 _RS_BASELINE = None
 _RS_BASELINE_TRIED = False

@@ -1,21 +1,5 @@
 # -*- coding: utf-8 -*-
-"""数据层 v2：新浪日K + 东财/腾讯补当日 bar + 复权口径统一 + 超时保护 + 拆分检测
-
-v1 的问题（评估报告 P0-7 / 工程 P0）
-1. 每次同步都先拉全量历史（000001 = 8490 行/1.4s）再本地过滤；重复跑批全部重拉
-2. 东财兜底用 adjust=''（不复权）塞进前复权历史，且成交量单位「手」当「股」；
-3. patch_today_from_spot 只看 hour>=15、不判交易日、不看快照新鲜度 → 周末/节假日会写假 bar，
-   而 sync_code 只插 date>last，假 bar 永不修正
-4. ETF 用不复权源 → 588710 三合一拆分后 hi250/pos/atr 全错
-5. 所有 akshare 调用无超时，任一挂死会让 /api/run 永久 "已在跑"
-
-v2 做法
-- sync_code：`last == 今日` 直接返回（省掉绝大多数重复请求）；抓取后统一归一化拆分跳变；
-  当日 bar 用 `INSERT OR REPLACE` 覆盖最近 10 个交易日，使合成/兜底 bar 次日必被真实 bar 覆盖
-- 补 bar：交易日 + 快照时间 ≥15:00 双校验，写入 is_synthetic=1
-- 归一化：检测单日 |涨跌|>30% 且比例接近 1/2、1/3、2/3… 的拆分日，向前缩放价格、反向缩放成交量
-- 超时：_call(fn, timeout) 包一层，超时抛异常而不是无限等
-"""
+"""数据层：新浪日K + 东财/腾讯补当日 bar + 复权口径统一 + 超时保护 + 拆分检测"""
 import datetime
 import threading
 
@@ -106,8 +90,6 @@ def _call(fn, timeout=25, *a, **kw):
 def is_trading_day(d):
     """交易日判断：统一委托 quantdb.is_trading_day（含 2026 农历/调休休市日）。
 
-    v3 审计修（P2-5）：旧版本自带一套只含固定公历假日的日历，与 quantdb 版对同一天
-    给出相反答案（农历假日这里算交易日、那边算休市）→ backfill/patch/东财兜底空跑。
     """
     if isinstance(d, str):
         try:
@@ -161,8 +143,7 @@ def normalize_splits(rows, code=None):
                 row[k] = round(row[k] * fac, 4)
         if row.get('volume'):
             row['volume'] = row['volume'] / fac
-        # v3 审计修（P2-4）：成交额是换手金额、拆分下为不变量，不应随 fac 缩放；
-        # 旧版连 amount 一起除会虚高历史成交额，污染 screen_amount_min 过滤与量能口径。
+        # 成交额是换手金额、拆分下为不变量，不随 fac 缩放。
     return out
 
 
@@ -333,7 +314,6 @@ def sync_code(db, code, category='stock', full=False, timeout=30):
     if category != 'etf' and (not last or last < today) and is_trading_day(today):
         try:
             import akshare as ak
-            # v3 审计修（P2-18）：旧版硬编码 '20260101'，跨年时新票漏历史。改为动态取两年前。
             start = (last or (datetime.date.today() - datetime.timedelta(days=730)).strftime('%Y%m%d'))
             df = _call(ak.stock_zh_a_hist, timeout, symbol=code, period='daily',
                        start_date=start.replace('-', ''), end_date=today.replace('-', ''), adjust='qfq')
@@ -392,7 +372,7 @@ def sync_rs_universe(db, timeout=20, workers=8):
 
 
 def backfill_watch(db, timeout=20):
-    """关注池当日K线回填（老大 12-09 体检红灯案）：
+    """关注池当日K线回填：
     关注池 = codes ∪ 最新筛选 ∪ 近10日结论；缺当日 bar 的标的先拉新浪真实部分bar
     （ETF 走 fund_etf_hist_sina），失败则盘中用快照合成。返回回填只数。"""
     import quantdb as qdb
@@ -409,8 +389,6 @@ def backfill_watch(db, timeout=20):
     for c in sorted(watch):
         if lt and qdb.is_bar_final(db, c, lt):
             continue
-        # v3 审计修（P2-6）：旧前缀集 ('58','56','15','18') 与模块顶 ETF_PREFIX 不一致，
-        # 50/51/52/16 开头的 ETF 被当个股拉失败；'18' 根本不是 ETF 前缀。
         cat = 'etf' if c.startswith(ETF_PREFIX) else 'stock'
         try:
             rows = fetch_kline_sina(c, category=cat, timeout=timeout)
@@ -569,8 +547,7 @@ def finalize_today_from_tencent(db, force=False):
     if not force:
         if not is_trading_day(today) or (now.hour, now.minute) < (15, 5):
             return 0
-    # v3 修 P0-9：原 codes 取自「今天已有 bar 的代码」，15:05 时新浪尚未更新当日行 → 空集，
-    # 定稿永远空转、最终落到快照合成 bar。改为关注池 ∪ 最新榜单 ∪ 模拟持仓 ∪ 真实持仓。
+    # codes = 关注池 ∪ 最新榜单 ∪ 模拟持仓 ∪ 真实持仓。
     codes = set()
     for _sql in ('SELECT code FROM codes', 'SELECT code FROM sim_pos',
                  'SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks)'):
@@ -583,8 +560,7 @@ def finalize_today_from_tencent(db, force=False):
         codes |= {x.strip() for x in str(_raw).replace('，', ',').split(',') if x.strip()}
     except Exception:
         pass
-    # v3 审计修（P1-1）：旧过滤只留 00/60/30/68，把 ETF（588710 等 5xx）与北交所排除在
-    # 定稿之外 → ETF 当日 bar 每次盘后批必然走不到腾讯定稿。改为全量 6 位码 + market_prefix。
+    # 全量 6 位码 + market_prefix（含 ETF 与北交所）。
     codes = sorted(c for c in codes if c and len(c) == 6 and c.isdigit())
     if not codes:
         return 0
@@ -619,8 +595,7 @@ def finalize_today_from_tencent(db, force=False):
                 if amt:
                     sets += ',amount=?'
                     args.append(amt)
-                # v3 审计修（P1-1）：旧实现只 UPDATE——当日行缺失（回填失败/spot 为空）时命中 0 行
-                # 静默跳过，定稿空转。改为 INSERT ON CONFLICT，缺失行直接插入。
+                # INSERT ON CONFLICT：当日行缺失时直接插入。
                 # 注意 INSERT 列序与 UPDATE SET 序不同：插入值按 (code,date,OHLC,syn,ts[,vol][,amt]) 排。
                 ins_cols = 'code,date,open,high,low,close,is_synthetic,synced_at'
                 ins_ph = '?,?,?,?,?,?,0,?'
@@ -649,7 +624,7 @@ _SNAP_MAP_CACHE = {'ts': 0.0, 'map': None}
 
 
 def spot_map_cached(db, ttl=60):
-    """全市场快照的进程内缓存读取（v4/A4）：竞价/再评估/重筛共用，避免一次页面加载拉两遍全市场。
+    """全市场快照的进程内缓存读取：竞价/再评估/重筛共用，避免一次页面加载拉两遍全市场。
 
     读 spot 表（刚被 spot_snapshot 刷过）；表内无数据或过期则现拉一次。返回 {code:{price,pct,amount}}。
     """
@@ -657,8 +632,7 @@ def spot_map_cached(db, ttl=60):
     c = _SNAP_MAP_CACHE
     if c['map'] and (_t.time() - c['ts']) < ttl:
         return c['map']
-    # v3 审计修（P2-7）：读表前校验 spot 新鲜度——表非空但陈旧（隔夜数据）时不能当新鲜返回。
-    # 数据日须等于「当前应存在的最近交易日」，且写入时钟须在今日。
+    # 读表前校验 spot 新鲜度：数据日须等于当前应存在的最近交易日，且写入时钟须在今日。
     rows = []
     try:
         _fr = db.execute('SELECT MAX(ts) ts, MAX(data_date) dd FROM spot').fetchone()
@@ -689,8 +663,7 @@ def spot_map_cached(db, ttl=60):
 
 
 def _snap_tag():
-    """快照时段标签：同一交易日 + 同一时段才可复用（v4/P2-5：凌晨隔夜快照
-    不能在开盘后被当作新鲜数据；跨时段必须强制刷新）"""
+    """快照时段标签：同一交易日 + 同一时段才可复用，跨时段强制刷新"""
     now = datetime.datetime.now()
     h = now.hour
     sess = 'pre' if h < 9 else 'am' if h < 11 else 'noon' if h < 13 else 'pm' if h < 15 else 'night'

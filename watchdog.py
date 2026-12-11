@@ -1,17 +1,5 @@
 # -*- coding: utf-8 -*-
-"""QuantDesk 看门狗（2026-12-10 老大钦定）
-
-背景：py_mini_racer（akshare 底层 JS 引擎）已随机崩溃服务进程两次
-（12-09 盘中强刷再评估、12-10 盘中重筛拉快照）。原生层段错误 try/except
-兜不住，整个 Flask 进程被带崩，前端表现为 "Failed to fetch"。
-
-做法：独立进程每 2 分钟检查一次 /healthz；连续不可达且确认没有 app.py
-进程存活时，自动用 pythonw 重新拉起服务。启动宽限靠"先睡再查 + 进程检查"
-双保险，避免与服务启动脚本重复拉起。
-
-由 start_quantdesk.ps1 后台启动；`start_quantdesk.bat -stop` 会连它一起停
-（先停看门狗再停服务，防止停止过程中被复活）。日志：data/watchdog.log
-"""
+"""QuantDesk 看门狗：定时检查 /healthz，服务不可达且无进程时自动拉起"""
 import datetime
 import os
 import subprocess
@@ -62,8 +50,7 @@ def service_proc_alive():
 
 
 def start_service():
-    # v3 审计修（P2-12）：① data/ 不存在时 open 抛异常且无 try → 看门狗主循环崩溃失去守护；
-    # ② 'w' 模式每次自动拉起都清空 stdout/stderr，崩溃现场被抹掉。改 makedirs + 'a' 追加。
+    # 日志用追加模式（保留崩溃现场），data/ 目录先创建。
     py = sys.executable
     pyw = py[:-len('python.exe')] + 'pythonw.exe' if py.lower().endswith('python.exe') else py
     if not os.path.exists(pyw):
@@ -93,7 +80,7 @@ def main():
         try:
             start_service()
         except Exception as e:
-            log('自动拉起失败: %s' % str(e)[:120])
+            log('自动拉起失败: %s' % str(e))
 
 
 if __name__ == '__main__':

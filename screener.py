@@ -1,21 +1,5 @@
 # -*- coding: utf-8 -*-
-"""全市场筛选 v2：快照预筛 → 并发补K线 → 四维打分 + 因子 → topN
-
-v1 的问题
-- `screen_top_n` 被硬编码 min(...,10)，用户设置更大值被静默忽略
-- 每个候选 3~6 次 get_setting（300 候选 ≈ 1500 次小查询）
-- 榜单按「未加因子」的原始分排序，与最终色级口径不同（筛选榜第 1 ≠ 盘后结论第 1）
-- `_sync_one` 每只都拉全量历史（现已由 datalayer.sync_code 的"今日已同步则跳过"优化）
-v2
-- 设置一次性读入
-- 排序用 score_raw（与盘后四色定档同口径；v2.2 修：旧按 score_adj 会出现名次颠倒），
-  score_adj 仍单独返回供展示
-- 返回里带 action/rr，前端可直接显示"现在买/等回踩"
-watchpool（专家团移植）
-- screen() 新增 mode='main'|'watchpool' 参数（默认 'main'，行为与旧版完全一致）。
-  'watchpool' 蓄势池：与主榜互斥，过滤块照抄专家团 screener.py——
-  非 big_day_20（未启动≥5%大阳）+ close≥ma20 + 温和量能带 + pos_in_60d 中低位 + score_raw 门槛。
-"""
+"""全市场筛选：快照预筛 → 并发补K线 → 四维打分 + 因子 → topN；另有 watchpool 蓄势池模式（与主榜互斥）"""
 from concurrent.futures import ThreadPoolExecutor
 
 import engine
@@ -89,11 +73,7 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
     tp_score_min = qdb.get_number(db, 'tp_score_min', 62.0)     # 趋势池技术面门槛
     tp_pos60_min = qdb.get_number(db, 'tp_pos60_min', 0.85)     # 趋势池：60日位置下限（高位慢牛）
     lt = qdb.latest_trade_date(db)
-    # v3.2（12-10 老大钦定）：盘中放宽滞后门槛。
-    # 旧逻辑「最新bar != latest_trade_date 即剔除」在盘中早期会把大票成批剔掉：
-    # latest_trade_date 只要任意一只票有今日合成bar就跳到今日，而多数票还没同步到
-    # 今日bar（中科曙光案例：12-09 bar 是有效评分基准却被当滞后剔除，榜单换血）。
-    # 新逻辑：盘中以「上一交易日」为最低有效基准，最新bar比它旧才算真滞后；
+    # 盘中放宽滞后门槛：盘中以「上一交易日」为最低有效基准，最新bar比它旧才算真滞后；
     # 收盘后（今日bar定稿）行为不变。
     min_valid = lt
     try:
@@ -119,11 +99,7 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
             f = engine.compute_features(kl)
             if not f:
                 continue
-            # v3 修 P0-6：盘中当根 bar 未走完，vol_ratio=至今量/前5日全天均量 会系统性偏低
-            # （10:00 约 0.15），导致量能维与「共振」在盘中集体失真 → 按时段进度归一。
-            # v4 修（D1）：归一窗口从「再评估时段(9:30起)」扩到 9:25–15:00——竞价尾段
-            # （9:25–9:30）跑重筛时旧版不归一，量能维集体偏低；曲线 9:30 才起算，
-            # 之前给 2% 下限（竞价额约占全天 1~2%，归一后 vr≈0.5~1 合理）。
+            # 盘中 vol_ratio 按时段进度归一（窗口 9:25–15:00，9:30 前给 2% 下限）。
             try:
                 import datetime as _dt
                 import reassess as _rs
@@ -215,7 +191,7 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
             z = f['zones']
             scored.append(dict(
                 code=c['code'], name=c['name'],
-                # 盘中口径（老大 12-09）：涨幅/现价用实时 spot，不用昨日日K的 pct_chg
+                # 盘中口径：涨幅/现价用实时 spot，不用昨日日K的 pct_chg
                 pct=(c['pct'] if c['pct'] is not None else f['pct_chg']),
                 price=c['price'], amount=c['amount'],
                 score=f['score_raw'], score_raw=f['score_raw'], score_adj=score_adj,

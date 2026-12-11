@@ -169,11 +169,3 @@ def test_new_params_default_keep_old_behavior():
     assert r2['verdict'] == '轻仓尝试' and r2['tag'] == 'zone_weak'
 
 
-if __name__ == '__main__':
-    n = 0
-    for name, fn in sorted(globals().items()):
-        if name.startswith('test_') and callable(fn):
-            fn()
-            n += 1
-            print('PASS', name)
-    print(f'\n{n} 个用例全部通过')
