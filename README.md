@@ -51,27 +51,27 @@
 | 维护 CLI | `maintain.py` | `check / fix-etf / rebuild-ledger / vacuum / prune-kline / backup` |
 | 前端 | `static/index.html` | 单文件：7+1 页签（含 📋 数据质量）、全局转义、统一请求、单一轮询 |
 
-## 价位线口径（v2）
+## 价位线口径（v3，与 engine.price_zones 一致）
 
 ```
 N   = max(ATR20, 现价×1.5%)
-止损 sl = max(MA20×0.99, 现价−1.6N)，再封顶 −8%、下限 −3%
-止盈 tp1 = max(现价+2.4N, 现价×1.06, 20日高×1.01)，封顶 +30%
+止损 sl = 现价 − clamp(1.6×ATR20, 3%, 8%)        # ATR 驱动，封顶 −8% 下限 −3%
+止盈 tp1 = max(现价+2.4N, 现价×1.06, 20日高×1.01)，封顶 close+6N、+30%；新鲜压力位时 ≤ 现价×1.08
 　　 tp2 = max(现价+4N, tp1×1.10, 60日高)，封顶 +60%
 买区 buy_hi = 现价×1.005
-　　 buy_lo = max(MA10, 现价−1.2N, 现价×0.96)     # 回踩不深于 −4%
-赔率 rr_now  = (tp1−现价)/(现价−sl)                # 现价入场
+　　 buy_lo = max(MA10, 现价−1.2N, 现价×0.96, sl×1.005)，且下沿距止损 ≥ 1×ATR
+赔率 rr_now  = (tp1−现价)/(现价−sl)                # 现价入场，封顶 20
 　　 rr_zone = (tp1−buy_lo)/(buy_lo−sl)            # 回踩入场
-操作 action = 现价可买(rr_now≥1.4) / 等回踩 x 再买(rr_zone≥1.4) / 不参与
+操作 action = 现价可买(rr_now≥2.0) / 等回踩再买(rr_zone≥2.0) / 不参与
 ```
 
-## 四色结论规则（设置页可调）
+## 四色结论规则（阈值一律读 settings，单一真值）
 
-- 🟢 **满仓猛干**：`score_raw ≥ 80` 且 basalt 乐观 且 信心 ≥ 70 且 风险 ≤ 0.55 且 **现价赔率 ≥ 1.4** 且 **大盘因子 > −6**
-- 🟡 **轻仓尝试**：basalt 乐观 或 `score_raw ≥ 60`，且（现价赔率 ≥ 0.9 或 回踩赔率 ≥ 1.4）
+- 🟢 **满仓猛干**：机器档位上限 ≥85（三条共振全中且60日位置<70%、RSI6<80）且 `score_raw ≥ thr_full_score` 且 basalt 乐观 且 信心 ≥ thr_full_conf 且 风险 ≤ 0.55 且 **现价赔率 ≥ thr_full_rr** 且 **大盘因子 > −6**；另需过 full_gates（档位+大盘+不过热+市场温度≥50）
+- 🟡 **轻仓尝试**：`score_raw ≥ thr_light_score` 且（现价赔率 ≥ thr_light_rr 或 回踩赔率 ≥ RR_ZONE_ACTION=2.0）——**不依赖 LLM 观点**（v4/B2）
 - ⚪ **观望**：其余
 - 🔴 **立即止损**：持仓（设置 holdings ∪ 模拟盘持仓）跌破止损线
-- 过热降级：RSI6≥85 / 60日位置≥95% / 20日涨≥25% → 满仓降轻仓（会写入 rationale 并从 features 可查）
+- 过热降级：RSI6≥80 / 60日位置≥95% / 20日涨≥25% → 买入档降观望（is_overheat 唯一口径）
 
 > 阈值吃的是 `score_raw`（四维原始分 0~100）。大盘/行业/RS 因子只做展示与"大盘否决"，不再整体平移阈值——否则大盘一强，满仓数量会随情绪膨胀。
 
