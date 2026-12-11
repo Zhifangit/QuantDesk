@@ -881,9 +881,16 @@ async function openDetail(code) {
     let wpName = '';
     try { const wp = await api('/api/watchpool'); wpName = ([...((wp||{}).rows||[]), ...((wp||{}).trend_rows||[])].find(x=>x.code===code)||{}).name || ''; } catch (e) {}
     ov = { name: wpName || code, level: '', score_raw: f.score_raw, score_detail: f.score_detail,
+           score_adj: f.score_raw, _fb: true,
            buy_lo: f.zones && f.zones.buy_lo, buy_hi: f.zones && f.zones.buy_hi,
            tp1: f.zones && f.zones.tp1, sl: f.zones && f.zones.sl,
            rr_now: f.zones && f.zones.rr_now, rr_zone: f.zones && f.zones.rr_zone, action: f.zones && f.zones.action };
+    // 机器口径终评（预备池无 LLM：满仓不可能，只看分数闸+赔率闸）
+    try {
+      const T2 = await api('/api/settings') || {};
+      const tLS = num(T2.thr_light_score ?? 65), tLR = num(T2.thr_light_rr ?? 0.9);
+      ov.level = (num(f.score_raw) >= tLS && ((f.zones && num(f.zones.rr_now)) >= tLR || (f.zones && num(f.zones.rr_zone)) >= 2.0)) ? '轻仓尝试' : '观望';
+    } catch (e) { ov.level = '观望'; }
   }
   const nm = (ov?.name && ov.name.trim()) ? ov.name : ((pick?.name && pick.name.trim()) ? pick.name : code);
   const col = COLORS[ov?.level]||'#666';
