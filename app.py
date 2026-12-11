@@ -1238,12 +1238,12 @@ def rescreen_api(refresh: int = 0):
 
 @app.get('/api/concepts')
 def concepts_api(refresh: int = 0):
-    """概念标签：同花顺概念成分（refresh=1 时同步，约 1~4 分钟）"""
+    """概念标签：同花顺概念成分（refresh=1 热概念同步约 1~4 分钟；refresh=2 全量铺底约 20~40 分钟）"""
     with qdb.db_ctx() as db:
         if refresh:
             try:
                 import concept_sync
-                n_c, n_r = concept_sync.sync(db)
+                n_c, n_r = concept_sync.sync(db, full=(refresh >= 2))
             except Exception as e:
                 return JSONResponse(dict(ok=False, err=str(e)[:200]), status_code=500)
             return JSONResponse(dict(ok=True, concepts=n_c, rows=n_r))
