@@ -16,6 +16,8 @@
   --danger-bg:rgba(248,113,113,.12); --danger-fg:#f87171;
   --warn-bg:rgba(251,191,36,.12); --warn-fg:#fbbf24;
   --info-bg:rgba(96,165,250,.12); --info-fg:#60a5fa;
+  --success-bg:rgba(74,222,128,.12); --success-fg:#4ade80;
+  --acc-soft:rgba(0,113,227,.10); --accent-solid:#0071E3; --on-accent:#FFFFFF;
   --shadow:0 8px 32px rgba(0,0,0,.12);   /* 仅浮层：弹窗/下拉 */
 }
 html[data-theme="dark"] {
@@ -186,11 +188,13 @@ html[data-theme="dark"] .why { color:var(--sub); }
   </div>
 </div>
 <script>
-const COLORS = {'满仓猛干':'#16a34a','轻仓尝试':'#d97706','观望':'#64748b','立即止损':'#dc2626'};
-const AUC_COLORS = {'出手':'#16a34a','谨慎出手':'#d97706','观望':'#64748b','无数据':'#cbd5e1','异常':'#dc2626'};
+const COLORS = {'满仓猛干':V("--dn"),'轻仓尝试':V("--warn"),'观望':V("--sub"),'立即止损':V("--up")};
+const AUC_COLORS = {'出手':V("--dn"),'谨慎出手':V("--warn"),'观望':V("--sub"),'无数据':V("--line2"),'异常':V("--up")};
 let OVERVIEW = null, chart = null, pollTimer = null, ERR_T = null, ERR_LAST = '';
 
 function esc(s) { return String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+const _cs = (k) => getComputedStyle(document.documentElement).getPropertyValue(k).trim();
+const V = (k) => { const v = _cs(k); return v || ({'--up':'#dc2626','--dn':'#16a34a'}[k]||'#888'); };
 function jsq(s) { return String(s==null?'':s).replace(/\\/g,'\\\\').replace(/'/g,"\\'"); }
 function showErr(msg) {
   msg = String(msg==null?'':msg) || '未知错误';
@@ -287,7 +291,7 @@ async function loadAuction(force) {
     return;
   }
   if (!d.rows || !d.rows.length) {
-    const w = (d.window_ok === false) ? `<div style="background:#fee2e2;border:1px solid #fca5a5;color:#991b1b;border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:13px;font-weight:600">⛔ ${esc(d.window_msg||'当前不在竞价可交易时段')}</div>` : '';
+    const w = (d.window_ok === false) ? `<div style="background:V("--danger-bg");border:1px solid V("--danger-fg");color:V("--danger");border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:13px;font-weight:600">⛔ ${esc(d.window_msg||'当前不在竞价可交易时段')}</div>` : '';
     el.innerHTML = w + `<div class="toolbar"><button class="btn" onclick="loadAuction(true)">🕘 验真竞价</button>
       <span style="margin-left:10px">今日尚未拉取 · 9:25后点按钮拉取（约20秒） · 对象：自选+最新筛选的满仓/轻仓标的 · 规则：回踩进买区且上涨+上半部 → 出手；高开≥2%已越买区上沿，放量最多「谨慎出手」、缩量/越7%不追</span></div>`;
     return;
@@ -295,7 +299,7 @@ async function loadAuction(force) {
   const win = (d.window_ok === false);
   const se = d.sentiment || {};
   let html = '';
-  if (win) html += `<div style="background:#fee2e2;border:1px solid #fca5a5;color:#991b1b;border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:13px;font-weight:600">⛔ ${esc(d.window_msg||'当前不在竞价可交易时段')}</div>`;
+  if (win) html += `<div style="background:V("--danger-bg");border:1px solid V("--danger-fg");color:V("--danger");border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:13px;font-weight:600">⛔ ${esc(d.window_msg||'当前不在竞价可交易时段')}</div>`;
   html += `<div class="toolbar"><button class="btn" onclick="loadAuction(true)">🕘 ${d.cached?'重新验真':'验真竞价'}</button> <span style="margin-left:10px">🕐 数据时点 ${esc(d.now||'')}${d.cached?'（今日缓存）':''} · 对象：自选+最新筛选的满仓/轻仓标的 · 大盘情绪: 涨${se.up!=null?num(se.up):'?'}/跌${se.down!=null?num(se.down):'?'}，近跌停${se.limit_down!=null?num(se.limit_down):'?'}家 → <b>${esc(se.mood||'?')}</b> · 规则：高开2%~7%且放量，或回踩进买区 → 出手</span></div>
   <table><tr><th>标的</th><th>结论</th><th>前收</th><th>竞价价</th><th>竞价涨幅</th><th>竞价量/前日竞价额</th><th>判定</th><th>说明</th></tr>`;
   for (const r of d.rows) {
@@ -303,12 +307,12 @@ async function loadAuction(force) {
     const gapN = r.gap_pct!=null ? Number(r.gap_pct) : null;
     const gap = gapN!=null && isFinite(gapN) ? `<span class="${gapN>=0?'up':'dn'}">${gapN>=0?'+':''}${fmt(gapN)}%</span>` : '—';
     const vr = (!win && r.vol_ratio!=null) ? fmt(r.vol_ratio) + '%' : '—';
-    html += `<tr><td><b>${esc(nm)}</b> <span style="color:#6b7280;font-size:11px">${esc(r.code)}</span><br><span style="font-size:11px;color:#6b7280">信号日 ${esc(r.sig_date||'')}</span></td>
-      <td style="color:${COLORS[r.level]||'#666'};font-weight:700">${esc(r.level||'')}</td>
+    html += `<tr><td><b>${esc(nm)}</b> <span style="color:V("--sub");font-size:11px">${esc(r.code)}</span><br><span style="font-size:11px;color:V("--sub")">信号日 ${esc(r.sig_date||'')}</span></td>
+      <td style="color:${COLORS[r.level]||V('--sub')};font-weight:700">${esc(r.level||'')}</td>
       <td>${fmt(r.prev_close)}</td><td><b>${fmt(r.auction_px)}</b></td><td>${gap}</td>
       <td>${vr}</td>
-      <td style="background:${AUC_COLORS[r.verdict]||'#666'};color:#fff;border-radius:8px;padding:4px 14px;font-weight:800;font-size:15px;opacity:${win?'.45':'1'}">${esc(r.verdict||'')}</td>
-      <td style="font-size:12px;color:#374151">${esc(r.note||'')}</td></tr>`;
+      <td style="background:${AUC_COLORS[r.verdict]||V('--sub')};color:${V("--on-accent")};border-radius:8px;padding:4px 14px;font-weight:800;font-size:15px;opacity:${win?'.45':'1'}">${esc(r.verdict||'')}</td>
+      <td style="font-size:12px;color:V("--txt")">${esc(r.note||'')}</td></tr>`;
   }
   el.innerHTML = html + '</table>';
 }
@@ -326,7 +330,7 @@ async function loadReassess(force) {
   }
   _reBusy = false;
   if (!d.rows || !d.rows.length) {
-    const w = (d.window_ok === false) ? `<div style="background:#fee2e2;border:1px solid #fca5a5;color:#991b1b;border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:13px;font-weight:600">⛔ ${esc(d.window_msg||'当前不在再评估可交易时段')}</div>` : '';
+    const w = (d.window_ok === false) ? `<div style="background:V("--danger-bg");border:1px solid V("--danger-fg");color:V("--danger");border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:13px;font-weight:600">⛔ ${esc(d.window_msg||'当前不在再评估可交易时段')}</div>` : '';
     el.innerHTML = w + `<div class="toolbar"><button class="btn" onclick="loadReassess(true)">🕐 盘中重估</button>
       <span style="margin-left:10px">今日尚未评估 · 点按钮拉取现价评估（约20秒） · 对象：自选+筛选的全部标的 · 规则见悬停</span></div>`;
     return;
@@ -334,7 +338,7 @@ async function loadReassess(force) {
   const RE_COLORS = null; // 已改四色：直接用 COLORS[verdict]（老大 12-09）
   const win = (d.window_ok === false);
   let html = '';
-  if (win) html += `<div style="background:#fee2e2;border:1px solid #fca5a5;color:#991b1b;border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:13px;font-weight:600">⛔ ${esc(d.window_msg||'当前不在再评估可交易时段')}</div>`;
+  if (win) html += `<div style="background:V("--danger-bg");border:1px solid V("--danger-fg");color:V("--danger");border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:13px;font-weight:600">⛔ ${esc(d.window_msg||'当前不在再评估可交易时段')}</div>`;
   html += `<div class="toolbar"><button class="btn" onclick="loadReassess(true)">🕐 ${d.cached?'重新评估':'盘中重估'}</button> <span style="margin-left:10px">🕐 数据时点 ${esc(d.at||'')}${d.cached?'（今日缓存）':''} · 现价实时评估 · 对象：自选+筛选的全部标的 · <span title="破损=立即止损 / 买区内上半部且上涨企稳=满仓确认 / 买区内未确认=轻仓低吸 / 越买区上沿=追高封顶轻仓 / 买区下方=观望 / 观望票买区上半部企稳=升级轻仓">规则见悬停</span></span></div>
   <table><tr><th>标的</th><th>原结论</th><th>现价</th><th>再评估</th><th>依据</th></tr>`;
   for (const r of (d.rows||[])) {
@@ -348,11 +352,11 @@ async function loadReassess(force) {
     } else if (isFinite(cpx) && cpx && isFinite(ppx) && ppx) {
       cchg = `<span class="${cpx>=ppx?'up':'dn'}">${((cpx/ppx-1)*100>=0?'+':'')}${((cpx/ppx-1)*100).toFixed(2)}%</span>`;
     }
-    html += `<tr><td><b>${esc(r.name)}</b> <span style="color:#6b7280;font-size:11px">${esc(r.code)}</span><br><span style="font-size:11px;color:#6b7280">信号日 ${esc(r.sig_date||'')} 买区${fmt(r.buy_lo)}~${fmt(r.buy_hi)} 止损${fmt(r.sl)}</span></td>
-      <td style="color:${COLORS[r.level]||'#666'};font-weight:700">${esc(r.level||'')}</td>
+    html += `<tr><td><b>${esc(r.name)}</b> <span style="color:V("--sub");font-size:11px">${esc(r.code)}</span><br><span style="font-size:11px;color:V("--sub")">信号日 ${esc(r.sig_date||'')} 买区${fmt(r.buy_lo)}~${fmt(r.buy_hi)} 止损${fmt(r.sl)}</span></td>
+      <td style="color:${COLORS[r.level]||V('--sub')};font-weight:700">${esc(r.level||'')}</td>
       <td><b>${fmt(r.cur_px)}</b><br>${cchg}</td>
-      <td style="background:${COLORS[r.verdict]||'#94a3b8'};color:#fff;border-radius:8px;padding:4px 14px;font-weight:800;font-size:15px;opacity:${win?'.45':'1'}">${esc(r.verdict||'')}</td>
-      <td style="font-size:12px;color:#374151">${esc(r.note||'')}</td></tr>`;
+      <td style="background:${COLORS[r.verdict]||V("--dim")};color:${V("--on-accent")};border-radius:8px;padding:4px 14px;font-weight:800;font-size:15px;opacity:${win?'.45':'1'}">${esc(r.verdict||'')}</td>
+      <td style="font-size:12px;color:V("--txt")">${esc(r.note||'')}</td></tr>`;
   }
   el.innerHTML = html + '</table>' + rescreenBox();
   loadRescreen(false);
@@ -367,11 +371,11 @@ function posChip(r) {
   /* 老大 12-09：重筛表加现价位置列——区内绿(带位置%)/高于或低于买区黄/破位红 */
   const px = Number(r.px), lo = Number(r.buy_lo), hi = Number(r.buy_hi), sl = Number(r.sl);
   if (!isFinite(px) || !isFinite(lo) || !isFinite(hi)) return '—';
-  const chip = (t, c) => `<span style="background:${c};color:#fff;border-radius:6px;padding:2px 8px;font-size:11px;font-weight:700;white-space:nowrap">${t}</span>`;
-  if (isFinite(sl) && px <= sl) return chip('已破位', '#dc2626');
-  if (px >= hi) return chip('高于买区', '#d97706');
-  if (px >= lo) { const p = hi > lo ? Math.round((px - lo) / (hi - lo) * 100) : 100; return chip(`区内${p}%`, '#16a34a'); }
-  return chip('低于买区', '#d97706');
+  const chip = (t, c) => `<span style="background:${c};color:${V("--on-accent")};border-radius:6px;padding:2px 8px;font-size:11px;font-weight:700;white-space:nowrap">${t}</span>`;
+  if (isFinite(sl) && px <= sl) return chip('已破位', V("--up"));
+  if (px >= hi) return chip('高于买区', V("--warn"));
+  if (px >= lo) { const p = hi > lo ? Math.round((px - lo) / (hi - lo) * 100) : 100; return chip(`区内${p}%`, V("--dn")); }
+  return chip('低于买区', V("--warn"));
 }
 
 async function loadWatchpool(force, rescreen) {
@@ -381,7 +385,7 @@ async function loadWatchpool(force, rescreen) {
     '<b>蓄势</b>=中低位潜伏 / <b>趋势</b>=高位慢牛。仅观察，不构成买入建议。' +
     '<button class="btn" onclick="loadWatchpool(true)" style="margin-left:10px">🔄 刷新</button></div>';
   sec.innerHTML = tb +
-    '<span style="font-size:13px;color:#6b7280">⏳ ' + (rescreen ? '盘中重估两池（实时价+量能+买区判定）...' : (force ? '筛选两池中（约20秒）...' : '读取今日缓存...')) + '</span>';
+    '<span style="font-size:13px;color:V('--sub')">⏳ ' + (rescreen ? '盘中重估两池（实时价+量能+买区判定）...' : (force ? '筛选两池中（约20秒）...' : '读取今日缓存...')) + '</span>';
   let d;
   const q = ['rescreen=1']; if (force) q.push('refresh=1');
   try { d = await api('/api/watchpool' + (q.length ? '?' + q.join('&') : ''), null, 300000); }
@@ -399,18 +403,18 @@ async function loadWatchpool(force, rescreen) {
     for (const r of list) {
       const isTrend = String(r.level || '').indexOf('趋势') >= 0;
       const lv = r.live || {};
-      h += `<tr><td><b style="cursor:pointer" onclick="openDetail('${jsq(r.code)}')" title="点击看K线详情">${esc(r.name)}</b> <span style="color:#6b7280;font-size:11px">${esc(r.code)}</span><span class="kline-link" onclick="event.stopPropagation();openDetail('${jsq(r.code)}')">K线详情</span>${(r.concepts && r.concepts.length) ? `<br><span style="color:#7c3aed;font-size:11px">${esc(r.concepts.join('/'))}</span>` : ''}</td>
-        <td><span style="background:${isTrend ? '#2563eb' : '#16a34a'};color:#fff;border-radius:8px;padding:4px 10px;font-weight:800;font-size:12px">${esc(r.level || '观察')}</span><br><span style="font-size:11px;color:#6b7280">${esc(r.action || '')}</span></td>
+      h += `<tr><td><b style="cursor:pointer" onclick="openDetail('${jsq(r.code)}')" title="点击看K线详情">${esc(r.name)}</b> <span style="color:V("--sub");font-size:11px">${esc(r.code)}</span><span class="kline-link" onclick="event.stopPropagation();openDetail('${jsq(r.code)}')">K线详情</span>${(r.concepts && r.concepts.length) ? `<br><span style="color:V("--acc");font-size:11px">${esc(r.concepts.join('/'))}</span>` : ''}</td>
+        <td><span style="background:${isTrend ? V("--acc") : V("--dn")};color:${V("--on-accent")};border-radius:8px;padding:4px 10px;font-weight:800;font-size:12px">${esc(r.level || '观察')}</span><br><span style="font-size:11px;color:V("--sub")">${esc(r.action || '')}</span></td>
         <td><b>${fmt(r.score, 0)}</b></td>
         <td class="${num(r.pct) >= 0 ? 'up' : 'dn'}"><b>${fmt(r.px)}</b><br>${num(r.pct) >= 0 ? '+' : ''}${num(r.pct)}%</td>
-        ${hasLive ? `<td title="${esc((lv.reasons || []).join('；'))}"><b class="${num(lv.pct) >= 0 ? 'up' : 'dn'}">${fmt(lv.px)}</b> ${num(lv.pct) >= 0 ? '+' : ''}${num(lv.pct)}%<br><span style="background:${lv.level === '满仓猛干' ? '#dc2626' : (lv.level === '轻仓尝试' ? '#d97706' : '#6b7280')};color:#fff;border-radius:8px;padding:2px 8px;font-size:11px;font-weight:700">${esc(lv.level || '—')}</span><br><span style="font-size:11px;color:#6b7280">${esc(lv.action || '')}</span></td>` : ''}
+        ${hasLive ? `<td title="${esc((lv.reasons || []).join('；'))}"><b class="${num(lv.pct) >= 0 ? 'up' : 'dn'}">${fmt(lv.px)}</b> ${num(lv.pct) >= 0 ? '+' : ''}${num(lv.pct)}%<br><span style="background:${lv.level === '满仓猛干' ? V("--up") : (lv.level === '轻仓尝试' ? V("--warn") : V('--sub'))};color:${V("--on-accent")};border-radius:8px;padding:2px 8px;font-size:11px;font-weight:700">${esc(lv.level || '—')}</span><br><span style="font-size:11px;color:V("--sub")">${esc(lv.action || '')}</span></td>` : ''}
         <td style="font-size:12px">量比 ${fmt(r.vol_ratio, 2)}<br>60日位 ${fmt(r.pos60, 0)}%</td>
-        <td style="font-size:12px;color:#374151;max-width:340px;white-space:normal">${esc(r.detail || '—')}</td>
+        <td style="font-size:12px;color:V("--txt");max-width:340px;white-space:normal">${esc(r.detail || '—')}</td>
         <td style="font-size:12px">🟢${fmt(r.buy_lo)}~${fmt(r.buy_hi)}<br>⛔${fmt(r.sl)} 🎯${fmt(r.tp1)}</td></tr>`;
     }
     return h + '</table>';
   };
-  let html = `<div style="font-size:13px;color:#6b7280;margin:6px 0">🕒 ${esc(d.at || '')}${d.cached ? '（今日缓存·150s内缓存）' : ''} · 蓄势 ${rows.length} 只 / 趋势 ${tr.length} 只</div>`;
+  let html = `<div style="font-size:13px;color:V("--sub");margin:6px 0">🕒 ${esc(d.at || '')}${d.cached ? '（今日缓存·150s内缓存）' : ''} · 蓄势 ${rows.length} 只 / 趋势 ${tr.length} 只</div>`;
   html += tbl('🌱 蓄势池', '中低位潜伏：站上MA20 + 温和量能，尚未启动', rows);
   html += tbl('📈 趋势池', '高位慢牛：趋势已成但未出≥5%大阳，与蓄势池互斥', tr);
   sec.innerHTML = tb + html;
@@ -421,7 +425,7 @@ async function loadRescreen(force) {
   const sec = document.getElementById('rescreen-sec');
   if (!sec) return;
   if (_rsLoading) return; _rsLoading = true;
-  sec.innerHTML = '<button class="btn" disabled style="opacity:.6;cursor:wait">⏳ 重筛中，请等待…</button> <span style="font-size:13px;color:#6b7280">' + (force ? '盘中重筛中（并发拉K线+打分，约1~2分钟）...' : '读取今日缓存...') + '</span>';
+  sec.innerHTML = '<button class="btn" disabled style="opacity:.6;cursor:wait">⏳ 重筛中，请等待…</button> <span style="font-size:13px;color:V('--sub')">' + (force ? '盘中重筛中（并发拉K线+打分，约1~2分钟）...' : '读取今日缓存...') + '</span>';
   let d;
   try { d = await api('/api/rescreen' + (force ? '?refresh=1' : ''), null, 300000); }
   catch (e) {
@@ -432,26 +436,26 @@ async function loadRescreen(force) {
   if (tagEl && d.date) tagEl.textContent = `${d.date.replace(/-/g,'').slice(2)}-盘中重筛`;
   if (!d.rows || !d.rows.length) {
     sec.innerHTML = `<button class="btn" onclick="loadRescreen(true)">🔁 盘中重筛</button>
-      <span style="margin-left:10px;font-size:12px;color:#6b7280">今日尚未重筛 · 10:00后点按钮 · 黄色名字 = 与最新筛选榜重复</span>`;
+      <span style="margin-left:10px;font-size:12px;color:V("--sub")">今日尚未重筛 · 10:00后点按钮 · 黄色名字 = 与最新筛选榜重复</span>`;
     return;
   }
-  let html = `<div style="font-size:13px;color:#6b7280;margin:6px 0">🕐 ${esc(d.at||'')}${d.cached?'（今日缓存）':''} · 重复对比基准: ${esc(d.dup_base||'—')} · <button class="btn" onclick="loadRescreen(true)">🔁 重新重筛</button></div>`;
+  let html = `<div style="font-size:13px;color:V("--sub");margin:6px 0">🕐 ${esc(d.at||'')}${d.cached?'（今日缓存）':''} · 重复对比基准: ${esc(d.dup_base||'—')} · <button class="btn" onclick="loadRescreen(true)">🔁 重新重筛</button></div>`;
   html += '<table><tr><th>标的</th><th>结论</th><th>重筛分</th><th>盘中现价/涨幅</th><th>买区/止损/止盈</th><th>现价位置</th><th>依据</th></tr>';
   for (const r of d.rows) {
-    const nmStyle = r.dup ? 'background:#fde047;border-radius:6px;padding:2px 8px' : '';
-    const col = COLORS[r.level]||'#666';
-    html += `<tr><td><b style="${nmStyle}">${esc(r.name)}</b> <span style="color:#6b7280;font-size:11px">${esc(r.code)}</span></td>
-      <td><span style="background:${col};color:#fff;border-radius:8px;padding:4px 12px;font-weight:800;font-size:13px">${esc(r.level||'')}</span><br><span style="font-size:11px;color:#6b7280">${esc(r.view||'')} ${r.conf!=null?Math.round(num(r.conf))+'%':''}</span></td>
+    const nmStyle = r.dup ? 'background:V('--warn');border-radius:6px;padding:2px 8px' : '';
+    const col = COLORS[r.level]||V('--sub');
+    html += `<tr><td><b style="${nmStyle}">${esc(r.name)}</b> <span style="color:V("--sub");font-size:11px">${esc(r.code)}</span></td>
+      <td><span style="background:${col};color:${V("--on-accent")};border-radius:8px;padding:4px 12px;font-weight:800;font-size:13px">${esc(r.level||'')}</span><br><span style="font-size:11px;color:V("--sub")">${esc(r.view||'')} ${r.conf!=null?Math.round(num(r.conf))+'%':''}</span></td>
       <td><b>${fmt(r.score,0)}</b></td><td class="${num(r.pct)>=0?'up':'dn'}"><b>${fmt(r.px)}</b><br>${num(r.pct)>=0?'+':''}${num(r.pct)}%</td>
       <td style="font-size:12px">🟢${fmt(r.buy_lo)}~${fmt(r.buy_hi)}<br>⛔${fmt(r.sl)} 🎯${fmt(r.tp1)}</td>
       <td>${posChip(r)}</td>
-      <td style="font-size:12px;color:#374151;max-width:430px;white-space:normal;word-break:break-word">${esc(r.detail||'—')}${r.rationale?`<br><span style="color:#6b7280">${esc(r.rationale)}</span>`:''}</td></tr>`;
+      <td style="font-size:12px;color:V("--txt");max-width:430px;white-space:normal;word-break:break-word">${esc(r.detail||'—')}${r.rationale?`<br><span style="color:V("--sub")">${esc(r.rationale)}</span>`:''}</td></tr>`;
   }
   sec.innerHTML = html + '</table>';
 }
 
 function cardBody(c) {
-  const col = COLORS[c.level]||'#64748b';
+  const col = COLORS[c.level]||V("--sub");
   const scoreW = Math.max(3, Math.min(100, num(c.score_adj!=null?c.score_adj:c.quant_score, 0)));
   // 综合分与四维原始分之差来自大盘/行业/RS三因子修正——显式展示，避免“55.5→60.5为什么”的黑箱感
   const raw = num(c.score_raw, 0), adj = num(c.score_adj!=null?c.score_adj:c.quant_score, 0);
@@ -459,30 +463,30 @@ function cardBody(c) {
   const fac = c.factors||{};
   const facWhy = (fac.why||[]).length ? ` title="${esc((fac.why||[]).join('；'))}"` : '';
   const facHtml = Math.abs(d) >= 0.05
-    ? `<span style="color:${d>0?'#16a34a':'#dc2626'};cursor:help"${facWhy}>（因子${d>0?'+':''}${d}｜大盘${fac.mkt>0?'+':''}${num(fac.mkt,0)} 行业${fac.ind>0?'+':''}${num(fac.ind,0)} RS${fac.rs>0?'+':''}${num(fac.rs,0)}）</span>` : '';
+    ? `<span style="color:${d>0?V("--dn"):V("--up")};cursor:help"${facWhy}>（因子${d>0?'+':''}${d}｜大盘${fac.mkt>0?'+':''}${num(fac.mkt,0)} 行业${fac.ind>0?'+':''}${num(fac.ind,0)} RS${fac.rs>0?'+':''}${num(fac.rs,0)}）</span>` : '';
   return `
     <div class="zones">
     <div>
       <b>🟢 买入区间</b>
       <div style="font-weight:700;font-size:14px;color:var(--txt);line-height:1.4">${fmt(c.buy_lo)} ~ ${fmt(c.buy_hi)}</div>
       ${(c?.buy_lo_dyn || (c?.pullback_floor && c.pullback_floor.entry)) ? `<div style="font-size:11.5px;color:var(--sub);line-height:1.7;margin-top:2px">`
-        + (c?.buy_lo_dyn ? `动态回踩 <span style="font-weight:700;color:#0284c7">≈${fmt(c.buy_lo_dyn)}</span>` : '')
-        + (c?.pullback_floor && c.pullback_floor.entry ? (c?.buy_lo_dyn ? ' · ' : '') + `极限 <span style="font-weight:700;color:#b45309">${fmt(c.pullback_floor.entry)}</span>${c.pullback_floor.cancel ? `（跌破 ${fmt(c.pullback_floor.cancel)} 作废）` : ''}` : '')
+        + (c?.buy_lo_dyn ? `动态回踩 <span style="font-weight:700;color:V("--info")">≈${fmt(c.buy_lo_dyn)}</span>` : '')
+        + (c?.pullback_floor && c.pullback_floor.entry ? (c?.buy_lo_dyn ? ' · ' : '') + `极限 <span style="font-weight:700;color:V("--warn")">${fmt(c.pullback_floor.entry)}</span>${c.pullback_floor.cancel ? `（跌破 ${fmt(c.pullback_floor.cancel)} 作废）` : ''}` : '')
         + `</div>` : ''}
     </div>
       <div><b>🎯 止盈</b><b style="display:inline;color:var(--txt);font-size:14px">${fmt(c.tp1)} / ${fmt(c.tp2)}</b></div>
       <div><b>⛔ 止损</b><b style="display:inline;color:var(--txt);font-size:14px">${fmt(c.sl)}</b></div>
       <div><b>⚠️ 风险分</b><b style="display:inline;color:var(--txt);font-size:14px">${fmt(c.risk)}</b></div>
       <div><b>⚖️ 赔率(现价)</b><b title="按回踩赔率：≥3.0五星，≥2.5四星，≥2.0三星" style="display:inline;color:var(--txt);font-size:14px">${fmt(c.rr_now)}${(c?.rr_stars ? ' ' + '★'.repeat(c.rr_stars) + '☆'.repeat(5 - c.rr_stars) : '')}</b></div>
-      <div><b>🎬 操作</b><b style="display:inline;background:#2563eb;color:#fff;border-radius:6px;padding:1px 8px;font-size:12px;font-weight:600">${esc(c.action||'—')}</b>${c?.max_chase ? `<div style="font-size:11px;color:#b45309;margin-top:3px">不追线 ${fmt(c.max_chase)}（高于放弃）</div>` : ''}</div>
+      <div><b>🎬 操作</b><b style="display:inline;background:V("--acc");color:${V("--on-accent")};border-radius:6px;padding:1px 8px;font-size:12px;font-weight:600">${esc(c.action||'—')}</b>${c?.max_chase ? `<div style="font-size:11px;color:V("--warn");margin-top:3px">不追线 ${fmt(c.max_chase)}（高于放弃）</div>` : ''}</div>
     </div>
     <div class="scorebar"><i style="width:${scoreW}%;background:${col}"></i></div>
-    <div class="meta" style="margin-top:8px"><span>原始分 ${fmt(c.score_raw,1)}</span><span>综合 ${fmt(c.score_adj,1)}${facHtml}</span><span>${esc(c.basalt_view||'—')} ${Math.round(num(c.confidence))}%${Number(c.conf_offband||0)===1?' <b title="LLM 信心偏离提示词档位" style="color:#b45309">⚠</b>':''}</span><span>收盘 ${fmt(c.close_px)} · ${esc(c.date||'')}</span></div>
+    <div class="meta" style="margin-top:8px"><span>原始分 ${fmt(c.score_raw,1)}</span><span>综合 ${fmt(c.score_adj,1)}${facHtml}</span><span>${esc(c.basalt_view||'—')} ${Math.round(num(c.confidence))}%${Number(c.conf_offband||0)===1?' <b title="LLM 信心偏离提示词档位" style="color:V('--warn')">⚠</b>':''}</span><span>收盘 ${fmt(c.close_px)} · ${esc(c.date||'')}</span></div>
     <div class="why">${esc(c.rationale||'')}</div>`;
 }
 
 function accRow(c, opts) {
-  const col = COLORS[c.level]||'#64748b';
+  const col = COLORS[c.level]||V("--sub");
   const nm = nameOf(c);
   const code = String(c.code==null?'':c.code);
   const inWl = ((OVERVIEW&&OVERVIEW.watchlist)||[]).some(w=>w.code===c.code);
@@ -491,10 +495,10 @@ function accRow(c, opts) {
   div.innerHTML = `
     <div class="acc-head" onclick="this.parentNode.classList.toggle('open')">
       <span class="arrow">▶</span>
-      <span class="nm">${esc(nm)}</span><span class="cd">${esc(code)}</span>${c.industry && c.industry.ind && c.industry.ind!=='未分类' ? `<span class="cd" style="color:#0369a1">${esc(c.industry.ind)}</span>` : ''}${(c.concepts && c.concepts.length) ? `<span class="cd" style="color:#7c3aed">${esc(c.concepts.join('/'))}</span>` : ''}
-      ${c.data_stale===1?'<span class="chip" style="background:#eef1f6;color:#64748b;border-color:var(--line2)">⚠ 数据非最新</span>':''}${c.engine_mismatch===1?`<span class="chip" style="background:#fef3c7;color:#92400e;border-color:#fcd34d">⚠ 旧版口径 ${esc(c.engine_version||'')}</span>`:''}
+      <span class="nm">${esc(nm)}</span><span class="cd">${esc(code)}</span>${c.industry && c.industry.ind && c.industry.ind!=='未分类' ? `<span class="cd" style="color:V("--info")">${esc(c.industry.ind)}</span>` : ''}${(c.concepts && c.concepts.length) ? `<span class="cd" style="color:V("--acc")">${esc(c.concepts.join('/'))}</span>` : ''}
+      ${c.data_stale===1?'<span class="chip" style="background:V('--card2');color:V('--sub');border-color:var(--line2)">⚠ 数据非最新</span>':''}${c.engine_mismatch===1?`<span class="chip" style="background:V("--warn-bg");color:V("--warn");border-color:V("--warn")">⚠ 旧版口径 ${esc(c.engine_version||'')}</span>`:''}
       ${opts.addBtn ? (inWl
-          ? `<button class="addwl" style="background:rgba(148,163,184,.10);color:#6b7280;cursor:default;border:1px solid var(--line);font-weight:400">✓ 已在自选</button>`
+          ? `<button class="addwl" style="background:rgba(148,163,184,.10);color:V("--sub");cursor:default;border:1px solid var(--line);font-weight:400">✓ 已在自选</button>`
           : `<button class="addwl" onclick="event.stopPropagation();addPick('${esc(jsq(code))}')">＋ 加自选</button>`) : ''}
       ${opts.delBtn ? `<button class="delwl" onclick="event.stopPropagation();delMine('${esc(jsq(code))}')">✕移出</button>` : ''}
       <span class="kline-link" onclick="event.stopPropagation();openDetail('${esc(jsq(code))}')">K线详情</span>
@@ -526,20 +530,20 @@ function renderMarketBanner(o) {
   const chip = (html, bg) => `<span style="background:${bg||'var(--card2)'};border-radius:8px;padding:4px 10px;margin:3px 6px 3px 0;display:inline-block">${html}</span>`;
   let html = `<div style="background:var(--card);color:var(--txt);border:1px solid var(--line);border-radius:var(--r);padding:12px 18px;margin-bottom:12px;font-size:13px;line-height:2">`;
   if (t) {
-    const sc = num(t.score), col = sc >= 70 ? '#dc2626' : (sc >= 50 ? '#16a34a' : (sc >= 30 ? '#d97706' : '#2563eb'));
+    const sc = num(t.score), col = sc >= 70 ? V("--up") : (sc >= 50 ? V("--dn") : (sc >= 30 ? V("--warn") : V("--acc")));
     html += `<span>🌡️ <b>市场温度</b> ${chip(`<b style="color:${col};font-size:15px">${fmt(sc,0)}</b> · ${esc(t.level||'')}`, col + '1a')}`
-      + chip(`建议：<b>${esc(t.advice||'')}</b>${t.data_date?` <span style="color:#6b7280;font-size:11px">（${esc(t.data_date)}收盘，盘中不更新）</span>`:''}`) + `</span>`;
+      + chip(`建议：<b>${esc(t.advice||'')}</b>${t.data_date?` <span style="color:V("--sub");font-size:11px">（${esc(t.data_date)}收盘，盘中不更新）</span>`:''}`) + `</span>`;
   }
   if (ml && ml.sectors && ml.sectors.length) {
     html += `<span style="margin-left:10px">🧭 <b>今日主线</b> ` +
-      ml.sectors.slice(0, 6).map(x => chip(`${esc(x.name)}<span style="color:#6b7280"> ${esc(x.tier||'')}</span>`, '#0369a11a')).join('') + `</span>`;
+      ml.sectors.slice(0, 6).map(x => chip(`${esc(x.name)}<span style="color:V("--sub")"> ${esc(x.tier||'')}</span>`, 'V('--info')1a')).join('') + `</span>`;
   }
   if (ml && ml.market) {
     const m = ml.market;
-    html += `<span style="margin-left:10px;color:#6b7280">涨停 ${fmt(m.zt_count,0)} · 连板 ${fmt(m.lianban,0)} · 最高 ${fmt(m.max_h,0)} 板</span>`;
+    html += `<span style="margin-left:10px;color:V("--sub")">涨停 ${fmt(m.zt_count,0)} · 连板 ${fmt(m.lianban,0)} · 最高 ${fmt(m.max_h,0)} 板</span>`;
   }
   if (rt.length) {
-    html += `<div style="margin-top:4px">` + rt.map(x => chip(`⚠ ${esc(x.tag)}：${esc(x.text||'')}`, '#fef3c7')).join('') + `</div>`;
+    html += `<div style="margin-top:4px">` + rt.map(x => chip(`⚠ ${esc(x.tag)}：${esc(x.text||'')}`, V('--warn-bg'))).join('') + `</div>`;
   }
   html += `</div>`;
   el.innerHTML = html;
@@ -555,7 +559,7 @@ function renderDQBanner(o) {
   let inner = '';
   if (rn) inner += `<div>⚠ ${esc(rn)}</div>`;
   bad.forEach(x => { inner += `<div>· <b>${esc(x.level)}</b>：${esc(x.title || x.msg || '')}${x.body ? ' — ' + esc(x.body) : ''}</div>`; });
-  el.innerHTML = `<div style="background:#fffbeb;border:1px solid #fcd34d;color:#92400e;border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:13px;line-height:1.8">${inner}</div>`;
+  el.innerHTML = `<div style="background:V("--warn-bg");border:1px solid V("--warn");color:V("--warn");border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:13px;line-height:1.8">${inner}</div>`;
 }
 
 function renderBoard(o) {
@@ -592,9 +596,9 @@ function renderBoard(o) {
   const mEl = document.getElementById('mine-list');
   const pEl = document.getElementById('picked-list');
   mEl.innerHTML = ''; pEl.innerHTML = '';
-  if (!mine.length) mEl.innerHTML = '<div style="color:#6b7280;font-size:13px">自选池暂无结论——先跑一轮</div>';
+  if (!mine.length) mEl.innerHTML = '<div style="color:V('--sub');font-size:13px">自选池暂无结论——先跑一轮</div>';
   mine.forEach(c=>mEl.appendChild(accRow(c, {addBtn:false})));
-  if (!picked.length) pEl.innerHTML = '<div style="color:#6b7280;font-size:13px">今日无筛选结果——跑一轮盘后批生成</div>';
+  if (!picked.length) pEl.innerHTML = '<div style="color:V('--sub');font-size:13px">今日无筛选结果——跑一轮盘后批生成</div>';
   picked.forEach(c=>pEl.appendChild(accRow(c, {addBtn:true})));
   renderDQBanner(OVERVIEW);
   renderMarketBanner(OVERVIEW);
@@ -635,27 +639,27 @@ async function loadEypai(force) {
     const d = await api('/api/eypai' + (force ? '?refresh=1' : ''));
     if (!d.row) { el.innerHTML = ''; return; }
     const r = d.row;
-    const stCol = (r.rate||0) >= 60 ? '#16a34a' : ((r.rate||0) >= 40 ? '#d97706' : '#dc2626');
+    const stCol = (r.rate||0) >= 60 ? V("--dn") : ((r.rate||0) >= 40 ? V("--warn") : V("--up"));
     const chip = (html, bg='var(--card2)') => `<span style="background:${bg};border-radius:8px;padding:4px 10px;margin:3px 6px 3px 0;display:inline-block">${html}</span>`;
-    const dim = '#98a1b3';
+    const dim = ${V('--dim')};
     let html = `<div style="background:var(--card);color:var(--txt);border:1px solid var(--line);border-radius:var(--r);padding:14px 18px;margin-bottom:12px;font-size:13px;line-height:2;box-shadow:var(--shadow)">
-      <div>🐊 <b>大盘罗盘</b> <span style="color:${dim}">鳄鱼派 ${esc(r.date)}</span>${force?` <span style="color:#16a34a;font-size:11px">✓ 刚刷新于 ${new Date().toLocaleTimeString('zh-CN',{hour12:false})}</span>`:''}
+      <div>🐊 <b>大盘罗盘</b> <span style="color:${dim}">鳄鱼派 ${esc(r.date)}</span>${force?` <span style="color:${V("--dn")};font-size:11px">✓ 刚刷新于 ${new Date().toLocaleTimeString('zh-CN',{hour12:false})}</span>`:''}
         <button class="btn ghost" style="margin-left:10px;padding:2px 10px;font-size:12px" onclick="refreshEypai(this)">↻ 刷新罗盘</button></div>`;
     html += chip(`综合得分率 <b style="color:${stCol};font-size:15px">${fmt(r.rate,1)}%</b>`) + chip(`<b>${esc(r.state)}</b>`, stCol+'22') + chip(`风格 <b>${esc(r.style||'—')}</b> <span style="color:${dim}">${esc(r.style_note||'')}</span>`);
-    if (r.leader_inds) html += chip(`主线行业 <b style="color:#0369a1">${esc(r.leader_inds)}</b>`);
-    if ((d.matched||[]).length) html += chip(`🎯榜内命中 <b style="color:#ca8a04">${d.matched.map(m=>esc(m.name)).join('、')}</b>`);
+    if (r.leader_inds) html += chip(`主线行业 <b style="color:V("--info")">${esc(r.leader_inds)}</b>`);
+    if ((d.matched||[]).length) html += chip(`🎯榜内命中 <b style="color:V("--warn")">${d.matched.map(m=>esc(m.name)).join('、')}</b>`);
     html += '</div>';
-    if (r.veto) html += `<div style="margin:-8px 0 8px 4px;color:#f87171">⛔ 一票否决: ${esc(r.veto_reason||'')}</div>`;
-    if (r.warns) html += `<div style="margin:-8px 0 8px 4px;color:#b45309">⚠ ${esc(r.warns)}</div>`;
+    if (r.veto) html += `<div style="margin:-8px 0 8px 4px;color:V("--danger-fg")">⛔ 一票否决: ${esc(r.veto_reason||'')}</div>`;
+    if (r.warns) html += `<div style="margin:-8px 0 8px 4px;color:V("--warn")">⚠ ${esc(r.warns)}</div>`;
     if (d.emo) {
       const e = d.emo, p = d.emo_pct||{};
       html += `<div style="background:var(--card);color:var(--txt);border:1px solid var(--line);border-radius:var(--r);padding:14px 18px;margin-bottom:12px;font-size:13px;line-height:2;box-shadow:var(--shadow)">
         <div>📊 <b>市场情绪</b> <span style="color:${dim}">${esc(e.date)}</span></div>`;
-      html += chip(`涨停 <b style="color:#f87171">${e.zt??'—'}</b> / 跌停 ${e.dt??'—'}`)
+      html += chip(`涨停 <b style="color:V("--danger-fg")">${e.zt??'—'}</b> / 跌停 ${e.dt??'—'}`)
         + chip(`炸板率 <b>${e.zbr!=null?fmt(e.zbr,1)+'%':'—'}</b> <span style="color:${dim}">分位${p.zbr??'—'}%</span>`)
         + chip(`最高连板 <b>${e.maxboard??'—'}</b>板 · 晋级率 <b>${e.jinji!=null?fmt(e.jinji,1)+'%':'—'}</b> <span style="color:${dim}">分位${p.jinji??'—'}%</span>`)
         + chip(`成交 <b>${e.amt!=null?fmt(e.amt,2):'—'}万亿</b> <span style="color:${dim}">分位${p.amt??'—'}%</span>`)
-        + chip(`IF基差 <b>${e.if_basis!=null?fmt(e.if_basis,1):'—'}</b>${d.if_basis_chg!=null?` <span style="color:${d.if_basis_chg>=0?'#4ade80':'#f87171'}">(20日${d.if_basis_chg>=0?'+':''}${fmt(d.if_basis_chg,1)})</span>`:''}`)
+        + chip(`IF基差 <b>${e.if_basis!=null?fmt(e.if_basis,1):'—'}</b>${d.if_basis_chg!=null?` <span style="color:${d.if_basis_chg>=0?V('--success'):${V('--danger-fg')}}">(20日${d.if_basis_chg>=0?'+':''}${fmt(d.if_basis_chg,1)})</span>`:''}`)
         + chip(`IM基差 <b>${e.im_basis!=null?fmt(e.im_basis,1):'—'}</b>`);
       /* 盘中实时基差（鳄鱼同源 basis_conv，分钟级）：有则置顶展示并标注时点 */
       if (d.basis_rt && d.basis_rt.syms && Object.keys(d.basis_rt.syms).length) {
@@ -663,14 +667,14 @@ async function loadEypai(force) {
         for (const k of ['IF','IH','IC','IM']) {
           const v = bs[k]; if (!v || v.v_now==null) continue;
           const dd = v.delta_day;
-          bt.push(`${k} <b>${fmt(v.v_now,1)}</b>${dd!=null?` <span style="color:${dd>=0?'#4ade80':'#f87171'}">(日内${dd>=0?'+':''}${fmt(dd,1)})</span>`:''}`);
+          bt.push(`${k} <b>${fmt(v.v_now,1)}</b>${dd!=null?` <span style="color:${dd>=0?V('--success'):${V('--danger-fg')}}">(日内${dd>=0?'+':''}${fmt(dd,1)})</span>`:''}`);
         }
-        if (bt.length) html += `<div style="margin:-8px 0 8px 4px;font-size:12px;color:#98a1b3">⚡ 实时基差（鳄鱼同源 ${esc(d.basis_rt.updated||'')}）：${bt.join(' · ')}</div>`;
+        if (bt.length) html += `<div style="margin:-8px 0 8px 4px;font-size:12px;color:V("--dim")">⚡ 实时基差（鳄鱼同源 ${esc(d.basis_rt.updated||'')}）：${bt.join(' · ')}</div>`;
       }
       html += '</div>';
     }
     if (d.mf_adj) {
-      const c = d.mf_adj>0?'#dc2626':'#16a34a';
+      const c = d.mf_adj>0?V("--up"):V("--dn");
       html += `<div style="background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:12px 18px;margin-bottom:12px;font-size:13px;line-height:2;box-shadow:var(--shadow)">
         🧮 <b>大盘环境因子</b> ` + chip(`<b style="color:${c};font-size:15px">${d.mf_adj>0?'+':''}${fmt(d.mf_adj,0)} 分</b>`, c+'22') +
         `<span style="color:${dim}">${(d.mf_why||[]).map(esc).join('；')} → 已计入今日全部个股评分</span></div>`;
@@ -678,7 +682,7 @@ async function loadEypai(force) {
     el.innerHTML = html;
   } catch (e) {
     /* 老大 12-09 重启窗口期横幅变空案：失败不再默默清空，给重试入口 */
-    el.innerHTML = `<div style="background:var(--card);border:1px dashed var(--line);border-radius:var(--r);padding:10px 18px;margin-bottom:12px;font-size:13px;color:#98a1b3">
+    el.innerHTML = `<div style="background:var(--card);border:1px dashed var(--line);border-radius:var(--r);padding:10px 18px;margin-bottom:12px;font-size:13px;color:V("--dim")">
       🐊 罗盘/情绪加载失败（服务可能在重启） <button class="btn ghost" style="margin-left:8px;padding:2px 10px;font-size:12px" onclick="loadEypai(false)">↻ 重试</button></div>`;
   }
 }
@@ -711,19 +715,19 @@ async function loadGelh(force) {
   for (const g of arts) {
     const dg = g.digest||{};
     const sent = dg.sentiment;
-    const sentCol = sent==null?'#64748b':(sent>=60?'#dc2626':(sent>=40?'#d97706':'#16a34a'));
-    html += `<div style="background:#fff;color:#333;border-radius:16px;padding:24px 28px;margin-bottom:16px;box-shadow:0 10px 30px rgba(15,23,42,.09)">
+    const sentCol = sent==null?V("--sub"):(sent>=60?V("--up"):(sent>=40?V("--warn"):V("--dn")));
+    html += `<div style="background:#fff;color:V("--txt");border-radius:16px;padding:24px 28px;margin-bottom:16px;box-shadow:0 10px 30px rgba(15,23,42,.09)">
       <div style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start">
-        <div style="font-size:17px;font-weight:700;line-height:1.55;color:#111">${esc(g.title||'')}</div>
-        ${sent!=null?`<div style="flex-shrink:0;text-align:center"><div style="font-size:20px;font-weight:800;color:${sentCol}">${num(sent)}</div><div style="font-size:11px;color:#999">隔夜情绪</div></div>`:''}
+        <div style="font-size:17px;font-weight:700;line-height:1.55;color:V("--txt")">${esc(g.title||'')}</div>
+        ${sent!=null?`<div style="flex-shrink:0;text-align:center"><div style="font-size:20px;font-weight:800;color:${sentCol}">${num(sent)}</div><div style="font-size:11px;color:V("--dim")">隔夜情绪</div></div>`:''}
       </div>
-      <div style="font-size:12px;color:#999;margin:8px 0 14px">格隆汇 · ${esc(g.time_label||'')}</div>`;
-    if (dg.overnight) html += `<div style="font-size:14.5px;line-height:1.9;color:#444;margin-bottom:12px">🌙 <b>隔夜盘面</b>：${esc(dg.overnight)}</div>`;
-    const li = (arr, col) => (arr||[]).length ? `<div style="font-size:13.5px;line-height:1.9;color:#555;margin-bottom:8px">${arr.map(x=>`<span style="color:${col}">•</span> ${esc(x)}`).join('<br>')}</div>` : '';
-    if ((dg.sectors_up||[]).length) html += `<div style="font-size:13px;font-weight:700;color:#dc2626">↑ 领涨</div>` + li(dg.sectors_up, '#dc2626');
-    if ((dg.sectors_down||[]).length) html += `<div style="font-size:13px;font-weight:700;color:#16a34a">↓ 领跌</div>` + li(dg.sectors_down, '#16a34a');
-    if ((dg.events||[]).length) html += `<div style="font-size:13px;font-weight:700;color:#2563eb">📅 事件</div>` + li(dg.events, '#2563eb');
-    if (dg.ashare) html += `<div style="margin-top:14px;background:#fffbeb;border-left:4px solid #f59e0b;border-radius:0 8px 8px 0;padding:12px 16px;font-size:14px;line-height:1.8;color:#78350f"><b>➡ 对A股启示</b>：${esc(dg.ashare)}</div>`;
+      <div style="font-size:12px;color:V("--dim");margin:8px 0 14px">格隆汇 · ${esc(g.time_label||'')}</div>`;
+    if (dg.overnight) html += `<div style="font-size:14.5px;line-height:1.9;color:V("--sub");margin-bottom:12px">🌙 <b>隔夜盘面</b>：${esc(dg.overnight)}</div>`;
+    const li = (arr, col) => (arr||[]).length ? `<div style="font-size:13.5px;line-height:1.9;color:V("--sub");margin-bottom:8px">${arr.map(x=>`<span style="color:${col}">•</span> ${esc(x)}`).join('<br>')}</div>` : '';
+    if ((dg.sectors_up||[]).length) html += `<div style="font-size:13px;font-weight:700;color:${V("--up")}">↑ 领涨</div>` + li(dg.sectors_up, V("--up"));
+    if ((dg.sectors_down||[]).length) html += `<div style="font-size:13px;font-weight:700;color:${V("--dn")}">↓ 领跌</div>` + li(dg.sectors_down, V("--dn"));
+    if ((dg.events||[]).length) html += `<div style="font-size:13px;font-weight:700;color:V("--acc")">📅 事件</div>` + li(dg.events, V("--acc"));
+    if (dg.ashare) html += `<div style="margin-top:14px;background:V("--warn-bg");border-left:4px solid V("--warn");border-radius:0 8px 8px 0;padding:12px 16px;font-size:14px;line-height:1.8;color:V("--warn")"><b>➡ 对A股启示</b>：${esc(dg.ashare)}</div>`;
     html += `</div>`;
   }
   html += `</div>`;
@@ -737,17 +741,17 @@ function renderGelhInd() {
   const box = document.getElementById('gh-ind');
   const d = window._gelh || {};
   if (!box) return;
-  const btn = (v, label) => `<button onclick="gelhSwitch('${v}')" style="padding:6px 16px;border-radius:99px;cursor:pointer;font-size:13px;font-weight:600;border:1px solid ${GELH_VIEW===v?'transparent':'var(--line2)'};background:${GELH_VIEW===v?'linear-gradient(92deg,#2563eb,#0891b2)':'var(--card2)'};color:${GELH_VIEW===v?'#fff':'var(--sub)'};margin-right:8px;transition:all .15s">${label}</button>`;
+  const btn = (v, label) => `<button onclick="gelhSwitch('${v}')" style="padding:6px 16px;border-radius:99px;cursor:pointer;font-size:13px;font-weight:600;border:1px solid ${GELH_VIEW===v?'transparent':'var(--line2)'};background:${GELH_VIEW===v?'linear-gradient(92deg,V('--acc'),V('--info'))':'var(--card2)'};color:${GELH_VIEW===v?'#fff':'var(--sub)'};margin-right:8px;transition:all .15s">${label}</button>`;
   let head = `<div style="display:flex;align-items:center;margin-bottom:12px">` +
     btn('cn', '🇨🇳 大A') + btn('dark', '🌙 美股实盘') + btn('pre', '🌅 美股盘前') + `</div>`;
   let grid = '';
   const cell = (name, pct, sub) => {
     const up = (pct||0) >= 0;
-    const col = up ? '#dc2626' : '#16a34a';
+    const col = up ? V("--up") : V("--dn");
     const heat = Math.min(.30, .05 + Math.abs(pct||0) * .035);
     const tint = up ? `rgba(220,38,38,${heat})` : `rgba(22,163,74,${heat})`;
     return `<div class="fx-cell" style="background:${tint};border:1px solid rgba(15,23,42,.06);border-radius:10px;padding:8px 12px;display:flex;justify-content:space-between;align-items:center;transition:transform .12s" onmouseover="this.style.transform='scale(1.02)'" onmouseout="this.style.transform=''">
-      <span style="font-weight:600">${esc(name)}${sub?` <small style="color:#111827;font-weight:300">${esc(sub)}</small>`:''}</span>
+      <span style="font-weight:600">${esc(name)}${sub?` <small style="color:V("--txt")827;font-weight:300">${esc(sub)}</small>`:''}</span>
       <b style="color:${col}">${up?'+':''}${fmt(pct,2)}%</b></div>`;
   };
   if (GELH_VIEW === 'cn') {
@@ -755,12 +759,12 @@ function renderGelhInd() {
     const cidx = d.cn_idx || [];
     let cnStrip = '';
     if (cidx.length) {
-      const chip = u => { const up = (u.pct||0) >= 0; const col = up ? '#dc2626' : '#16a34a';
-        return `<span style="display:inline-flex;gap:6px;align-items:center;background:${up?'rgba(220,38,38,.07)':'rgba(22,163,74,.07)'};border:1px solid rgba(15,23,42,.06);border-radius:8px;padding:4px 10px;margin:0 6px 6px 0;font-size:12.5px"><b>${esc(u.name)}</b><span style="color:#333">${fmt(u.val,2)}</span><b style="color:${col}">${up?'+':''}${fmt(u.pct,2)}%</b></span>`; };
-      cnStrip = `<div style="margin-bottom:10px"><small style="color:#8b98ad">大A指数总览（新浪实时报价）</small><br>` + cidx.map(chip).join('') + `</div>`;
+      const chip = u => { const up = (u.pct||0) >= 0; const col = up ? V("--up") : V("--dn");
+        return `<span style="display:inline-flex;gap:6px;align-items:center;background:${up?'rgba(220,38,38,.07)':'rgba(22,163,74,.07)'};border:1px solid rgba(15,23,42,.06);border-radius:8px;padding:4px 10px;margin:0 6px 6px 0;font-size:12.5px"><b>${esc(u.name)}</b><span style="color:V("--txt")">${fmt(u.val,2)}</span><b style="color:${col}">${up?'+':''}${fmt(u.pct,2)}%</b></span>`; };
+      cnStrip = `<div style="margin-bottom:10px"><small style="color:V("--dim")">大A指数总览（新浪实时报价）</small><br>` + cidx.map(chip).join('') + `</div>`;
     }
     if (ind.length) {
-      grid = `<div style="font-weight:700;margin-bottom:10px">🇨🇳 A股行业数据 <small style="color:#8b98ad;font-weight:400">${esc(ind[0].date||'')} · 按涨幅排序 · 共${ind.length}个板块</small></div>` +
+      grid = `<div style="font-weight:700;margin-bottom:10px">🇨🇳 A股行业数据 <small style="color:V("--dim");font-weight:400">${esc(ind[0].date||'')} · 按涨幅排序 · 共${ind.length}个板块</small></div>` +
         `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">` +
         ind.slice(0, 30).map(s => cell(s.name, num(s.pct), s.leader)).join('') + `</div>`;
     } else grid = `<div class="toolbar">暂无行业数据</div>`;
@@ -771,14 +775,14 @@ function renderGelhInd() {
     let rt = '';
     const rows = us.filter(u => (u.kind === 'idx' || u.kind === 'hot') && (isDark || u.ext_price > 0));
     if (rows.length) {
-      const chip = u => { const pv = isDark ? u.pct : u.ext_pct; const up = (pv||0) >= 0; const col = up ? '#dc2626' : '#16a34a';
+      const chip = u => { const pv = isDark ? u.pct : u.ext_pct; const up = (pv||0) >= 0; const col = up ? V("--up") : V("--dn");
         const val = isDark ? u.price : u.ext_price;
         if (!isDark && (val == null || pv == null)) return ''; 
-        return `<span style="display:inline-flex;gap:6px;align-items:center;background:${up?'rgba(220,38,38,.07)':'rgba(22,163,74,.07)'};border:1px solid rgba(15,23,42,.06);border-radius:8px;padding:4px 10px;margin:0 6px 6px 0;font-size:12.5px"><b>${esc(u.name)}</b><span style="color:#333">${fmt(val,2)}</span><b style="color:${col}">${up?'+':''}${fmt(pv,2)}%</b></span>`; };
+        return `<span style="display:inline-flex;gap:6px;align-items:center;background:${up?'rgba(220,38,38,.07)':'rgba(22,163,74,.07)'};border:1px solid rgba(15,23,42,.06);border-radius:8px;padding:4px 10px;margin:0 6px 6px 0;font-size:12.5px"><b>${esc(u.name)}</b><span style="color:V("--txt")">${fmt(val,2)}</span><b style="color:${col}">${up?'+':''}${fmt(pv,2)}%</b></span>`; };
       const r0 = isDark ? (rows[0]||{}) : (rows.find(r=>r.ext_ts)||rows[0]||{});
       const tstamp = (isDark ? r0.ts : r0.ext_ts) || '';
       const tbj = (isDark ? r0.ts_bj : r0.ext_ts_bj) || '';
-      rt = `<div style="margin-bottom:10px"><small style="color:#8b98ad">${isDark?'美股实盘行情（常规时段收盘 · 新浪报价）':'美股盘前/盘后扩展时段（新浪报价）'}${(!isDark&&d.us_ext_stale)?' · ⚠️最近一次扩展时段快照':''} · 数据时间 ${esc(tstamp)}${tbj?`（北京 ${esc(tbj)}）`:''}</small><br>` + rows.map(chip).join('') + `</div>`;
+      rt = `<div style="margin-bottom:10px"><small style="color:V("--dim")">${isDark?'美股实盘行情（常规时段收盘 · 新浪报价）':'美股盘前/盘后扩展时段（新浪报价）'}${(!isDark&&d.us_ext_stale)?' · ⚠️最近一次扩展时段快照':''} · 数据时间 ${esc(tstamp)}${tbj?`（北京 ${esc(tbj)}）`:''}</small><br>` + rows.map(chip).join('') + `</div>`;
     }
     const sect = us.filter(u => u.kind === 'sect' && (isDark || (u.ext_pct != null && u.ext_pct !== 0)));
     let sectGrid = '';
@@ -786,7 +790,7 @@ function renderGelhInd() {
     if (sect.length) {
       const sv = u => isDark ? u.pct : ((u.ext_pct != null && u.ext_pct !== 0) ? u.ext_pct : null);
       const sorted = sect.slice().sort((a, b) => sv(b) - sv(a));
-      sectGrid = `<div style="font-weight:700;margin:10px 0 8px">🇺🇸 美股行业数据 <small style="color:#8b98ad;font-weight:400">板块ETF · ${isDark?'常规时段':'扩展时段优先'} · 按涨幅排序 · 共${sect.length}个</small></div>` +
+      sectGrid = `<div style="font-weight:700;margin:10px 0 8px">🇺🇸 美股行业数据 <small style="color:V("--dim");font-weight:400">板块ETF · ${isDark?'常规时段':'扩展时段优先'} · 按涨幅排序 · 共${sect.length}个</small></div>` +
         `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">` + sorted.map(s => {
           const leads = us.filter(u => u.kind === 'lead' && u.sect === s.name);
           const sub = leads.map(l => { const pv = isDark ? l.pct : (l.ext_pct != null && l.ext_pct !== 0 ? l.ext_pct : null); return `${l.name} ${pv == null ? '—' : (pv >= 0 ? '+' : '') + fmt(pv, 2) + '%'}`; }).join(' · ');
@@ -795,7 +799,7 @@ function renderGelhInd() {
     }
     const uv = (d.us_views || {})[GELH_VIEW];
     if (uv && (uv.boards||[]).length) {
-      grid = `<div style="font-weight:700;margin-bottom:4px">${isDark?'🌙 美股实盘':'🌅 美股盘前'}板块涨跌 <small style="color:#8b98ad;font-weight:400">${esc(uv.title||'')} · ${esc(uv.time||'')}${uv.sentiment!=null?` · 情绪 ${num(uv.sentiment)}/100`:''}</small></div>` +
+      grid = `<div style="font-weight:700;margin-bottom:4px">${isDark?'🌙 美股实盘':'🌅 美股盘前'}板块涨跌 <small style="color:V("--dim");font-weight:400">${esc(uv.title||'')} · ${esc(uv.time||'')}${uv.sentiment!=null?` · 情绪 ${num(uv.sentiment)}/100`:''}</small></div>` +
         `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">` +
         uv.boards.map(b => cell(String(b.name||''), Number(b.pct)||0)).join('') + `</div>`;
     } else if (!sectGrid) {
@@ -856,10 +860,10 @@ async function openDetail(code) {
     series.push({name:'MA'+n,type:'line',data:ma(n),smooth:true,lineStyle:{width:1.2,color:c},symbol:'none'}));
   const ml = [];
   if (ov) {
-    ml.push({yAxis:ov.buy_hi,lineStyle:{color:'#16a34a',type:'dashed'},label:{formatter:'买区上沿 '+fmt(ov.buy_hi),position:'end',color:'#166534',fontSize:11,backgroundColor:'rgba(255,255,255,.88)',borderRadius:3,padding:[2,4]}});
-    ml.push({yAxis:ov.buy_lo,lineStyle:{color:'#059669',type:'dashed'},label:{formatter:'买区下沿 '+fmt(ov.buy_lo),position:'end',color:'#059669',fontSize:11,backgroundColor:'rgba(255,255,255,.88)',borderRadius:3,padding:[2,4]}});
-    if (ov.tp1) ml.push({yAxis:ov.tp1,lineStyle:{color:'#dc2626',type:'dashed'},label:{formatter:'止盈 '+fmt(ov.tp1),position:'end',color:'#dc2626',fontSize:11,backgroundColor:'rgba(255,255,255,.88)',borderRadius:3,padding:[2,4]}});
-    if (ov.sl)  ml.push({yAxis:ov.sl, lineStyle:{color:'#9f1239',type:'dashed'},label:{formatter:'止损 '+fmt(ov.sl),position:'end',color:'#9f1239',fontSize:11,backgroundColor:'rgba(255,255,255,.88)',borderRadius:3,padding:[2,4]}});
+    ml.push({yAxis:ov.buy_hi,lineStyle:{color:'#16a34a',type:'dashed'},label:{formatter:'买区上沿 '+fmt(ov.buy_hi),position:'end',color:V('--success'),fontSize:11,backgroundColor:V('--card')+'E0',borderRadius:3,padding:[2,4]}});
+    ml.push({yAxis:ov.buy_lo,lineStyle:{color:V('--success'),type:'dashed'},label:{formatter:'买区下沿 '+fmt(ov.buy_lo),position:'end',color:V('--success'),fontSize:11,backgroundColor:V('--card')+'E0',borderRadius:3,padding:[2,4]}});
+    if (ov.tp1) ml.push({yAxis:ov.tp1,lineStyle:{color:'#dc2626',type:'dashed'},label:{formatter:'止盈 '+fmt(ov.tp1),position:'end',color:'#dc2626',fontSize:11,backgroundColor:V('--card')+'E0',borderRadius:3,padding:[2,4]}});
+    if (ov.sl)  ml.push({yAxis:ov.sl, lineStyle:{color:V('--danger'),type:'dashed'},label:{formatter:'止损 '+fmt(ov.sl),position:'end',color:V('--danger'),fontSize:11,backgroundColor:V('--card')+'E0',borderRadius:3,padding:[2,4]}});
   }
   series[0].markLine = {data:ml, symbol:'none'};
   // MACD(12,26,9)
@@ -871,7 +875,7 @@ async function openDetail(code) {
   const macdBar = dif.map((v,i)=>+((v-dea[i])*2).toFixed(3));
   series.push({name:'MACD',type:'bar',xAxisIndex:1,yAxisIndex:1,data:macdBar,
     itemStyle:{color:p=>macdBar[p.dataIndex]>=0?'#dc2626':'#16a34a'}});
-  series.push({name:'DIF',type:'line',xAxisIndex:1,yAxisIndex:1,data:dif,symbol:'none',lineStyle:{width:1,color:'#1e293b'}});
+  series.push({name:'DIF',type:'line',xAxisIndex:1,yAxisIndex:1,data:dif,symbol:'none',lineStyle:{width:1,color:V('--txt')}});
   series.push({name:'DEA',type:'line',xAxisIndex:1,yAxisIndex:1,data:dea,symbol:'none',lineStyle:{width:1,color:'#f59e0b'}});
   // 九转TD时序（同花顺买卖点核心：连续9日收盘低于/高于4日前→9为转折）
   let cb = 0, cs = 0;
@@ -895,7 +899,7 @@ async function openDetail(code) {
   document.getElementById('chart').style.height = '620px';
   chart = echarts.init(document.getElementById('chart'));
   chart.setOption({
-    tooltip:{trigger:'axis',axisPointer:{type:'cross',crossStyle:{color:'#94a3b8'},label:{backgroundColor:'#334155'}},
+    tooltip:{trigger:'axis',axisPointer:{type:'cross',crossStyle:{color:V('--dim')},label:{backgroundColor:'#334155'}},
       backgroundColor:'#fff',borderColor:'#e8ebf1',textStyle:{color:'#1b2536',fontSize:12},
       extraCssText:'box-shadow:0 8px 24px rgba(15,23,42,.12);border-radius:10px;padding:10px 12px;',
       formatter: function(ps){
@@ -968,17 +972,17 @@ async function openDetail(code) {
   const iSeg = rat.match(/\[行业因子([+-]?\d+):\s*([^\]]+)\]/) || rat.match(/行业([+-]?\d+):\s*([^;\]]+?)\s*(?:;|\]|$)/);
   const rSeg = rat.match(/\[RS评级(\d+)(?:\(([^)]*)\))?\s*([+-]?\d+)\]/) || rat.match(/RS评级(\d+)\(([^)]*)\)\s*([+-]?\d+)/);
   const oSeg = rat.match(/\[过热降级:?([^\]]+)\]/) || rat.match(/\[过热降级:([^\]]+)\]/);
-  const adjChip = v => v>0 ? `<b style="color:#dc2626">+${v}</b>` : v<0 ? `<b style="color:#16a34a">${v}</b>` : `<b style="color:#94a3b8">0</b>`;
-  const secH = t => `<div style="font-size:11px;font-weight:700;color:#94a3b8;letter-spacing:2px;margin:14px 0 5px">${t}</div>`;
-  const facRow = (nm, adj, why) => `<tr><td style="width:92px;color:#374151;font-weight:600">${nm}</td><td style="width:40px">${adjChip(adj)}</td><td style="color:#475569">${esc(why||'无')}</td></tr>`;
+  const adjChip = v => v>0 ? `<b style="color:${V("--up")}">+${v}</b>` : v<0 ? `<b style="color:${V("--dn")}">${v}</b>` : `<b style="color:V("--dim")">0</b>`;
+  const secH = t => `<div style="font-size:11px;font-weight:700;color:V("--dim");letter-spacing:2px;margin:14px 0 5px">${t}</div>`;
+  const facRow = (nm, adj, why) => `<tr><td style="width:92px;color:V("--txt");font-weight:600">${nm}</td><td style="width:40px">${adjChip(adj)}</td><td style="color:V("--sub")">${esc(why||'无')}</td></tr>`;
   let facHtml = `<table style="width:100%">
     ${facRow('大盘因子', mSeg?+mSeg[1]:0, mSeg?mSeg[2]:'')}
     ${facRow('行业因子', iSeg?+iSeg[1]:0, iSeg?iSeg[2]:'')}
     ${facRow('RS相对强度', rSeg?+rSeg[3]:(f.rs_adj||0), rSeg?(`评级${rSeg[1]}，超额(20/50/120日) ${rSeg[2]||'—'}`):(f.rs?`评级${f.rs.rs_rating}（超额 ${f.rs.rs20}/${f.rs.rs50}/${f.rs.rs120}%）`:''))}
     ${oSeg?facRow('过热降级', 0, oSeg[1]):''}
   </table>
-  <div style="margin-top:10px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:9px;padding:8px 12px;font-size:13px;color:#1e3a8a">
-    ⚖️ 赔率/操作：现价赔率 <b>${fmt(ov?.rr_now)}</b> · 回踩赔率 <b>${fmt(ov?.rr_zone)}</b> · 建议 <b style="color:#1d4ed8;font-size:14px">${esc(ov?.action||'—')}</b>
+  <div style="margin-top:10px;background:V("--info-bg");border:1px solid V("--acc");border-radius:9px;padding:8px 12px;font-size:13px;color:V("--info")">
+    ⚖️ 赔率/操作：现价赔率 <b>${fmt(ov?.rr_now)}</b> · 回踩赔率 <b>${fmt(ov?.rr_zone)}</b> · 建议 <b style="color:V("--acc");font-size:14px">${esc(ov?.action||'—')}</b>
   </div>
   ${(() => {
     const rs = ov?.resonance || (f && f.resonance) || null;
@@ -987,22 +991,22 @@ async function openDetail(code) {
     const over = (rs.over || []).map(esc).join('、');
     const band = ov?.conf_band || (f && f.conf_band) || null;
     const off = ov?.conf_offband === 1;
-    return `<div style="margin-top:8px;font-size:13px;color:#374151">
-      🎯 量价共振 <b>${num(rs.n_hit)}/${num(rs.total)}</b>${miss ? ` · 缺 <b style="color:#dc2626">${miss}</b>` : ' · 三条全中'}
+    return `<div style="margin-top:8px;font-size:13px;color:V("--txt")">
+      🎯 量价共振 <b>${num(rs.n_hit)}/${num(rs.total)}</b>${miss ? ` · 缺 <b style="color:${V("--up")}">${miss}</b>` : ' · 三条全中'}
       ${over ? ` · ⚠ 过热/矛盾：${over}` : ''}
       ${band ? ` · 规则信心档 <b>${num(band[0])}~${num(band[1])}</b>${(ov?.conf_bands || []).length > 1 ? `（或 ${ov.conf_bands.slice(1).map(b => num(b[0]) + '~' + num(b[1])).join('、')}，信号矛盾）` : ''}` : ''}
       ${(() => {
         const pd = ov?.pos_detail || (f && f.pos_detail) || null;
         if (!pd) return '';
-        return `<div style="margin-top:4px;font-size:12.5px;color:#6b7280">
+        return `<div style="margin-top:4px;font-size:12.5px;color:V("--sub")">
           📐 位置维 <b>${fmt(pd.total,1)}</b>/25 = 距20日高 <b>${fmt(pd.p_hi,1)}</b>/15（${pd.dist_hi_pct==null?'—':fmt(pd.dist_hi_pct,2)+'%'}）
           + MA20乖离 <b>${fmt(pd.p_dev,1)}</b>/5（${pd.ma20_dev==null?'—':fmt(pd.ma20_dev,2)+'%'}）
-          + 52周位置 <b>${fmt(pd.p_250,1)}</b>/5（${pd.pos250==null?'—':fmt(pd.pos250*100,0)+'%'}）${(pd.pos60 != null && pd.pos60 >= 0.95 && pd.p_250 === 0) ? ' <span style="color:#b45309">（60日位置≥95%，高位不追）</span>' : ''}
-          ${pd.p_hi===0?' · <span style="color:#b45309">距20日高已超5%，该项为0</span>':''}
-          ${pd.p_250===0&&pd.pos250!=null&&pd.pos250<0.30?' · <span style="color:#b45309">52周位置<30%（深跌起步）不得分</span>':''}
+          + 52周位置 <b>${fmt(pd.p_250,1)}</b>/5（${pd.pos250==null?'—':fmt(pd.pos250*100,0)+'%'}）${(pd.pos60 != null && pd.pos60 >= 0.95 && pd.p_250 === 0) ? ' <span style="color:V('--warn')">（60日位置≥95%，高位不追）</span>' : ''}
+          ${pd.p_hi===0?' · <span style="color:V('--warn')">距20日高已超5%，该项为0</span>':''}
+          ${pd.p_250===0&&pd.pos250!=null&&pd.pos250<0.30?' · <span style="color:V('--warn')">52周位置<30%（深跌起步）不得分</span>':''}
         </div>`;
       })()}
-      ${off ? `<b style="color:#b45309"> ⚠ 实际信心偏离档位</b>` : ''}
+      ${off ? `<b style="color:V("--warn")"> ⚠ 实际信心偏离档位</b>` : ''}
     </div>`;
   })()}`;
   /* 四色推导（老大 12-09：看不懂四色怎么算）——门槛链逐条亮✓/✗，阈值取设置真值 */
@@ -1016,8 +1020,8 @@ async function openDetail(code) {
           rrn = num(ov?.rr_now), rrz = num(ov?.rr_zone), vw = ov?.basalt_view || '—',
           mkt = num(ov?.factors?.mkt ?? 0);
     const g = (ok, txt) => `<div style="display:flex;gap:8px;align-items:baseline;font-size:12.5px;line-height:2">
-      <span style="width:20px;font-weight:800;color:${ok?'#16a34a':'#dc2626'}">${ok?'✓':'✗'}</span>
-      <span style="color:#374151">${txt}</span></div>`;
+      <span style="width:20px;font-weight:800;color:${ok?V("--dn"):V("--up")}">${ok?'✓':'✗'}</span>
+      <span style="color:V("--txt")">${txt}</span></div>`;
     // v3 审计修（P2-4）：full/light 布尔纳入后端 final_level 的机器档位闸——
     // band_hi<70 不给满仓、band_hi<40 最多观望；旧版不含这两道闸，band_hi=39 的票
     // 会同时显示「终评：观望（满仓路径）」+「过热/矛盾≥2条→最多观望」自相矛盾。
@@ -1035,28 +1039,28 @@ async function openDetail(code) {
       g(rk <= 0.55, `风险闸：风险分 <b>${fmt(rk)}</b> ≤0.55（仅满仓看）`) +
       g(rrn >= tFR || rrz >= 2.0, `赔率闸：现价赔率 <b>${fmt(rrn)}</b> ≥${tFR}满仓 / ≥${tLR}轻仓（回踩${fmt(rrz)}≥2.0 也算）`) +
       g(mkt > -6, `大盘闸：大盘因子 <b>${fmt(mkt, 1)}</b> > -6（≤-6 时不给满仓）`) +
-      (vw === '悲观' ? `<div style="margin-top:2px;font-size:12.5px;font-weight:700;color:#dc2626">⛔ 悲观覆盖：basalt悲观 → 降为观望（持仓只提示减仓，止损以价格为准）</div>` : '') +
-      (ov?.conf_band && num(ov.conf_band[1]) < 70 ? `<div style="margin-top:2px;font-size:12.5px;font-weight:700;color:#b45309">🚦 机器档位闸：档位上限 ${num(ov.conf_band[1])} &lt;70 → 不给满仓</div>` : '') +
-      (ov?.conf_band && num(ov.conf_band[1]) < 40 ? `<div style="margin-top:2px;font-size:12.5px;font-weight:700;color:#dc2626">🚦 过热/矛盾≥2条 → 最多观望</div>` : '') +
-      (oSeg ? `<div style="margin-top:2px;font-size:12.5px;font-weight:700;color:#d97706">🔥 过热降级触发：满仓降轻仓</div>` : '') +
+      (vw === '悲观' ? `<div style="margin-top:2px;font-size:12.5px;font-weight:700;color:${V("--up")}">⛔ 悲观覆盖：basalt悲观 → 降为观望（持仓只提示减仓，止损以价格为准）</div>` : '') +
+      (ov?.conf_band && num(ov.conf_band[1]) < 70 ? `<div style="margin-top:2px;font-size:12.5px;font-weight:700;color:V("--warn")">🚦 机器档位闸：档位上限 ${num(ov.conf_band[1])} &lt;70 → 不给满仓</div>` : '') +
+      (ov?.conf_band && num(ov.conf_band[1]) < 40 ? `<div style="margin-top:2px;font-size:12.5px;font-weight:700;color:${V("--up")}">🚦 过热/矛盾≥2条 → 最多观望</div>` : '') +
+      (oSeg ? `<div style="margin-top:2px;font-size:12.5px;font-weight:700;color:V("--warn")">🔥 过热降级触发：满仓降轻仓</div>` : '') +
       `<div style="margin-top:6px;font-size:13.5px;font-weight:800;color:${col}">→ 终评：${esc(ov?.level||'—')}${vw === '悲观' ? '（悲观否决覆盖）' : (full && ov?.level === '观望') ? '（满仓闸门已过，但过热/风控降档→观望）' : (full && ov?.level === '轻仓尝试') ? '（满仓路径→过热降为轻仓）' : full ? '（满仓路径）' : light ? '（轻仓路径）' : '（观望路径）'}${ov?.level === '满仓猛干' ? ' · 单票全仓（只买这一支）' : ov?.level === '轻仓尝试' ? ` · 单票半仓（${T.pos_light_pct ?? 50}%）` : (full && ov?.overheat ? ' · 0% 仓位：满足满仓闸门但短期过热（RSI/位置触发），等回踩买区再看' : ' · 建议仓位 0%')}</div>`;
   } catch (e) { derHtml = ''; }
   document.getElementById('mdetail').innerHTML = `
-    <div style="padding:2px 0 4px;border-bottom:1px solid #eef1f6">
+    <div style="padding:2px 0 4px;border-bottom:1px solid V("--card2")">
       <div style="display:flex;align-items:baseline;gap:16px;flex-wrap:wrap">
         <span style="font-size:24px;font-weight:800;color:${col}">${esc(ov?.level||'—')}</span>
-        <span style="font-size:13px;color:#374151">${(ov?.industry && ov.industry.ind && ov.industry.ind!=='未分类') ? '行业 '+esc(ov.industry.ind)+' · ' : ''}${(ov?.concepts && ov.concepts.length) ? '概念 '+esc(ov.concepts.join('/'))+' · ' : ''}原始分 <b style="font-size:16px">${fmt(ov?.score_raw,1)}</b> · 综合 <b>${fmt(ov?.score_adj,1)}</b>${ov?.eps_bonus ? ' <span style="color:#6b7280;font-size:12px">（含EPS软加分+1）</span>' : ''}${ov?.revised===1 ? `<span style="color:#b45309;font-weight:700"> ⚠已修订(前${fmt(ov.score_prev,1)})</span>` : ''}${ov?.fallback===1 ? `<span style="color:#dc2626;font-weight:700"> ⚠量化兜底</span>` : ''}
+        <span style="font-size:13px;color:V("--txt")">${(ov?.industry && ov.industry.ind && ov.industry.ind!=='未分类') ? '行业 '+esc(ov.industry.ind)+' · ' : ''}${(ov?.concepts && ov.concepts.length) ? '概念 '+esc(ov.concepts.join('/'))+' · ' : ''}原始分 <b style="font-size:16px">${fmt(ov?.score_raw,1)}</b> · 综合 <b>${fmt(ov?.score_adj,1)}</b>${ov?.eps_bonus ? ' <span style="color:V('--sub');font-size:12px">（含EPS软加分+1）</span>' : ''}${ov?.revised===1 ? `<span style="color:V("--warn");font-weight:700"> ⚠已修订(前${fmt(ov.score_prev,1)})</span>` : ''}${ov?.fallback===1 ? `<span style="color:${V("--up")};font-weight:700"> ⚠量化兜底</span>` : ''}
           · basalt <b>${esc(ov?.basalt_view||'—')}</b> 信心${Math.round(num(ov?.confidence))}% · 风险 ${fmt(ov?.risk)}</span>
       </div>
-      <div style="margin-top:6px;font-size:13px;color:#374151">
+      <div style="margin-top:6px;font-size:13px;color:V("--txt")">
         买区 <b>${fmt(ov?.buy_lo)} ~ ${fmt(ov?.buy_hi)}</b>
-        · 止盈 <b style="color:#16a34a">${fmt(ov?.tp1)}</b> / ${fmt(ov?.tp2)}
-        · 止损 <b style="color:#dc2626">${fmt(ov?.sl)}</b>
+        · 止盈 <b style="color:${V("--dn")}">${fmt(ov?.tp1)}</b> / ${fmt(ov?.tp2)}
+        · 止损 <b style="color:${V("--up")}">${fmt(ov?.sl)}</b>
         · 现价 ${fmt(f.close)}
       </div>
     </div>
     ${secH('🧠 BASALT 观点')}
-    <div style="font-size:13px;color:#374151;line-height:1.7">${esc(basaltTxt)}</div>
+    <div style="font-size:13px;color:V("--txt");line-height:1.7">${esc(basaltTxt)}</div>
     ${secH('📊 因子明细')}
     ${facHtml}
     ${derHtml}
@@ -1088,15 +1092,15 @@ async function loadSim() {
   const fl = hold.reduce((s, r) => s + (r.pnl_amt || 0), 0);
   const rl = sold.reduce((s, r) => s + (r.pnl || 0), 0);
   const lvChip = r => r.level
-    ? `<span style="color:#fff;background:${COLORS[r.level]||'#64748b'};padding:2px 8px;border-radius:6px;font-size:12px;font-weight:600">${esc(r.level)}</span>`
-    : '<span style="color:#98a1b3;font-size:12px">待盘后分析</span>';
-  const pnlCol = v => v == null ? '—' : `<span style="color:${v>=0?'#dc2626':'#16a34a'};font-weight:600">${v>=0?'+':''}${fmt(v)}</span>`;
+    ? `<span style="color:${V("--on-accent")};background:${COLORS[r.level]||V("--sub")};padding:2px 8px;border-radius:6px;font-size:12px;font-weight:600">${esc(r.level)}</span>`
+    : '<span style="color:V('--dim');font-size:12px">待盘后分析</span>';
+  const pnlCol = v => v == null ? '—' : `<span style="color:${v>=0?V("--up"):V("--dn")};font-weight:600">${v>=0?'+':''}${fmt(v)}</span>`;
   let html = `<div class="toolbar">🎮 模拟炒股 · 初始 ${fmt(d.init_cash,0)} 元 · 最多同时持有 3 只 · 数量须为 100 股整数倍 · 盘后跑批自动跟随分析出四色</div>
   <div class="statline">
     <div class="stat"><b>${fmt(d.cash,0)}</b><span>可用现金</span></div>
     <div class="stat"><b>${fmt(mv,0)}</b><span>持仓市值</span></div>
-    <div class="stat"><b style="color:${fl>=0?'#dc2626':'#16a34a'}">${fl>=0?'+':''}${fmt(fl,0)}</b><span>浮动盈亏</span></div>
-    <div class="stat"><b style="color:${rl>=0?'#dc2626':'#16a34a'}">${rl>=0?'+':''}${fmt(rl,0)}</b><span>已实现盈亏</span></div>
+    <div class="stat"><b style="color:${fl>=0?V("--up"):V("--dn")}">${fl>=0?'+':''}${fmt(fl,0)}</b><span>浮动盈亏</span></div>
+    <div class="stat"><b style="color:${rl>=0?V("--up"):V("--dn")}">${rl>=0?'+':''}${fmt(rl,0)}</b><span>已实现盈亏</span></div>
     <div class="stat"><b>${fmt(d.cash+mv,0)}</b><span>总资产</span></div>
   </div>
   <div class="toolbar" style="color:var(--txt)">
@@ -1104,7 +1108,7 @@ async function loadSim() {
     买入价 <input id="sim-px" placeholder="留空=最新收盘" style="width:130px;padding:6px 10px;border:1px solid var(--line);border-radius:8px">
     数量(股) <input id="sim-sh" placeholder="100的倍数" style="width:110px;padding:6px 10px;border:1px solid var(--line);border-radius:8px">
     <button class="btn" onclick="simBuy()">买入</button>
-    <span id="sim-msg" style="font-size:12px;color:#b45309"></span>
+    <span id="sim-msg" style="font-size:12px;color:V("--warn")"></span>
   </div>`;
   html += `<div class="sec-title">📌 持仓 <small>四色由盘后跑批跟随分析生成</small></div>`;
   if (!hold.length) html += `<div class="toolbar">暂无持仓 · 上方输入代码买入</div>`;
@@ -1112,11 +1116,11 @@ async function loadSim() {
     html += `<table><tr><th>标的</th><th>买入日</th><th>买价</th><th>股数</th><th>成本</th><th>现价</th><th>涨跌%</th><th>浮动盈亏</th><th>移动止损</th><th>四色</th><th>结论日</th><th>理由</th><th>操作</th></tr>`;
     for (const r of hold) {
       const nm = (r.name&&r.name.trim())?r.name:r.code;
-      html += `<tr><td><b>${esc(nm)}</b> <span style="color:#6b7280;font-size:11px">${esc(r.code)}</span></td>
+      html += `<tr><td><b>${esc(nm)}</b> <span style="color:V("--sub");font-size:11px">${esc(r.code)}</span></td>
         <td>${esc(r.buy_date)}</td><td>${fmt(r.buy_price)}</td><td>${num(r.shares)}</td><td>${fmt(r.cost,0)}</td>
-        <td>${r.price?fmt(r.price):'—'}</td><td>${r.updown!=null?`<span style="color:${num(r.updown)>=0?'#dc2626':'#16a34a'}">${num(r.updown)>=0?'+':''}${fmt(r.updown)}%</span>`:'—'}</td>
-        <td>${pnlCol(r.pnl_amt)}</td><td title="${esc(r.trail_info||'')}">${r.trail_sl!=null?`<b style="color:${r.trail_raised?'#dc2626':'#6b7280'}">${fmt(r.trail_sl)}</b>${r.trail_raised?' <small style="color:#dc2626">↑已抬</small>':''}`:'—'}</td><td>${lvChip(r)}</td><td>${esc(r.concl_date||'—')}</td>
-        <td style="max-width:320px;font-size:11px;color:#6b7280">${esc(r.rationale||'')}</td>
+        <td>${r.price?fmt(r.price):'—'}</td><td>${r.updown!=null?`<span style="color:${num(r.updown)>=0?V("--up"):V("--dn")}">${num(r.updown)>=0?'+':''}${fmt(r.updown)}%</span>`:'—'}</td>
+        <td>${pnlCol(r.pnl_amt)}</td><td title="${esc(r.trail_info||'')}">${r.trail_sl!=null?`<b style="color:${r.trail_raised?V("--up"):${V('--sub')}}">${fmt(r.trail_sl)}</b>${r.trail_raised?' <small style="color:${V('--up')}">↑已抬</small>':''}`:'—'}</td><td>${lvChip(r)}</td><td>${esc(r.concl_date||'—')}</td>
+        <td style="max-width:320px;font-size:11px;color:V("--sub")">${esc(r.rationale||'')}</td>
         <td><button class="btn ghost" onclick="simSell('${esc(jsq(r.code))}')">卖出</button></td></tr>`;
     }
     html += `</table>`;
@@ -1126,7 +1130,7 @@ async function loadSim() {
     <table><tr><th>标的</th><th>买入日</th><th>买价</th><th>卖出日</th><th>卖价</th><th>股数</th><th>盈亏</th></tr>`;
     for (const r of sold) {
       const nm = (r.name&&r.name.trim())?r.name:r.code;
-      html += `<tr><td><b>${esc(nm)}</b> <span style="color:#6b7280;font-size:11px">${esc(r.code)}</span></td>
+      html += `<tr><td><b>${esc(nm)}</b> <span style="color:V("--sub");font-size:11px">${esc(r.code)}</span></td>
         <td>${esc(r.buy_date)}</td><td>${fmt(r.buy_price)}</td><td>${esc(r.sell_date)}</td><td>${fmt(r.sell_price)}</td><td>${num(r.shares)}</td>
         <td>${pnlCol(r.pnl)}</td></tr>`;
     }
@@ -1170,22 +1174,22 @@ async function simSell(code) {
 async function loadAnalysis() {
   const box = document.getElementById('analysis-report');
   if (!box) return;
-  box.innerHTML = '<div class="toolbar" style="font-size:12px;color:#6b7280">⏳ 计算有效性分析...</div>';
+  box.innerHTML = '<div class="toolbar" style="font-size:12px;color:V('--sub')">⏳ 计算有效性分析...</div>';
   let r;
   try { r = await api('/api/analysis', null, 60000); }
   catch (e) { box.innerHTML = `<div class="toolbar">⚠️ 有效性分析失败（${esc((e && e.message) || e)}）</div>`; return; }
   const cnt = (v, d) => (v == null ? '—' : fmt(v, d == null ? 2 : d));
-  const icCol = v => (v == null ? '#94a3b8' : (v > 0 ? '#16a34a' : '#dc2626'));
+  const icCol = v => (v == null ? V("--dim") : (v > 0 ? V("--dn") : V("--up")));
   let html = `<div class="sec-title" style="margin-top:26px">📈 有效性分析
     <small>RankIC = 同日截面「评分 vs 次日收益」的秩相关；样本 ${num(r.samples)} 笔 / ${num(r.days)} 个交易日</small></div>`;
   if (r.status !== 'ok') {
-    html += `<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:12px 16px;font-size:13px;color:#78350f">
+    html += `<div style="background:V("--warn-bg");border:1px solid V("--warn-bg");border-radius:10px;padding:12px 16px;font-size:13px;color:V("--warn")">
       ⏳ 样本不足，还差 <b>${num((r.need || {}).samples)}</b> 笔 / <b>${num((r.need || {}).days)}</b> 个交易日才能出结论。
-      <br><span style="color:#92400e">${esc(r.note || '')}</span>
-      <br><span style="color:#92400e">先把每日盘后批跑满两周，这页会自动变成正式报告——在此之前任何"调参"都是拟合噪声。</span></div>`;
+      <br><span style="color:V("--warn")">${esc(r.note || '')}</span>
+      <br><span style="color:V("--warn")">先把每日盘后批跑满两周，这页会自动变成正式报告——在此之前任何"调参"都是拟合噪声。</span></div>`;
     if ((r.tiers || []).length) {
       html += `<table style="margin-top:10px"><tr><th>档位</th><th>n</th><th>胜率</th><th>均收益</th></tr>`;
-      for (const t of r.tiers) html += `<tr><td><b style="color:${COLORS[t.level] || '#666'}">${esc(t.level)}</b></td>
+      for (const t of r.tiers) html += `<tr><td><b style="color:${COLORS[t.level] || ${V('--sub')}}">${esc(t.level)}</b></td>
         <td>${num(t.n)}</td><td>${t.win_rate != null ? fmt(t.win_rate, 1) + '%' : '—'}</td>
         <td class="${num(t.avg_ret) >= 0 ? 'up' : 'dn'}">${fmt(t.avg_ret)}%</td></tr>`;
       html += '</table>';
@@ -1198,9 +1202,9 @@ async function loadAnalysis() {
     <div class="stat"><b style="color:${icCol(sic.mean)}">${sic.mean != null ? (sic.mean > 0 ? '+' : '') + fmt(sic.mean, 3) : '—'}</b><span>评分 RankIC</span></div>
     <div class="stat"><b>${cnt(sic.icir)}</b><span>ICIR</span></div>
     <div class="stat"><b>${sic.pos_ratio != null ? fmt(sic.pos_ratio, 0) + '%' : '—'}</b><span>正 IC 占比</span></div>
-    <div class="stat"><b style="color:${num(ev.per_trade) >= 0 ? '#16a34a' : '#dc2626'}">${ev.per_trade != null ? (ev.per_trade > 0 ? '+' : '') + fmt(ev.per_trade, 3) + '%' : '—'}</b><span>单笔期望(原始走势)</span></div>
+    <div class="stat"><b style="color:${num(ev.per_trade) >= 0 ? V("--dn") : V("--up")}">${ev.per_trade != null ? (ev.per_trade > 0 ? '+' : '') + fmt(ev.per_trade, 3) + '%' : '—'}</b><span>单笔期望(原始走势)</span></div>
     <div class="stat"><b>${cnt(ev.profit_factor)}</b><span>盈亏比 PF</span></div>
-    <div class="stat"><b style="color:#dc2626">${cnt(ev.max_dd, 2)}%</b><span>最大回撤</span></div>
+    <div class="stat"><b style="color:${V("--up")}">${cnt(ev.max_dd, 2)}%</b><span>最大回撤</span></div>
   </div>`;
   const icRow = (name, s) => `<tr><td>${esc(name)}</td>
     <td style="color:${icCol(s.mean)};font-weight:600">${s.mean != null ? (s.mean > 0 ? '+' : '') + fmt(s.mean, 3) : '—'}</td>
@@ -1214,7 +1218,7 @@ async function loadAnalysis() {
     <table><tr><th>因子</th><th>RankIC</th><th>ICIR</th><th>正IC</th><th>天数</th></tr>
     ${Object.keys(r.factors || {}).map(k => icRow(r.factors[k].cn || k, r.factors[k])).join('')}</table>
     <table style="margin-top:6px"><tr><th>档位</th><th>n</th><th>胜率</th><th>均收益</th><th>PF</th></tr>
-    ${(r.tiers || []).map(t => `<tr><td><b style="color:${COLORS[t.level] || '#666'}">${esc(t.level)}</b></td>
+    ${(r.tiers || []).map(t => `<tr><td><b style="color:${COLORS[t.level] || ${V('--sub')}}">${esc(t.level)}</b></td>
       <td>${num(t.n)}</td><td>${t.win_rate != null ? fmt(t.win_rate, 1) + '%' : '—'}</td>
       <td class="${num(t.avg_ret) >= 0 ? 'up' : 'dn'}">${fmt(t.avg_ret)}%</td><td>${cnt(t.profit_factor)}</td></tr>`).join('')}</table></div>
   </div>`;
@@ -1224,12 +1228,12 @@ async function loadAnalysis() {
     const span = Math.max(hi - lo, 0.5);
     html += `<div style="margin-top:14px"><div style="font-size:13px;font-weight:700;margin:6px 0">等权净值曲线（最近 ${curve.length} 个核对日）</div>
       <div style="display:flex;align-items:flex-end;gap:2px;height:70px;background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:6px">
-      ${curve.map(c => `<div title="${esc(c.day)} 净值${fmt(c.equity, 2)} 回撤${fmt(c.dd, 2)}%" style="flex:1;height:${Math.max(4, ((c.equity - lo) / span) * 100)}%;background:${c.ret >= 0 ? '#16a34a' : '#dc2626'};border-radius:2px"></div>`).join('')}
+      ${curve.map(c => `<div title="${esc(c.day)} 净值${fmt(c.equity, 2)} 回撤${fmt(c.dd, 2)}%" style="flex:1;height:${Math.max(4, ((c.equity - lo) / span) * 100)}%;background:${c.ret >= 0 ? V("--dn") : V("--up")};border-radius:2px"></div>`).join('')}
       </div></div>`;
   }
-  html += `<div style="margin-top:14px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:10px;padding:12px 16px;font-size:13px">
+  html += `<div style="margin-top:14px;background:V("--info-bg");border:1px solid V("--acc");border-radius:10px;padding:12px 16px;font-size:13px">
     <b>📌 解读</b><ul style="margin:6px 0 0 18px;padding:0">${(r.advice || []).map(a => `<li>${esc(a)}</li>`).join('')}</ul>
-    <div style="margin-top:8px;color:#64748b;font-size:12px">RankIC 经验参照：|均值|>0.05 有微弱预测力，>0.1 强；ICIR>0.3 说明不靠单日走运。改任何权重前需重新累计 40 笔。</div></div>`;
+    <div style="margin-top:8px;color:V("--sub");font-size:12px">RankIC 经验参照：|均值|>0.05 有微弱预测力，>0.1 强；ICIR>0.3 说明不靠单日走运。改任何权重前需重新累计 40 笔。</div></div>`;
   box.innerHTML = html;
 }
 
@@ -1253,13 +1257,13 @@ async function loadLedger() {
       <div class="stat"><b>${num(g.tp)}</b><span>止盈</span></div>
       <div class="stat"><b>${num(g.sl)}</b><span>止损</span></div>
       <div class="stat"><b>${g.win_rate!=null?fmt(g.win_rate,1)+'%':'—'}</b><span>胜率</span></div>
-      <div class="stat"><b style="color:${num(g.avg_ret)>=0?'#dc2626':'#16a34a'}">${fmt(g.avg_ret)}%</b><span>平均收益</span></div>
+      <div class="stat"><b style="color:${num(g.avg_ret)>=0?V("--up"):V("--dn")}">${fmt(g.avg_ret)}%</b><span>平均收益</span></div>
     </div>`;
   };
   let html = `<div style="margin:4px 0 12px"><button class="btn" onclick="runHealth(this)">🩺 策略体检</button>
     <button class="btn" onclick="doExport('week')" style="margin-left:8px">📤 导出周报数据</button>
     <button class="btn" onclick="doExport('month')" style="margin-left:8px">📤 导出月报数据</button>
-    <span style="color:#6b7280;font-size:12px;margin-left:10px">用台账回测结果反向审视选股/评级/价位策略，给出可执行建议</span></div>
+    <span style="color:V("--sub");font-size:12px;margin-left:10px">用台账回测结果反向审视选股/评级/价位策略，给出可执行建议</span></div>
   <div id="health-report"></div><div id="analysis-report"></div>` + statGroup('T+1 统计', st.t1) + statGroup('T+5 统计', st.t5) +
   `<table style="margin-top:14px"><tr><th>标的</th><th>信号日</th><th>核对日</th><th>周期</th><th>入场价</th><th>结论</th><th>触买入区</th><th>触止盈</th><th>触止损</th><th>高开%</th><th>区间涨跌</th><th>备注</th></tr>`;
   for (const r of (d.rows||[])) {
@@ -1267,17 +1271,17 @@ async function loadLedger() {
     const la = r.lookahead===1;
     const gapN = r.gap_pct!=null ? Number(r.gap_pct) : null;
     const gap = (gapN!=null && isFinite(gapN)) ? `<span class="${gapN>=0?'up':'dn'}">${gapN>=0?'+':''}${fmt(gapN)}%</span>` : '—';
-    html += `<tr style="${la?'opacity:.5':''}"><td><b>${esc(nm)}</b> <span style="color:#6b7280;font-size:11px">${esc(r.code)}</span></td>
+    html += `<tr style="${la?'opacity:.5':''}"><td><b>${esc(nm)}</b> <span style="color:V("--sub");font-size:11px">${esc(r.code)}</span></td>
       <td>${esc(r.sig_date)}</td><td>${esc(r.chk_date)}</td>
       <td><b>${esc(r.horizon||'—')}</b></td><td>${fmt(r.entry_px)}</td>
-      <td style="color:${COLORS[r.level]||'#666'};font-weight:700">${esc(r.level||'')}</td>
+      <td style="color:${COLORS[r.level]||V('--sub')};font-weight:700">${esc(r.level||'')}</td>
       <td>${r.buy_hit?'✅':'—'}</td><td>${r.tp1_hit?'🎯':'—'}</td><td>${r.sl_hit?'⛔':'—'}</td>
       <td>${gap}</td>
       <td class="${num(r.ret_pct)>=0?'up':'dn'}">${fmt(r.ret_pct)}%</td>
-      <td>${esc(r.note||'')}${la?' <b style="color:#b45309">⚠ 前视样本</b>':''}</td></tr>`;
+      <td>${esc(r.note||'')}${la?' <b style="color:V('--warn')">⚠ 前视样本</b>':''}</td></tr>`;
   }
   const fee = d.avg_fee_pct!=null ? fmt(d.avg_fee_pct,2) : '0.12';
-  html += `</table><div style="margin-top:10px;font-size:12px;color:#6b7280">收益为原始走势（v3 起不扣费、不模拟成交）；前视样本只留档不计入统计</div>`;
+  html += `</table><div style="margin-top:10px;font-size:12px;color:V("--sub")">收益为原始走势（v3 起不扣费、不模拟成交）；前视样本只留档不计入统计</div>`;
   page.innerHTML = html;
   loadAnalysis();
 }
@@ -1287,8 +1291,8 @@ async function runHealth(btn) {
   let r;
   try { r = await api('/api/healthcheck'); }
   catch (e) { if (btn) { btn.disabled = false; btn.textContent = '🩺 策略体检'; } return; }
-  let html = `<div style="background:#f0f9ff;border:1px solid #bae6fd;border-radius:12px;padding:14px 18px;margin-bottom:14px">
-    <b style="font-size:15px">🩺 策略体检报告</b> <span style="color:#6b7280;font-size:12px">样本 ${num(r.n)} 笔 · ${r.ok?'已达首检规模':'攒样本中'}</span><table style="margin-top:8px">`;
+  let html = `<div style="background:V("--info-bg");border:1px solid V("--acc");border-radius:12px;padding:14px 18px;margin-bottom:14px">
+    <b style="font-size:15px">🩺 策略体检报告</b> <span style="color:V("--sub");font-size:12px">样本 ${num(r.n)} 笔 · ${r.ok?'已达首检规模':'攒样本中'}</span><table style="margin-top:8px">`;
   for (const s of (r.sections||[])) html += `<tr><th style="white-space:nowrap">${esc(s.title)}</th><td>${esc(s.body)}</td></tr>`;
   html += `</table><div style="margin-top:10px"><b>📌 优化建议</b><ul style="margin:6px 0 0 18px;padding:0">`;
   for (const a of (r.advice||[])) html += `<li style="margin:3px 0">${esc(a)}</li>`;
@@ -1319,7 +1323,7 @@ async function loadSettings() {
                   ['trailing_stop','移动止损·启用(1=开,0=关)'],['trailing_mode','移动止损·模式(breakeven=保本/atr=跟踪)'],['trailing_trigger_pct','移动止损·触发涨幅%(保本模式)'],['trailing_atr_mult','移动止损·ATR倍数(跟踪模式)']];
   let html = `<div class="form"><b>评级与筛选阈值</b><br>`;
   for (const [k,label] of fields) html += `<label>${label}</label><input id="set_${k}" value="${esc(s[k]??'')}"><br>`;
-  html += `<br><button class="btn" onclick="saveSettings()">保存</button> <span id="set-msg" style="margin-left:12px;font-size:12px;color:#16a34a"></span></div>
+  html += `<br><button class="btn" onclick="saveSettings()">保存</button> <span id="set-msg" style="margin-left:12px;font-size:12px;color:${V("--dn")}"></span></div>
   <div class="form"><b>自选池</b><div id="wl"></div>
   <br><input id="newcode" placeholder="代码或名称（如 603893 / 片仔癀）" style="width:250px">
   <button class="btn" onclick="addCode()">添加</button></div>`;
@@ -1336,10 +1340,10 @@ async function saveSettings(){
   if (msg) msg.textContent = '';
   try {
     await api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    if (msg) { msg.style.color = '#16a34a'; msg.textContent = '✅ 已保存'; }
+    if (msg) { msg.style.color = V("--dn"); msg.textContent = '✅ 已保存'; }
   } catch (e) {
     showErr((e&&e.message)||e||'保存失败');
-    if (msg) { msg.style.color = '#dc2626'; msg.textContent = '⚠ 保存失败：' + ((e&&e.message)||e||''); }
+    if (msg) { msg.style.color = V("--up"); msg.textContent = '⚠ 保存失败：' + ((e&&e.message)||e||''); }
   }
 }
 async function addCode(){
@@ -1364,22 +1368,22 @@ async function loadDQ() {
   try { d = await api('/api/dataquality'); }
   catch (e) { el.innerHTML = `<div class="toolbar">⚠️ 读取失败（${esc((e&&e.message)||e)}） <button class="btn" onclick="loadDQ()" style="margin-left:10px">↻ 重试</button></div>`; return; }
   const score = d.score==null ? null : Number(d.score);
-  const scCol = score==null||!isFinite(score) ? '#64748b' : (score>=80?'#16a34a':(score>=60?'#d97706':'#dc2626'));
-  const LV = {error:['#dc2626','#fee2e2','#991b1b'], warn:['#d97706','#fffbeb','#92400e'], ok:['#16a34a','#ecfdf5','#166534']};
+  const scCol = score==null||!isFinite(score) ? V("--sub") : (score>=80?V("--dn"):(score>=60?V("--warn"):V("--up")));
+  const LV = {error:[V("--up"),V("--danger-bg"),V("--danger")], warn:[V("--warn"),V("--warn-bg"),V("--warn")], ok:[V("--dn"),V("--success-bg"),V("--success")]};
   let html = `<div style="display:flex;align-items:center;gap:14px;margin:6px 0 16px;flex-wrap:wrap">
     <div style="font-size:18px;font-weight:800">📋 数据质量</div>
     <div style="background:${scCol}1a;border:1px solid ${scCol}55;color:${scCol};border-radius:99px;padding:6px 16px;font-weight:800">健康度 ${score!=null&&isFinite(score)?score:'—'}/100</div>
     <button class="btn ghost" onclick="loadDQ()">↻ 刷新</button>
-    <span style="font-size:12px;color:#6b7280">级别：error 红 / warn 黄 / ok 绿</span></div>`;
+    <span style="font-size:12px;color:V("--sub")">级别：error 红 / warn 黄 / ok 绿</span></div>`;
   const items = d.items||[];
   if (!items.length) html += '<div class="toolbar">暂无检查项</div>';
   else {
     html += '<table><tr><th style="width:80px">级别</th><th style="width:220px">检查项</th><th>说明</th></tr>';
     for (const it of items) {
       const lv = String(it.level||'').toLowerCase();
-      const c = LV[lv] || ['#64748b','#f1f5f9','#334155'];
+      const c = LV[lv] || [V("--sub"),${V('--card2')},${V('--txt')}];
       html += `<tr><td><span style="background:${c[1]};color:${c[2]};border:1px solid ${c[0]}55;border-radius:99px;padding:2px 10px;font-size:12px;font-weight:700">${esc(it.level||'—')}</span></td>
-        <td><b>${esc(it.title||'')}</b></td><td style="font-size:12.5px;color:#374151;line-height:1.7">${esc(it.body||'')}</td></tr>`;
+        <td><b>${esc(it.title||'')}</b></td><td style="font-size:12.5px;color:V("--txt");line-height:1.7">${esc(it.body||'')}</td></tr>`;
     }
     html += '</table>';
   }
