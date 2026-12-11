@@ -873,8 +873,18 @@ async function runNow(session) {
 let _thrCache = null;
 async function openDetail(code) {
   const d = await api('/api/kline/'+code);
-  const ov = ((OVERVIEW||{}).conclusions||[]).find(x=>x.code===code);
+  let ov = ((OVERVIEW||{}).conclusions||[]).find(x=>x.code===code);
   const pick = ((OVERVIEW||{}).picks||[]).find(p=>p.code===code);
+  if (!ov) {
+    // 预备池/无结论标的：弹窗自足——分数/四维/赔率/共振全部来自 /api/kline features，不依赖 conclusions
+    const f = (d && d.features) || {};
+    let wpName = '';
+    try { const wp = await api('/api/watchpool'); wpName = ([...((wp||{}).rows||[]), ...((wp||{}).trend_rows||[])].find(x=>x.code===code)||{}).name || ''; } catch (e) {}
+    ov = { name: wpName || code, level: '', score_raw: f.score_raw, score_detail: f.score_detail,
+           buy_lo: f.zones && f.zones.buy_lo, buy_hi: f.zones && f.zones.buy_hi,
+           tp1: f.zones && f.zones.tp1, sl: f.zones && f.zones.sl,
+           rr_now: f.zones && f.zones.rr_now, rr_zone: f.zones && f.zones.rr_zone, action: f.zones && f.zones.action };
+  }
   const nm = (ov?.name && ov.name.trim()) ? ov.name : ((pick?.name && pick.name.trim()) ? pick.name : code);
   const col = COLORS[ov?.level]||'#666';
   document.getElementById('mtitle').innerHTML =
