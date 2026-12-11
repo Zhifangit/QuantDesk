@@ -8,6 +8,17 @@ verdict 词表仅限：满仓猛干 / 轻仓尝试 / 观望 / 立即止损（无
 
 BUY_LEVELS = ('满仓猛干', '轻仓尝试')
 
+from quantdb import DEFAULT_SETTINGS as _DS
+
+
+def _thr_rr(x):
+    """C1：门槛单一来源——未传值回退 quantdb.DEFAULT_SETTINGS。"""
+    try:
+        v = float(x)
+        return v if v == v else float(_DS['thr_full_rr'])
+    except (TypeError, ValueError):
+        return float(_DS['thr_full_rr'])
+
 
 def _f(x):
     """安全转 float；None/非法值返回 None。"""
@@ -36,7 +47,7 @@ def zone_pos(px, buy_lo, buy_hi):
 
 def price_verdict(level, px, buy_lo=None, buy_hi=None, sl=None, tp1=None, *,
                   pct=0.0, vr=None, vr_ok=1.0, vr_strong=1.5, rr=None,
-                  thr_full_rr=1.4, gates_ok=False, is_holding=False,
+                  thr_full_rr=None, gates_ok=False, is_holding=False,
                   max_chase_px=None, cur_level=None, overheat=False):
     """返回 {verdict, tag, action, reasons[]}；优先级从上到下：
     1) px<=sl       → tag=stop：买入档或持仓给'立即止损'，否则'观望'
@@ -53,6 +64,8 @@ def price_verdict(level, px, buy_lo=None, buy_hi=None, sl=None, tp1=None, *,
     - cur_level 非 None 且不在买入档：zone_light/zone_weak 不给'轻仓尝试' → '观望'/level_block
       （盘中重筛/重估不得把盘后终档不是买入档的票覆写成轻仓）
     """
+    thr_full_rr = _thr_rr(thr_full_rr)
+
     def out(verdict, tag, action, reasons):
         return {'verdict': verdict, 'tag': tag, 'action': action, 'reasons': reasons}
 

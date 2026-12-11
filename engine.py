@@ -15,6 +15,7 @@ v2 变更（2026-12-08 评估后重写，详见 docs/V2改造说明.md）
 3. 阈值判断用 score_raw（四维原始分 0~100），大盘/行业/RS 因子只做展示与风险否决，不再整体平移阈值
 """
 import math
+from quantdb import DEFAULT_SETTINGS as _DS
 
 import pandas as pd
 
@@ -369,19 +370,20 @@ def is_overheat(f):
     return bool(reasons), reasons
 
 
-def full_gates(f, thr_full_score=82, temp=None):
+def full_gates(f, thr_full_score=None, temp=None):
     """盘后满仓闸门（唯一口径）：分数达标 + 机器档位上限>=85 + 大盘>-6 + 未过热。
 
     v3.1：档位上限≥85 = 三条共振全中且 60日位置<70%、RSI6<80；
     「成立两条」的 70~84 档最多轻仓，不再给满仓（12-11 定）。
     v3.2（任务 B）：市场温度计 temp 非 None 且 <50 → 不给满仓（直接 False）。
     """
+    thr_full_score = _f(thr_full_score, float(_DS['thr_full_score']))
     if temp is not None and _f(temp, 100.0) < 50:
         return False
     band = f.get('conf_band') or [None, None]
     band_hi = band[1] if isinstance(band, (list, tuple)) and len(band) > 1 else None
     over, _ = is_overheat(f)
-    return bool((_f(f.get('score_raw'), 0) >= _f(thr_full_score, 82))
+    return bool((_f(f.get('score_raw'), 0) >= thr_full_score)
                 and (band_hi is not None and _f(band_hi, 0) >= 85)
                 and (_f(f.get('mkt_adj'), 0) > -6)
                 and not over)
@@ -706,9 +708,9 @@ ACTION_COLORS = {'现价可买': '#2563eb', '不参与': '#6b7280'}
 
 
 def final_level(quant_score_v, basalt_view, confidence, risk, below_sl,
-                thr_full_score=85, thr_full_conf=70, thr_light_score=65,
+                thr_full_score=None, thr_full_conf=None, thr_light_score=None,
                 rr_now=9.0, rr_zone=9.0, mkt_adj=0,
-                thr_full_rr=1.4, thr_light_rr=0.9, band_hi=None):
+                thr_full_rr=None, thr_light_rr=None, band_hi=None):
     """四色终评 v2.2：四道闸
 
     ① 赔率闸：满仓要求现价赔率 ≥ thr_full_rr；轻仓要求「现价赔率 ≥ thr_light_rr 或 回踩赔率 ≥ RR_ZONE_ACTION(2.0)」
@@ -718,6 +720,12 @@ def final_level(quant_score_v, basalt_view, confidence, risk, below_sl,
     ④ 过热封顶：band_hi < 40（过热/矛盾≥2 条）时最多「观望」，不给任何买入档
     quant_score_v 传 score_raw（四维原始分），不传加因子后的分数，避免阈值随大盘平移
     """
+    # C1：门槛单一来源——未传值时一律回退 quantdb.DEFAULT_SETTINGS，不再各自硬编码
+    thr_full_score = _f(thr_full_score, float(_DS['thr_full_score']))
+    thr_full_conf = _f(thr_full_conf, float(_DS['thr_full_conf']))
+    thr_light_score = _f(thr_light_score, float(_DS['thr_light_score']))
+    thr_full_rr = _f(thr_full_rr, float(_DS['thr_full_rr']))
+    thr_light_rr = _f(thr_light_rr, float(_DS['thr_light_rr']))
     if below_sl:
         return '立即止损'
     # v2.2：机器档位 0~39（过热/矛盾 ≥2 条）→ 最多观望，不给任何买入档

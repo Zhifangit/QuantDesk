@@ -111,8 +111,8 @@ def reassess_all(db, progress=None):
     _vr_setting = qdb.get_number(db, 'reassess_vr_thr', 1.0)
     vr_ok = max(0.6, min(2.5, _vr_setting))
     vr_strong = round(vr_ok * 1.5, 2)
-    thr_full_rr = qdb.get_number(db, 'thr_full_rr', 1.4)
-    thr_full_score = qdb.get_number(db, 'thr_full_score', 85)
+    thr_full_rr = qdb.get_number(db, 'thr_full_rr')
+    thr_full_score = qdb.get_number(db, 'thr_full_score')
     # 持仓集合（真实持仓设置 + 模拟盘在手持仓）：供 price_verdict 的 is_holding
     holdings = set(x for x in (qdb.get_setting(db, 'holdings') or '').split(',') if x.strip())
     try:

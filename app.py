@@ -194,11 +194,11 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
                 _log(f'{code}: 持仓跌破最新止损线 {ref_sl:.2f}（实时价 {live_px:.2f}）')
         except Exception:
             below_sl = False
-    thr_full_score = qdb.get_number(db, 'thr_full_score', 85)
-    thr_full_conf = qdb.get_number(db, 'thr_full_conf', 70)
-    thr_light_score = qdb.get_number(db, 'thr_light_score', 65)
-    thr_full_rr = qdb.get_number(db, 'thr_full_rr', 1.4)
-    thr_light_rr = qdb.get_number(db, 'thr_light_rr', 0.9)
+    thr_full_score = qdb.get_number(db, 'thr_full_score')
+    thr_full_conf = qdb.get_number(db, 'thr_full_conf')
+    thr_light_score = qdb.get_number(db, 'thr_light_score')
+    thr_full_rr = qdb.get_number(db, 'thr_full_rr')
+    thr_light_rr = qdb.get_number(db, 'thr_light_rr')
     band = f.get('conf_band') or (0, 100, '')
     # v3：价位取整到真实最小报价单位（股票 0.01 元，ETF 0.001 元），否则无法直接挂单
     if category != 'etf':
@@ -1314,8 +1314,8 @@ def _wp_live(db, r, temp_score, idx_pct):
         if not f:
             return out
         z = engine.price_zones(f)
-        thr_full = qdb.get_number(db, 'thr_full_score', 82)
-        thr_light = qdb.get_number(db, 'thr_light_score', 60)
+        thr_full = qdb.get_number(db, 'thr_full_score')
+        thr_light = qdb.get_number(db, 'thr_light_score')
         sc = float(r.get('score') or 0)
         base = '满仓猛干' if sc >= thr_full else ('轻仓尝试' if sc >= thr_light else '观望')
         gates = engine.full_gates(f, thr_full, temp=temp_score)
@@ -1331,7 +1331,7 @@ def _wp_live(db, r, temp_score, idx_pct):
                                   z.get('sl'), z.get('tp1'),
                                   pct=out['pct'] or 0, vr=vr, vr_ok=vr_ok,
                                   vr_strong=round(vr_ok * 1.5, 2), rr=z.get('rr_now'),
-                                  thr_full_rr=qdb.get_number(db, 'thr_full_rr', 1.4),
+                                  thr_full_rr=qdb.get_number(db, 'thr_full_rr'),
                                   gates_ok=gates, is_holding=False,
                                   max_chase_px=engine.max_chase_px(z.get('buy_hi') or 0),
                                   overheat=engine.is_overheat(f)[0])
