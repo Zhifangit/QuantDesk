@@ -1,25 +1,5 @@
 # -*- coding: utf-8 -*-
-"""basalt 深析 v4：去锚定提示词 + 输出校验 + 重试 + 版本记录 + 多通道 + 公式兜底
-
-v1 的问题（评估报告 P1-4/5、工程 P1-16）
-1. 提示词里直接把「量化评分 86/100」喂给模型，再要求它"独立定性" → 模型被自己的量化分锚定，
-   实测乐观率 75.5%、信心中位数 64、风险中位数 0.52，分布极窄，几乎没有区分度
-2. 输出只归一枚举，`confidence/risk` 直接 float() 不裁剪：risk 若按百分制返回 42 就永远不满足
-   `risk<=0.55`，confidence 返回 120 则永远满足 `>=70` —— 静默改变四色
-3. 无重试；model 名硬编码
-v2
-- 提示词不再给分值，只给结构化量价事实；明确要求置信度用满 0~100
-- v2.2：风险分已改为 `formula_risk` 公式计算（LLM 的 risk 只留档），提示词不再要求输出 risk
-- 返回前统一 clip + 类型校验，并记录 model/prompt_version 供复盘
-v4（12-10 合并 WorkBuddy 云端 v3 多通道架构）
-- 接口地址 / 模型 / Key 改为可配置：环境变量 > llm_config.json > 默认（本地 8080）
-- 支持多供应商依次降级（云端免费档晚高峰易 429），429 熔断 / 5xx 退避 / 最小间隔节流
-- 思考型模型把 max_tokens 吃光导致正文为空时，自动放大 max_tokens 重试
-- LLM 不可用时不再返回「中性/50」锁死档位，改为 formula_view() 公式档位，
-  且兜底口径强制保守（乐观降中性、信心压到满仓门槛下）——LLM 不可用只降档/不变、绝不升级
-- JSON 提取改 JSONDecoder.raw_decode 逐个尝试（贪婪正则 \\{.*\\} 会吞示例/说明文字）
-- 保留本地 v7 提示词、并发闸（Semaphore 3）、新闻按日缓存、engine 同源档位校验
-"""
+"""basalt 深析：去锚定提示词 + 输出校验 + 重试 + 版本记录 + 多通道 + 公式兜底"""
 import json
 import os
 import threading
@@ -430,9 +410,7 @@ def _clean(j, raw_text, f=None):
         view = j.get('view')
         view = view if view in ('乐观', '中性', '悲观') else '中性'
         conf = float(j.get('confidence', 50))
-        # v3 审计修（P2-5）：v2.2 提示词已不要求 risk，模型可能返回 "risk": null——
-        # float(None) 抛异常会把 view/confidence 完好的结论整个打 parse_error 降级。
-        # 默认值只对「键缺失」生效，对「键存在但为 null」无效，故显式判 None。
+        # risk 键缺失或为 null 时默认 0.6。
         _rk = j.get('risk')
         risk = float(_rk) if _rk is not None else 0.6
     except Exception:
@@ -474,8 +452,7 @@ def formula_risk(f):
     rsi6 = f.get('rsi6') or 50
     # v3：提示词「60日位置≥95%」与 resonance 的过热项都用 60 日，这里原用 250 日会导致
     # 「LLM 说位置92%偏高」但风险分给低值放行满仓；取两者较大值。
-    # v3 审计修（P2-13）：位置字段缺失时默认 0.5（中性）——旧版默认 0.0 会使风险分被
-    # 系统性低估 0.15（其他字段如 rsi6 缺失默认 50=中性，这里应同口径）。
+    # 位置字段缺失时默认 0.5（中性），与其他字段同口径。
     pos = max(_f(f.get('pos_in_60d'), 0.5) if f.get('pos_in_60d') is not None else 0.5,
               _f(f.get('pos_in_250d'), 0.5) if f.get('pos_in_250d') is not None else 0.5)
     vr = f.get('vol_ratio') or 1.0
@@ -569,7 +546,6 @@ def analyze(code, name, f, kline, timeout=60):
         return fallback_result(f, reason='JSON 解析失败', parse_error=1, raw_text=txt)
     bj['risk_llm'] = bj.get('risk')
     bj['risk'] = formula_risk(f)     # 风险分始终取公式（v3.1 起）
-    # v3 审计修（P2-6）：多通道降级时记录真实应答模型——旧版恒写 ENDPOINTS[0] 的模型名，
-    # 供应商降级发生后 conclusions.model 失真，「记录 model 供复盘」打折扣。
+    # 记录真实应答模型（多通道降级后不失真）。
     bj['model'] = model or bj.get('model') or MODEL
     return bj

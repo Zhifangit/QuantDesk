@@ -1,22 +1,10 @@
 # -*- coding: utf-8 -*-
-"""台账 v3：只记录「筛出来的票之后怎么走」，不做策略绩效核算
+"""台账：只记录「筛出来的票之后怎么走」，不做策略绩效核算
 
-定位（12-10 老大定调）：
+定位：
 1. 每个筛选结论记一行：信号日 → 次日开盘参考价 → T+1~T+5 走势、最大回撤、最大上冲
 2. **不扣费、不模拟成交、不给调参建议** —— 盈利/回撤事实由 AI 读日志判断
 3. 周报/月报：`qt export week|month` 导出 Markdown+CSV 日志，AI 读日志写报告
-
-旧 v2 说明（保留供追溯）：固定周期 T+1 / T+5，扣费用滑点，剔除前视样本
-
-v1 的问题（评估报告 P0-5）
-1. 「每日核对所有历史结论」→ 同一结论随天数累积多行，胜率被重复计数；T+5 混在同一张表
-2. 信号日取 K 线最后日期，`created_at` 晚于信号日时等于"事后诸葛"，收益已知
-3. tp1 命中按盘中摸高算、且不扣费用
-v2 做法
-- 每个结论最多 2 行：T+1（信号后第 1 个交易日）、T+5（第 5 个交易日）
-- 入场价 = 次日开盘价；收益 = 卖出收盘价/入场价 − 1 − 费用滑点（默认 0.12%）
-- lookahead=1（结论生成晚于信号日）或合成 bar 的样本：留档但不计入统计
-- stats() / health_report() 只认 T+1 且 lookahead=0；T+5 单列
 """
 import datetime
 import json
@@ -83,7 +71,7 @@ def _judge_one(db, c, fee, now=None):
     entry = b0['open'] or sig_close or 0
     if entry <= 0:
         return None, None
-    fee = 0.0                      # v3：只记原始走势，不扣费
+    fee = 0.0
     gap = round((entry / sig_close - 1) * 100, 2) if sig_close else None
     win = bars[:6]
 
@@ -122,7 +110,6 @@ def _judge_one(db, c, fee, now=None):
 
 def check_day(db, check_date=None, now=None):
     """核对所有已到期的结论（幂等：UNIQUE 挡住重复写入）。返回本次新增条数"""
-    # v3：只记走势，不扣费（费用/仓位由 AI 读日志时自行判断）
     fee = 0.0
     concls = db.execute(
         "SELECT * FROM conclusions WHERE session='postmarket' AND date < ? "
@@ -181,9 +168,7 @@ def stats(db):
     rows = [dict(r) for r in db.execute(
         f'SELECT l.*, c.engine_version FROM ledger l {_CONCL_JOIN}')]
 
-    # v3 审计修（P2-2）：同 code+sig_date 在 postmarket 下可能有 watchlist/screen/sim 多条，
-    # 旧版 MAX(id) 会把台账行归到「最后插入那条」（可能是 sim）的 engine_version。
-    # 改为优先非 sim 来源、再取最新。
+    # 优先非 sim 来源、再取最新。
     cur_rows = [r for r in rows if not int(r.get('lookahead') or 0)]   # v3: 只记走势；前视样本留档不计入统计（与 docstring/前端文案一致）
     t1 = [r for r in cur_rows if (r.get('horizon') or 'T1') == 'T1']
     t5 = [r for r in cur_rows if (r.get('horizon') or 'T1') == 'T5']
@@ -271,7 +256,6 @@ def export_report(db, period='week', asof=None, out_dir=None):
 
     - 只做事实记录：信号日/代码/名称/档位/分数/筛选时收盘/次日开盘跳空/
       T+1~T+5 收益（相对次日开盘）、区间最大回撤、最大上冲、止盈止损触达、走势天数
-    - 不扣费、不做策略绩效；"是否该优化选股"由 AI 读日志判断
     - period: 'week'（最近 7 天）| 'month'（最近 30 天）
     """
     import csv
@@ -295,8 +279,7 @@ def export_report(db, period='week', asof=None, out_dir=None):
     rows = []
     for c in concls:
         bars = _bars_after(db, c['code'], c['date'], 8)
-        # v3 审计修（P2-3）：与 _judge_one 同口径——未完成/合成 bar 不计入走势，
-        # 否则周报会把盘中半截 bar 甚至 O=H=L=C 合成 bar 算进 T+1~T+5 收益与回撤。
+        # 未完成/合成 bar 不计入走势（与 _judge_one 同口径）。
         bars = [b for b in bars if qdb.is_bar_final(db, c['code'], b['date'])]
         if not bars:
             continue

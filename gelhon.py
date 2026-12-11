@@ -1,14 +1,5 @@
 # -*- coding: utf-8 -*-
-"""格隆汇·暗盘魔方 + A股行业板块 v2
-
-v2 修复（评估报告 P0-4 工程 / P1-18）
-1. refetch() v1 先 `DELETE FROM gelhon_daily` 再联网重拉，网络/LLM 一抖就丢掉全部历史文章；
-   v2 改为"先把新文章全部抓到内存并提炼成功，再一次性替换"，失败保留旧数据
-2. `_article_text` 的 `encode().decode('unicode_escape')` 对中文正文会产生乱码 → 改为
-   仅在检测到 `\\u` 转义序列时解码，且解码失败回退原文
-3. basalt 提炼结果入库前 json.loads 校验
-4. ind_factor 每次调用都查 ind_daily/sna_daily（screener 会调 300 次）→ 加按日缓存
-"""
+"""格隆汇·暗盘魔方 + A股行业板块"""
 import datetime
 import json
 import re
@@ -85,8 +76,7 @@ def _basalt_digest(title, desc, body):
         f'"us_boards": [{{"name":"存储","pct":3.19}}]}}\n\n'
         f'us_boards要求：美股主要板块/赛道涨跌榜8~16条(领跌pct为负,只填文中出现的)\n\n'
         f'标题：{title}\n摘要：{desc}\n正文：{body[:2800]}')
-    # v3 审计修（P2-8）：URL/模型走 basalt_brain 多通道配置（llm_config.json > 环境变量 > 默认），
-    # 旧版硬编码本地 8080，用户切云端 LLM 后 digest 仍打本地、本地没起时静默降级。
+    # URL/模型走 basalt_brain 多通道配置（llm_config.json > 环境变量 > 默认）。
     try:
         from basalt_brain import BASALT_URL as _BURL, MODEL as _BMODEL, _extract_json as _xj
     except Exception:
@@ -98,8 +88,7 @@ def _basalt_digest(title, desc, body):
     with urllib.request.urlopen(req, timeout=120) as r:
         resp = json.loads(r.read())
     txt = resp['choices'][0]['message']['content']
-    # v3 审计修（P2-7）：复用 basalt_brain 稳健 JSON 提取（raw_decode 逐个 { 尝试），
-    # 旧版贪婪正则 \{.*\} 在模型于 JSON 后追加含 } 说明文字时吞尾 → digest 降级丢板块榜。
+    # 复用 basalt_brain 稳健 JSON 提取（raw_decode 逐个 { 尝试）。
     d = _xj(txt) if _xj else None
     if d is None:
         m = re.search(r'\{.*\}', txt, re.S)
@@ -192,8 +181,7 @@ def _write_ind_daily(db, today, rows, mapper):
 
 def sync_industry(db):
     """A股行业板块涨跌（同花顺90板块，新浪49板块兜底）→ ind_daily"""
-    # v4 修（P0-8 同类）：板块数据是「最近收盘」的，凌晨/盘前跑批时不能打日历今天标签；
-    # 改用 K 线最新数据日（与 sync_industry_members 同口径）。
+    # 板块数据用 K 线最新数据日打标签（不用日历今天）。
     today = _latest_kline_date(db) or datetime.date.today().isoformat()
     try:
         import akshare as ak
@@ -240,8 +228,7 @@ def sync_industry_members(db):
     today = datetime.date.today().isoformat()
     today = datetime.date.today().isoformat()
     n = 0
-    # v3 审计修（P2-10）：旧版 have 装成分股 code、循环里却查 label（板块标签），恒 False
-    # → 跨调用去重永不生效，每次对全部约 133 板块重拉 detail。改存 board 名并查 bname。
+    # have 存 board 名并按 bname 查询（跨调用去重）。
     have = {r['board'] for r in db.execute('SELECT DISTINCT board FROM ind_member').fetchall()} \
         if db.execute('SELECT COUNT(*) FROM ind_member').fetchone()[0] else set()
     # v3：板块数据是「最近收盘」的，凌晨/盘前跑批时不能打 today 标签；且旧门禁会让
@@ -360,7 +347,7 @@ def ind_factor(db, code):
     return max(-4, min(4, adj)), why
 
 
-# ---- 美股实时行情（老大 12-09 钦定接入：新浪 gb_ 一家全拉，含盘前盘后扩展时段）----
+# ---- 美股实时行情（新浪 gb_ 一家全拉，含盘前盘后扩展时段）----
 _US_CACHE = {'ts': 0.0, 'data': None}
 US_IDX = [('gb_$inx', '标普500'), ('gb_ixic', '纳指'), ('gb_dji', '道指')]
 US_HOT = [('gb_nvda', '英伟达'), ('gb_mu', '美光'), ('gb_sndk', '闪迪'),
@@ -383,7 +370,7 @@ US_LEADERS = {
 }
 
 
-# ---- 大A指数总览条（老大 12-09 钦定：沪/创/科创综指/科创50/沪深300/中证1000）----
+# ---- 大A指数总览条（沪/创/科创综指/科创50/沪深300/中证1000）----
 _CN_IDX = [('s_sh000001', '上证指数'), ('s_sz399006', '创业板指'), ('s_sh000680', '科创综指'),
            ('s_sh000688', '科创50'), ('s_sh000300', '沪深300'), ('s_sh000852', '中证1000')]
 _CN_CACHE = {'ts': 0.0, 'data': None}
@@ -438,8 +425,7 @@ def _est_to_bj(s):
         dt = _dt.datetime(yr, mon, int(m.group(2)), h, int(m.group(4)))
     except Exception:
         return ''
-    # v3 审计修（P2-14）：美东时间串不带年份，跨年时段（北京已 1 月、美东还是 12 月）年份错一天。
-    # 美东时间应不晚于「现在」；换算结果比当前时刻早于 1 天以上则年份回退一年。
+    # 美东时间不晚于「现在」；换算结果早于当前 1 天以上则年份回退一年。
     # fix: dt 是 naive，_now_et 必须同为 naive，否则比较抛 TypeError 被 _gb_parse 吞掉→美股全 None
     _now_et = (_dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None)
                - _dt.timedelta(hours=13))
@@ -515,8 +501,7 @@ def us_realtime():
             for s in syms2:
                 if s not in lead_syms:
                     lead_syms.append(s)
-        # v3 审计修（P2-9）：领涨股请求单独包 try——旧版整个函数一个 try，主数据（指数/板块）
-        # 已拿到，仅 req2 失败就让整页美股数据消失。
+        # 领涨股请求单独包 try，失败不影响主数据。
         if lead_syms:
             try:
                 req2 = urllib.request.Request('https://hq.sinajs.cn/list=' + ','.join(lead_syms),

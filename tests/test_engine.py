@@ -76,7 +76,7 @@ def test_zone_geometry():
 
 
 def test_rr_now_reasonable():
-    """v1 真实赔率中位 0.2；v2 几何上必须 ≥1.4（否则不该给"现价可买"）"""
+    """现价赔率 rr_now 必须 ≥1.0（否则不该给"现价可买"）"""
     f = engine.compute_features(_fake_bars(300))
     z = f['zones']
     assert z['rr_now'] >= 1.0
@@ -386,11 +386,4 @@ def test_intraday_level_guard_band_gates():
     assert lv2 == '轻仓尝试' and any('机器档位' in n for n in notes2)
 
 
-if __name__ == '__main__':
-    n = 0
-    for name, fn in sorted(globals().items()):
-        if name.startswith('test_') and callable(fn):
-            fn()
-            n += 1
-            print('PASS', name)
-    print(f'\n{n} 个用例全部通过')
+

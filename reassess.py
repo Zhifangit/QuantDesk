@@ -1,25 +1,12 @@
 # -*- coding: utf-8 -*-
-"""盘中重估 v2.1（B 方案）：现价 + 时点修正量能 + 位置×强弱 三维确认
-
-v1 的问题（评估报告 P0-6）
-1. `_minute_today` 取「当日全部」30 分钟 bar，收盘后跑 = 8 根 = 全天 → 「半小时量/前日额 100%」，
-   判定永远命中「强势确认」，缓存里 13/13 全是「出手」
-2. prev 成交额取的是信号日当天，与 day_amt 同一天 → 比值≈100%
-3. 没有时间窗：10:40 以后调用仍然给出 verdict
-v2
-- 只看 9:30–10:00 那 1 根 bar；bar 不足则明确说"半小时未走完"
-- 量能基准改为信号日的成交额（v1 已是，但 v1 的 day_amt 是全天，v2 截断后才有意义）
-- in_window()：9:30–11:30 / 13:00–15:00（盘中重估：全交易时段有效，老大 12-09）
-- v2.1（老大 12-09 选 B）：不再取 30 分钟 bar，改为「今日累计成交额 / 前 5 日均额 / 时段进度」
-  的时点修正量能倍率 vr；买区内 强势(pct>0且位置≥50%) + vr≥1.0 + 现价赔率≥1.4 → 可升满仓
-"""
+"""盘中重估：现价 + 时点修正量能 + 位置×强弱 三维确认（全交易时段有效）"""
 import datetime
 
 import engine
 import quantdb as qdb
 import signals
 
-WINDOW = ((9, 30), (11, 30)), ((13, 0), (15, 0))   # 盘中重估：现价实时评估，全交易时段有效（老大 12-09 改名同步）
+WINDOW = ((9, 30), (11, 30)), ((13, 0), (15, 0))   # 盘中重估：现价实时评估，全交易时段有效
 
 
 
@@ -98,7 +85,7 @@ def time_adjusted_vr(amount_now, avg_amount_5d, now=None):
 
 
 def _spot_map(db=None):
-    """v4/A4：改读缓存快照（竞价/再评估/重筛共用，避免一次页面加载拉两遍全市场）"""
+    """改读缓存快照（竞价/再评估/重筛共用，避免一次页面加载拉两遍全市场）"""
     import datalayer
     if db is None:
         with datalayer.qdb.db_ctx() as _d:
@@ -110,7 +97,7 @@ def reassess_all(db, progress=None):
     valid = in_window()
     import engine as _engine
     conclusions = qdb.latest_conclusions(db, engine_version=_engine.VERSION)
-    # 老大 12-09：观望票也要进重估——重估看的是「现价确认结果」，不代表要买
+    # 观望票也要进重估——重估看的是「现价确认结果」，不代表要买
     hot = list(conclusions)
     keep = {r['code'] for r in db.execute('SELECT code FROM codes')}
     pk = db.execute('SELECT MAX(date) d FROM screen_picks').fetchone()
@@ -144,7 +131,7 @@ def reassess_all(db, progress=None):
                           'ORDER BY date DESC LIMIT 5', (c['code'], _today)).fetchall()
         vals = [float(x['amount']) for x in rows if x['amount']]
         prev[c['code']] = (sum(vals) / len(vals)) if vals else None
-    # 名字解析链：conclusions 无 name 列（老大 12-09 名字丢失案）→ codes → spot → 代码兑底
+    # 名字解析链：conclusions 无 name 列 → codes → spot → 代码兜底
     def _nm(code):
         for sql in ('SELECT name FROM codes WHERE code=?', 'SELECT name FROM spot WHERE code=?'):
             try:
@@ -168,11 +155,10 @@ def reassess_all(db, progress=None):
             row['verdict'] = '非评估时段'
             row['note'] = window_msg(now)
             return row
-        # 纯现价判定（老大 12-09：能拉现价就不看30分钟K，直接按现价评估）：
-        # spot 实时价为准，瞬间出结果，不再依赖 akshare 30分钟bar（免等待+免崩溃）
+        # 纯现价判定：能拉现价就不看30分钟K，直接按现价评估——spot 实时价为准
         sp = spot.get(code)   # _spot_map 返回 {code: {price, pct}}
         if not sp or not sp.get('price'):
-            # 老大 12-09：ETF 拉不到快照直接去掉（spot 源只覆盖个股，留着只显灰行）
+            # ETF 拉不到快照直接去掉（spot 源只覆盖个股，留着只显灰行）
             nm_ = names.get(code, code)
             if code.startswith(('58', '56', '15', '18')) or 'ETF' in nm_:
                 return None

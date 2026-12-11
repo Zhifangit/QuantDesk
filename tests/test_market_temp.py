@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""市场温度计 + 满仓闸门回归测试（任务 B，12-11）
+"""市场温度计 + 满仓闸门回归测试
 
 覆盖：market_temp.compute 分档（热/冷/缺数据/ext 补充顶替）、进程内缓存、
 engine.full_gates temp 闸门、engine.apply_temp_cap。全部 sqlite 内存库 + fixture，不联网。

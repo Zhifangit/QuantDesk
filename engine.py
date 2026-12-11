@@ -1,19 +1,5 @@
 # -*- coding: utf-8 -*-
-"""量化引擎 v2：指标计算、四维评分、结构性价位、四色终评
-
-v2 变更（2026-12-08 评估后重写，详见 docs/V2改造说明.md）
-1. 价位线可执行
-   - sl  = max(MA20×0.99, 现价−1.6N) 再封顶 −8%、下限 −3%（N=ATR20）
-   - tp1 = max(现价+2.4N, 现价×1.06, 20日高×1.01)，且不高于 现价+6N 与 +30%
-           即「1.5 倍止损距离」为基准，同时尊重 20 日高这一真实阻力位
-   - 赔率拆成两个：rr_now（现价入场）、rr_zone（回踩买区入场），不再用买区中值自欺
-   - action 给出人话建议：现价可买 / 等回踩 x 再买 / 不参与
-2. 评分去重
-   - v1 的 `macd_hist>0` 与 `dif>dea` 数学等价（hist=2*(dif-dea)），重复给 18/25 分 → v2 只给一次
-   - 量比改为「今量 / 前 5 日均量（不含当日）」，v1 分母含当日导致放量判定系统性偏严
-   - pos_in_60d 用真 60 日低点；位置维改平滑函数，不再是近高/非近高两档
-3. 阈值判断用 score_raw（四维原始分 0~100），大盘/行业/RS 因子只做展示与风险否决，不再整体平移阈值
-"""
+"""量化引擎：指标计算、四维评分、结构性价位、四色终评"""
 import math
 from quantdb import DEFAULT_SETTINGS as _DS
 
@@ -108,8 +94,7 @@ def compute_features(kline, min_bars=MIN_BARS):
     hi250 = _f(df['high'].tail(250).max())
     lo250 = _f(df['low'].tail(250).min())
     close = _f(last['close'])
-    # v2.3/P0-17：识别「新鲜压力位」——近3根内刚创的20日高，且当日冲高回落（长上影/大阴），
-    # 现价已明显回落。这种高点是刚套人的位置，不能直接当止盈突破目标（会让赔率虚高）。
+    # 「新鲜压力位」= 近3根内刚创的20日高且当日冲高回落；不作止盈突破目标。
     hi20_fresh = False
     try:
         tail20 = df.tail(20)
@@ -569,7 +554,7 @@ def price_zones(f):
     - 止损 = 1.6×ATR20，且不宽于 −8%、不窄于 −3%
     - 止盈 = max(现价+2.4×ATR20, 现价×1.06, 20日高×1.01)，不高于 +30%
       即「1.5 倍止损距离」为基准，同时尊重 20 日高这一真实阻力位
-    - 赔率分别按「现价入场」与「回踩买区入场」计算，避免 v1 用买区中值自欺（真实赔率 0.2）
+    - 赔率分别按「现价入场」与「回踩买区入场」计算
     """
     close = _f(f['close'])
     if close <= 0:
@@ -579,16 +564,13 @@ def price_zones(f):
                     max_chase=max_chase_px(0.0), rr_stars=rr_stars(0.0),
                     pullback_floor=None, buy_lo_dyn=0.0)
     N = max(_f(f.get('atr20'), 0.0), close * 0.015)      # ATR 下限 1.5%，防退化
-    # v3 修：旧实现 max(MA20*0.99, close-1.6N) 再 min(close*0.97)，在现价≤MA20 时
-    # 会把止损钳成固定 −3%（高波动票仅 0.2~0.6×ATR，必被日内噪声扫损，且赔率虚高）。
-    # 止损距离必须由 ATR 决定：至少 1.6ATR 或 3%，最多 8%。
+    # 止损距离由 ATR 决定：至少 1.6ATR 或 3%，最多 8%。
     risk = max(1.6 * N, close * 0.03)
     risk = min(risk, close * 0.08)
     sl = close - risk
     # 止盈：1.5 倍止损距离（≈2.4N）+ 至少 +6% + 20 日高上方 1%；上限同时受 ATR 与 +30% 约束
     tp1 = max(close + 2.4 * N, close * 1.06, _f(f.get('hi20'), 0.0) * 1.01)
-    # v2.3/P0-17：新鲜压力位——20日高若是近3根内刚砸出的长上影高点，那是刚套人的位置，
-    # 不是「突破目标」。这类高点不作为锚点，止盈改用现价 +8%（且不超过该高点），赔率回归诚实。
+    # 新鲜压力位不作止盈锚点：止盈改用现价 +8%（且不超过该高点）。
     if f.get('hi20_fresh') and _f(f.get('hi20'), 0.0) > close:
         tp1 = min(tp1, close * 1.08, _f(f.get('hi20'), 0.0) * 0.995)
     tp1 = min(tp1, close + 6.0 * N, close * 1.30)
@@ -629,16 +611,11 @@ def price_zones(f):
 
 def trailing_stop(entry_px, base_sl, high_since, cur_px, atr_N,
                  mode='breakeven', trigger_pct=5.0, atr_mult=1.6):
-    """移动止损（老大 12-10 钦定）：持仓走对后把止损上移，保护利润。
+    """移动止损：持仓走对后把止损上移，保护利润。
 
-    背景：系统止损是静态的（信号时点 close - 1.6×ATR），设计口径 1~5 日波段。
-    老大诉求：怕「涨不到止盈位还一直拿着、跌破成本价才跑路」→ 分阶段移动：
     - breakeven 模式（默认）：涨幅达 trigger_pct% 后，止损抬到成本价 entry_px
-      （锁定「不亏」；触发前仍用原止损给呼吸空间，避免被正常回调洗出去）
-    - atr 模式：止损 = 入场以来最高价 - atr_mult×ATR，只上移不下移（锁利润、让利润奔跑）
+    - atr 模式：止损 = 入场以来最高价 - atr_mult×ATR，只上移不下移
     返回 (effective_sl, raised, info)；输入不全返回 (None, False, '')。
-    注：high_since 用 kline 的 MAX(high)；合成 bar 的 high=当时现价，盘中冲高回落
-    可能未完整捕捉（数据层限制，非逻辑 bug）。
     """
     try:
         entry_px = float(entry_px)

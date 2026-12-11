@@ -1,15 +1,5 @@
 # -*- coding: utf-8 -*-
-"""QuantDesk 主服务 v2：FastAPI 手动触发跑批 + 数据质量门禁 + 模拟盘
-
-v2 变更（对应评估报告 P0/P1）
-- 静态文件挂载（v1 漏了 app.mount，echarts 一直 404 走 CDN）
-- lifespan 替代废弃的 on_event；日志落盘 data/quantdesk.log（轮转）+ 内存日志
-- 结论幂等 upsert；分析链路抽成 score_and_level()，rescreen 与盘后批共用一套口径
-- 四色加赔率闸（rr_now/rr_zone）与大盘否决；因子分不再平移阈值（阈值用 score_raw）
-- 跑批记录 task_runs（起止/状态/错误），/healthz 与 /api/dataquality 提供可观测性
-- 设置项白名单校验；自选/模拟盘入参校验；模拟盘扣费用
-- 时间窗守卫：竞价 9:25–9:30、盘中重估 9:30–11:30 / 13:00–15:00（v1 任意时段都能跑出"权威"结论）
-"""
+"""QuantDesk 主服务：FastAPI 手动触发跑批 + 数据质量门禁 + 模拟盘"""
 import datetime
 import json
 import logging
@@ -175,12 +165,11 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
         f['conf_bands'] = bj.get('conf_bands')
     fac = compute_factors(db, code)
     f['score_raw'] = f['score']
-    # v4/B4 同步：EPS 软加分（screener 已有；盘后批/重筛深析走这条路，旧版漏了 →
-    # 榜单带加分、结论不带，两路口径分叉）。EPS>0 加 1 分，与 screener 同规则。
+    # EPS 软加分：EPS>0 加 1 分，与 screener 同规则。
     try:
         _eps = qdb.get_eps(db, code)
         if _eps is not None and _eps > 0:
-            # v3 审计修（P2-15）：加分后封顶 100——quant_score 封顶 100，+1 后旧版可达 101 越界。
+            # 加分后封顶 100
             f['score_raw'] = min(100.0, (f.get('score_raw') or 0) + 1.0)
             f['score'] = f['score_raw']
             # v8：记录 EPS 软加分，保证 四维合计+EPS = score_raw（看板/复盘可对账）
@@ -189,8 +178,7 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
                 f['score_detail']['eps_bonus'] = 1.0
     except Exception:
         pass
-    # v4 修：综合分必须基于 score_raw（含 EPS 软加分），与 screener 口径一致；
-    # 旧版用 f['score']（不含加分）→ 盘后与盘中重筛的 score_adj 差 1 分。
+    # 综合分基于 score_raw（含 EPS 软加分），与 screener 同口径。
     f['score_adj'] = round(min(100.0, max(0.0, f['score_raw'] + fac['score_adj'])), 1)
     f['factors'] = fac
     f['resonance'] = engine.resonance(f)          # 量价共振 2/3 明细（机器可算）
@@ -198,11 +186,7 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
     f['conf_band'] = engine.confidence_band(f)    # 提示词档位
     z = f['zones']
     holdings = _holdings_set(db)
-    # v3 修 P0-2：z['sl'] 是按「当前收盘」算出来的，close<sl 永远为假。
-    # 持仓的止损应对比「上一版结论里记录的止损线」（价格是新的、止损是旧的才可能跌破）。
-    # v3.1（12-10 老大钦定）：比较口径改为「最新落库结论的止损线 + 实时价」。
-    # 旧版用 date<f['date'] + K线收盘 → 今日合成bar未生成时会拿昨日收盘比前日止损线
-    # （瑞芯微案例：221.02 vs 223.62 判止损，但最新结论止损已是 203.34、现价 215 在其上方）。
+    # 持仓的止损对比「最新落库结论的止损线 + 实时价」。
     below_sl = False
     if code in holdings:
         try:
@@ -312,7 +296,6 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
     if _temp_note:
         rationale = (rationale + ' [' + _temp_note + ']')[:500]
     if action not in ('现价可买', '观察（暂不参与）'):
-        # v3 审计修：旧版与 overheat_note 同为 [:460]，赔率注记可能被过热注记整个挤掉。
         rationale = (rationale + f' [赔率:现价{z["rr_now"]:.2f}/回踩{z["rr_zone"]:.2f} {action}]')[:490]
     lt = qdb.latest_trade_date(db)
     data_stale = 1 if (lt and f['date'] < lt) else 0
@@ -443,12 +426,9 @@ def data_quality_check(db):
     except Exception as e:
         items.append(dict(level='warn', title='复权检查失败', body=str(e)[:120]))
     # 6) 过期结论：只看「每只代码最新一条」结论的 data_date 是否早于最新交易日
-    #    （老大 12-09 案：跨零点跑批的旧行被新结论覆盖后仍被计数 → 误报黄条）
     try:
-        # v3 审计修：排除 superseded——已掉榜被标记的结论不是「活跃结论」，
-        # 它们的 data_date 停在掉榜那天属正常，不应计入「今日结论使用过期数据」。
-        # v4 降噪：阈值从 lt 放宽到「上一交易日」——今天补算上一交易日（如盘后批补 12-10）
-        # 的结论数据日早已 final，不是前视；只有早于上一交易日才算过期。
+        # 排除 superseded：已掉榜被标记的结论不是「活跃结论」，不计入过期统计。
+        # 阈值用「上一交易日」：只有早于上一交易日才算过期。
         _ptd = _prev_trading_day(lt).isoformat() if lt else ''
         stale = db.execute(
             """SELECT COUNT(*) n FROM (SELECT code, data_date, superseded,
@@ -539,7 +519,7 @@ def run_pipeline(session='postmarket', do_screen=True):
             datalayer.spot_snapshot(db, timeout=45)
         except Exception as e:
             _log(f'快照失败(忽略): {str(e)[:80]}')
-        try:   # 关注池当日K线回填（老大 12-09 体检红灯案）
+        try:   # 关注池当日K线回填
             nb = datalayer.backfill_watch(db)
             if nb:
                 _log(f'关注池K线回填: {nb} 只')
@@ -643,7 +623,7 @@ def run_pipeline(session='postmarket', do_screen=True):
                 _log(f'superseded 标记失败(忽略): {str(e)[:60]}')
             targets += [(p['code'], p['name'], 'stock', 'screen')
                         for p in picks if p['code'] not in known]
-        # 老大 12-12 钦定：预备池成员也走完整评估链路（LLM+因子+四色），
+        # 预备池成员也走完整评估链路（LLM+因子+四色），
         # 入池条件=主榜门槛不过；结论 source='watchpool'，只作观察样本、不入 IC/台账正式统计
         try:
             _wp_codes = {t[0] for t in targets}
@@ -740,9 +720,7 @@ app.mount('/static', StaticFiles(directory=os.path.join(BASE, 'static')), name='
 
 @app.get('/')
 def index():
-    # v3 审计修：index.html 原本无 Cache-Control，浏览器启发式缓存 → 前端更新后
-    # 普通刷新仍可能命中旧页（「今日结论 12-09」幽灵页案：旧版页签/旧数据赖着不走）。
-    # no-cache = 用缓存前必须 revalidate（ETag 未变→304，变了→200 新文件），兼顾新鲜与省流。
+    # index.html 用 no-cache：用缓存前必须 revalidate。
     return FileResponse(os.path.join(BASE, 'static', 'index.html'),
                         headers={'Cache-Control': 'no-cache'})
 
@@ -1021,7 +999,7 @@ def reassess_api(refresh: int = 0):
             c['window_ok'] = reassess_mod.in_window()
             c['window_msg'] = reassess_mod.window_msg()
             return JSONResponse(dict(c, cached=True))
-        # v3 审计修（P2-12）：空响应 vr_thr 用派生阈值（与 reassess 模块同源），不再硬编码设置原值 8。
+        # 空响应 vr_thr 用派生阈值（与 reassess 模块同源）。
         with qdb.db_ctx() as _db:
             _vrs = qdb.get_number(_db, 'reassess_vr_thr', 1.0)
         _vr_ok = _vr_clamp(_vrs)
@@ -1044,7 +1022,7 @@ def reassess_api(refresh: int = 0):
 
 
 def _live_px_overwrite(out):
-    """重筛表实时现价覆写（老大 12-09：缓存重筛的现价会过期）。
+    """重筛表实时现价覆写（缓存重筛的现价会过期）。
     腾讯批量报价一次 HTTP 拉全部代码的现价+昨收，重算涨幅；失败保留原值。"""
     rows = (out or {}).get('rows') or []
     if not rows:
@@ -1133,7 +1111,7 @@ def rescreen_api(refresh: int = 0):
         pass
     with qdb.db_ctx() as db:
         bar_date = qdb.latest_trade_date(db)
-        try:  # 盘中重筛前先刷全市场快照（老大 12-09：涨幅/现价必须是当日实时，不能拿隔夜 spot）
+        try:  # 盘中重筛前先刷全市场快照（涨幅/现价必须是当日实时）
             # min_interval=300：5 分钟内不重复拉全市场（同时段同交易日才复用，见 datalayer.spot_snapshot）
             datalayer.spot_snapshot(db, timeout=45, min_interval=300)
             _log('盘中重筛：全市场快照已刷新')
@@ -1430,7 +1408,7 @@ def watchpool_api(refresh: int = 0, rescreen: int = 0):
 def eypai_api(refresh: int = 0):
     with qdb.db_ctx() as db:
         import eypai as eypai_mod
-        if refresh:   # 单独刷新鳄鱼罗盘+情绪（老大 12-09：不想为大盘分等盘后跑一轮）
+        if refresh:   # 单独刷新鳄鱼罗盘+情绪
             try:
                 if eypai_mod.sync(db):
                     er = eypai_mod.get_latest(db)
@@ -1492,7 +1470,7 @@ def eypai_api(refresh: int = 0):
                     pass
         except Exception:
             gelh = []
-        # 盘中实时基差（老大 12-09：鳄鱼罗盘有实时的）：basis_conv.json 分钟级更新
+        # 盘中实时基差：basis_conv.json 分钟级更新
         basis_rt = None
         try:
             import urllib.request as _ur
@@ -1610,8 +1588,7 @@ def _sim_cash(db):
     rows = qdb.sim_all(db)
     cash = init
     for r in rows:
-        # v4 修：买侧费用只扣一次（旧版 sold 行在 += 分支里又扣了一遍 fee → 现金被双扣）；
-        # 卖侧费用按 sim_sell 同口径现算（卖佣万一不免5 + 印花0.05%），旧版漏扣。
+        # 买侧费用只扣一次；卖侧费用按 sim_sell 同口径现算。
         cash -= r['cost'] + (r.get('fee') or 0)
         if r['status'] == 'sold':
             amt = (r['sell_price'] or 0) * r['shares']
@@ -1630,7 +1607,7 @@ def sim_api():
             kl = qdb.get_kline(db, r['code'], 3)
             px = kl[-1]['close'] if kl else None
             item = dict(r)
-            # 名字补全（老大 12-10）：买入时存的名字为空或等于代码 → spot→codes 查真名并回写
+            # 名字补全：买入时存的名字为空或等于代码 → spot→codes 查真名并回写
             nm = (r['name'] or '').strip()
             if not nm or nm == r['code']:
                 srow = db.execute('SELECT name FROM spot WHERE code=? LIMIT 1', (r['code'],)).fetchone()
@@ -1657,7 +1634,7 @@ def sim_api():
                 item['concl_date'] = c['date']
                 item['quant_score'] = c['quant_score']
                 item['rationale'] = c['rationale']
-            # 移动止损（老大 12-10 钦定）：持仓且启用时，算有效止损（保本/ATR跟踪）
+            # 移动止损：持仓且启用时，算有效止损（保本/ATR跟踪）
             if r['status'] == 'holding' and px and qdb.get_number(db, 'trailing_stop', 0) >= 0.5:
                 try:
                     tmode = (qdb.get_setting(db, 'trailing_mode') or 'breakeven').strip().lower() or 'breakeven'
@@ -1726,7 +1703,7 @@ def sim_buy(body: dict = Body(...)):
         if shares <= 0 or shares % 100 != 0:
             return JSONResponse(dict(ok=False, msg='数量须为 100 的正整数倍（如 100/200/1500）'))
         gross = round(shares * px, 2)
-        fee = round(qdb.comm_fee(db, gross), 2)   # 买侧佣金：万一·不免5（老大 12-09）
+        fee = round(qdb.comm_fee(db, gross), 2)   # 买侧佣金：万一·不免5
         if gross + fee > cash:
             return JSONResponse(dict(ok=False, msg=f'现金不足：需 {gross + fee:,.0f} 元'
                                                    f'（含费 {fee}），可用 {cash:,.0f} 元'))
@@ -1738,8 +1715,7 @@ def sim_buy(body: dict = Body(...)):
             name = qdb.sim_name(db, code) or code
         if name != code:
             qdb.add_code(db, code, name)
-        # v3 审计修（P2-9）：buy_date 用「买入时钟日」——盘中买入时 latest_trade_date 可能
-        # 还是上一交易日（当日首根 bar 未写），导致 trailing_stop 的 MAX(high) 多纳入前一日最高。
+        # buy_date 用「买入时钟日」。
         _td = datetime.date.today()
         day = _td.isoformat() if qdb.is_trading_day(_td) else \
             (qdb.latest_trade_date(db) or _td.isoformat())
@@ -1758,8 +1734,7 @@ def sim_sell(body: dict = Body(...)):
         if not r:
             return JSONResponse(dict(ok=False, msg='未在持仓'))
         r = r[0]
-        # v3 审计修（P2-8）：盘中卖出优先用 spot 实时价——kline 末根可能是未完成/合成 bar，
-        # 卖价与 pnl 会偏离实时价。盘后/无快照时回退 kline 收盘。
+        # 盘中卖出优先用 spot 实时价；盘后/无快照时回退 kline 收盘。
         px = None
         try:
             _now = datetime.datetime.now()
@@ -1803,8 +1778,7 @@ _RUN_LOCK = threading.Lock()
 
 @app.post('/api/run')
 def run(body: dict = Body(default={})):
-    # v3 审计修（P2-10）：守卫加锁——旧版 check 与 _run_bg 置 True 之间无锁，
-    # 两个并发请求可同时通过守卫、起两条流水线（task_runs 多行、日志交错）。
+    # 守卫加锁，防并发重复起流水线。
     with _RUN_LOCK:
         if STATE['running']:
             return JSONResponse(dict(ok=False, running=True, started_at=STATE['started_at'],
@@ -1862,8 +1836,7 @@ def wl_del(code):
 
 @app.post('/api/settings')
 def settings_set(body: dict = Body(...)):
-    # v3 审计修（P2-11）：全量校验通过再写（事务化）——旧版「有错且无一成功才 400」，
-    # 部分键已写库却返回 ok=False，前端据 ok=False 重试会重复写。现改为：任一非法即 400 且不写。
+    # 全量校验通过再写（事务化）：任一非法即 400 且不写。
     with qdb.db_ctx() as db:
         norms, errs = [], []
         for k, v in body.items():

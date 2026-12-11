@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""12-10 审计修复回归测试（分支 fix/audit-bugs-1210）
+"""审计修复回归测试
 
 覆盖：
-1. _sim_cash 现金口径（买费单扣 + 卖费现算，旧版 sold 行双扣买费/漏扣卖费）
-2. _live_px_overwrite 买区弱势封顶轻仓（D2：缓存页弱势满仓残留）
-3. auction_verdict 量能阈值语义（thr_vol=倍数 1.0，旧版残留 /100 → 0.01 形同虚设）
+1. _sim_cash 现金口径（买费单扣 + 卖费现算）
+2. _live_px_overwrite 买区弱势封顶轻仓
+3. auction_verdict 量能阈值语义（thr_vol=倍数 1.0）
 """
 import os
 import sys
@@ -93,7 +93,7 @@ def test_auction_verdict_volume_threshold_semantics():
 
 
 def test_settings_page_fields_all_saved():
-    """设置页展示的字段必须全部在 saveSettings 键列表里（旧版漏 6 键 → 改动静默丢弃）"""
+    """设置页展示的字段必须全部在 saveSettings 键列表里"""
     import re
     html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                              'static', 'index.html'), encoding='utf-8').read()
@@ -126,11 +126,3 @@ def test_load_rows_prefers_ledger_snapshot():
         os.unlink(path)
 
 
-if __name__ == '__main__':
-    n = 0
-    for name, fn in sorted(globals().items()):
-        if name.startswith('test_') and callable(fn):
-            fn()
-            n += 1
-            print('PASS', name)
-    print(f'\n{n} 个用例全部通过')
