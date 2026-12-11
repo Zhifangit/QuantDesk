@@ -856,7 +856,7 @@ async function openDetail(code) {
   const ohlc = kl.map(r=>[r.open,r.close,r.low,r.high]);
   const ma = (n)=> kl.map((r,i)=>{ if(i<n-1) return null; let s=0; for(let j=i-n+1;j<=i;j++) s+=kl[j].close; return +(s/n).toFixed(2); });
   const series = [{name:'K',type:'candlestick',data:ohlc,itemStyle:{color:'#dc2626',color0:'#16a34a',borderColor:'#dc2626',borderColor0:'#16a34a'}}];
-  [[5,'#f59e0b'],[10,'#3b82f6'],[20,'#a855f7'],[60,'#6b7280']].forEach(([n,c])=>
+  [[5,V('--warn')],[10,V('--acc')],[20,V('--acc')],[60,V('--sub')]].forEach(([n,c])=>
     series.push({name:'MA'+n,type:'line',data:ma(n),smooth:true,lineStyle:{width:1.2,color:c},symbol:'none'}));
   const ml = [];
   if (ov) {
@@ -876,7 +876,7 @@ async function openDetail(code) {
   series.push({name:'MACD',type:'bar',xAxisIndex:1,yAxisIndex:1,data:macdBar,
     itemStyle:{color:p=>macdBar[p.dataIndex]>=0?'#dc2626':'#16a34a'}});
   series.push({name:'DIF',type:'line',xAxisIndex:1,yAxisIndex:1,data:dif,symbol:'none',lineStyle:{width:1,color:V('--txt')}});
-  series.push({name:'DEA',type:'line',xAxisIndex:1,yAxisIndex:1,data:dea,symbol:'none',lineStyle:{width:1,color:'#f59e0b'}});
+  series.push({name:'DEA',type:'line',xAxisIndex:1,yAxisIndex:1,data:dea,symbol:'none',lineStyle:{width:1,color:V('--warn')}});
   // 九转TD时序（同花顺买卖点核心：连续9日收盘低于/高于4日前→9为转折）
   let cb = 0, cs = 0;
   const loP = Math.min(...kl.map(r=>r.low)), hiP = Math.max(...kl.map(r=>r.high));
@@ -899,8 +899,8 @@ async function openDetail(code) {
   document.getElementById('chart').style.height = '620px';
   chart = echarts.init(document.getElementById('chart'));
   chart.setOption({
-    tooltip:{trigger:'axis',axisPointer:{type:'cross',crossStyle:{color:V('--dim')},label:{backgroundColor:'#334155'}},
-      backgroundColor:'#fff',borderColor:'#e8ebf1',textStyle:{color:'#1b2536',fontSize:12},
+    tooltip:{trigger:'axis',axisPointer:{type:'cross',crossStyle:{color:V('--dim')},label:{backgroundColor:V('--txt')}},
+      backgroundColor:'#fff',borderColor:V('--line'),textStyle:{color:V('--txt'),fontSize:12},
       extraCssText:'box-shadow:0 8px 24px rgba(15,23,42,.12);border-radius:10px;padding:10px 12px;',
       formatter: function(ps){
         const p = (ps.find(x=>x.seriesType==='candlestick')) || ps[0];
@@ -916,21 +916,21 @@ async function openDetail(code) {
           涨跌幅: <b style="color:${chgColor}">${pct>=0?'+':''}${pct}%</b>`;
       }},
     axisPointer:{link:[{xAxisIndex:'all'}]},
-    legend:{top:0,data:['K','MA5','MA10','MA20','MA60','MACD','DIF','DEA'],textStyle:{color:'#475569',fontSize:11},itemWidth:14,itemHeight:9},
+    legend:{top:0,data:['K','MA5','MA10','MA20','MA60','MACD','DIF','DEA'],textStyle:{color:V('--sub'),fontSize:11},itemWidth:14,itemHeight:9},
     grid:[{left:56,right:104,top:32,height:'55%'},{left:56,right:104,top:'70%',bottom:62}],
     xAxis:[
-      {type:'category',gridIndex:0,data:dates,axisLabel:{show:false},axisLine:{lineStyle:{color:'#d9dee8'}},splitLine:{show:false}},
-      {type:'category',gridIndex:1,data:dates,axisLabel:{color:'#64748b',margin:12},axisLine:{lineStyle:{color:'#d9dee8'}},splitLine:{show:false}}],
+      {type:'category',gridIndex:0,data:dates,axisLabel:{show:false},axisLine:{lineStyle:{color:V('--line2')}},splitLine:{show:false}},
+      {type:'category',gridIndex:1,data:dates,axisLabel:{color:V('--sub'),margin:12},axisLine:{lineStyle:{color:V('--line2')}},splitLine:{show:false}}],
     yAxis:[
-      {gridIndex:0,min:Math.floor(loP-(hiP-loP)*0.11),max:Math.ceil(hiP+(hiP-loP)*0.11),axisLabel:{color:'#64748b'},splitLine:{lineStyle:{color:'#eef1f6'}}},
-      {gridIndex:1,scale:true,axisLabel:{color:'#64748b',fontSize:10},splitLine:{lineStyle:{color:'#eef1f6'}},splitNumber:3}],
+      {gridIndex:0,min:Math.floor(loP-(hiP-loP)*0.11),max:Math.ceil(hiP+(hiP-loP)*0.11),axisLabel:{color:V('--sub')},splitLine:{lineStyle:{color:V('--card2')}}},
+      {gridIndex:1,scale:true,axisLabel:{color:V('--sub'),fontSize:10},splitLine:{lineStyle:{color:V('--card2')}},splitNumber:3}],
     dataZoom:[{type:'inside',xAxisIndex:[0,1],start:35,end:100},
-      {type:'slider',xAxisIndex:[0,1],bottom:2,height:18,start:35,end:100,borderColor:'#d9dee8',backgroundColor:'#f6f8fb',
-       fillerColor:'rgba(59,130,246,.10)',handleStyle:{color:'#fff',borderColor:'#94a3b8'},
-       moveHandleStyle:{color:'#b6c2d4'},emphasis:{handleStyle:{borderColor:'#3b82f6'}},
-       dataBackground:{lineStyle:{color:'#cbd5e1'},areaStyle:{color:'#eef1f6'}},
-       selectedDataBackground:{lineStyle:{color:'#3b82f6'},areaStyle:{color:'rgba(59,130,246,.12)'}},
-       textStyle:{color:'#64748b',fontSize:10}}],
+      {type:'slider',xAxisIndex:[0,1],bottom:2,height:18,start:35,end:100,borderColor:V('--line2'),backgroundColor:V('--card2'),
+       fillerColor:'rgba(59,130,246,.10)',handleStyle:{color:'#fff',borderColor:V('--dim')},
+       moveHandleStyle:{color:V('--dim')},emphasis:{handleStyle:{borderColor:V('--acc')}},
+       dataBackground:{lineStyle:{color:V('--line2')},areaStyle:{color:V('--card2')}},
+       selectedDataBackground:{lineStyle:{color:V('--acc')},areaStyle:{color:'rgba(59,130,246,.12)'}},
+       textStyle:{color:V('--sub'),fontSize:10}}],
     series });
   /* 首帧 markLine 标签错位 bug：resize 强制二次布局修正（实测定格） */
   setTimeout(()=>chart.resize(), 60);
