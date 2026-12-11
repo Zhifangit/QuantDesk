@@ -80,7 +80,6 @@ def compute_features(kline, min_bars=MIN_BARS):
     lo20 = _f(df['low'].tail(20).min())
     hi60 = _f(df['high'].tail(60).max())
     lo60 = _f(df['low'].tail(60).min())
-    lo5 = _f(df['low'].tail(5).min())
     pc = c.shift(1)
     tr = pd.concat([(df['high'] - df['low']),
                     (df['high'] - pc).abs(),
@@ -123,7 +122,7 @@ def compute_features(kline, min_bars=MIN_BARS):
         boll_up=_r(last['boll_up']), boll_mid=_r(last['boll_mid']), boll_dn=_r(last['boll_dn']),
         vol_ratio=_r(vol_ratio, 2), vol_ratio_prev=_r(vol_ratio_prev, 2),
         day_close_pos=_r(day_close_pos, 3),
-        hi20=_r(hi20), lo20=_r(lo20), hi60=_r(hi60), lo60=_r(lo60), lo5=_r(lo5),
+        hi20=_r(hi20), lo20=_r(lo20), hi60=_r(hi60), lo60=_r(lo60),
         hi20_fresh=bool(hi20_fresh),
         atr20=_r(atr20, 3), hi250=_r(hi250), lo250=_r(lo250),
         pct_chg=_r((close / _f(prev['close'], close) - 1) * 100, 2),
@@ -151,8 +150,6 @@ def compute_features(kline, min_bars=MIN_BARS):
     f['dist_52w_hi'] = _r((close / hi250 - 1) * 100, 1) if hi250 else 0.0
     f['ma20_dev'] = _r((close / f['ma20'] - 1) * 100, 2) if f['ma20'] else 0.0
     f['ma_bull'] = bool(f['ma5'] > f['ma10'] > f['ma20'] > f['ma60'])
-    f['above_all_ma'] = bool(close > f['ma5'] and close > f['ma10']
-                             and close > f['ma20'] and close > f['ma60'])
     f['macd_golden'] = bool(f['dif'] > f['dea'] and f['macd_hist'] > 0)
     f['hist_expand'] = bool(f['macd_hist'] > f['hist_prev'])
     f['near_hi20'] = bool(close >= hi20 * 0.97)

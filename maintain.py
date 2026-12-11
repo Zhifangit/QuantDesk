@@ -25,7 +25,6 @@ import quantdb as qdb
 
 
 def cmd_check(db):
-    items, score = None, None
     print('[数据体检]')
     lt = qdb.latest_trade_date(db)
     print(f'  最新交易日: {lt}   当前时间: {datetime.datetime.now():%Y-%m-%d %H:%M}')

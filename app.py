@@ -79,7 +79,6 @@ import factors as factor_mod
 factor_mod.set_logger(_log)
 sync_bench = factor_mod.sync_bench
 rs_rating = factor_mod.rs_rating
-rs_adj_of = factor_mod.rs_adj_of
 compute_factors = factor_mod.compute_factors
 
 

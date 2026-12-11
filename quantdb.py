@@ -510,12 +510,6 @@ def validate_setting(key, value):
     return True, v
 
 
-def set_setting_checked(db, key, value):
-    ok, norm = validate_setting(key, value)
-    if not ok:
-        raise ValueError(norm)
-    set_setting(db, key, norm)
-    return norm
 
 
 # ---------------- K 线 ----------------
@@ -917,10 +911,6 @@ def mark_superseded(db, date, keep_codes, session='postmarket', source='screen')
     return cur.rowcount
 
 
-def conclusion_on(db, code, date, source='watchlist'):
-    r = db.execute('SELECT * FROM conclusions WHERE code=? AND date=? AND source=? '
-                   'ORDER BY id DESC LIMIT 1', (code, date, source)).fetchone()
-    return dict(r) if r else None
 
 
 # ---------------- 台账 ----------------

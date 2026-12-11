@@ -23,7 +23,6 @@ import json
 
 import quantdb as qdb
 
-VERDICT_OK = '✅'
 
 
 def _name_of(db, code):
@@ -45,25 +44,6 @@ def _bars_after(db, code, sig_date, limit=6):
         'ORDER BY date LIMIT ?', (code, sig_date, limit))]
 
 
-def _verdict(level, buy_hit, tp1_hit, sl_hit, ret):
-    """按真实路径给评语（v2：同日双触时明确标注顺序未知）"""
-    r = ret or 0
-    if tp1_hit and sl_hit:
-        return '↔ 同日均触及止盈/止损（日线无法判定先后，计入噪声样本）'
-    if sl_hit:
-        return '⛔触止损，符合悲观预期' if r <= 0 else '⛔触止损但收盘回升（止损被扫）'
-    if tp1_hit:
-        return '🎯触止盈，符合预期' if level != '观望' else '🎯触止盈，观望判断偏保守'
-    if level == '立即止损':
-        return '止损信号兑现' if r < 0 else '止损信号但反涨，判错方向'
-    if level == '满仓猛干':
-        return '满仓档兑现上涨' if r > 1 else ('满仓档滞涨，略低于预期' if r >= 0 else '满仓档反向，不符合预期')
-    if level == '轻仓尝试':
-        return '轻仓档上涨，符合预期' if r > 0.5 else ('方向对但幅度小' if r > 0 else '轻仓档反向，不符合预期')
-    if level == '观望':
-        return '观望判断合理（横盘）' if abs(r) <= 1.5 else \
-            ('观望但上涨，错过%.1f%%' % abs(r) if r > 0 else '观望但下跌，避开了%.1f%%' % abs(r))
-    return '-'
 
 
 def _judge_one(db, c, fee, now=None):

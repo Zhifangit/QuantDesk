@@ -95,9 +95,6 @@ def labels_of(db, code, limit=4):
     return _order(lst)[:limit]
 
 
-def tags_of(db, code):
-    """→ list[dict(concept, note, name)]（兼容旧接口；note/name 留空）"""
-    return [dict(concept=c, note='', name='') for c in labels_of(db, code, limit=8)]
 
 
 def stats(db):
