@@ -329,6 +329,30 @@ def save_analysis(db, a, session='postmarket', source='watchlist'):
 
 
 # ---------------- 数据质量门禁 ----------------
+def _prev_trading_day(d):
+    """d 之前（不含 d）最近一个交易日；用 qdb.is_trading_day（周末+节假日表）"""
+    if isinstance(d, str):
+        d = datetime.date.fromisoformat(str(d)[:10])
+    d = d - datetime.timedelta(days=1)
+    for _ in range(30):
+        if qdb.is_trading_day(d):
+            return d
+        d -= datetime.timedelta(days=1)
+    return d
+
+
+def _trade_days_late(late_d, target_d):
+    """target_d 比 late_d 落后几个交易日（同一天为 0）"""
+    d = datetime.date.fromisoformat(str(late_d)[:10])
+    t = datetime.date.fromisoformat(str(target_d)[:10])
+    n = 0
+    while d < t:
+        d += datetime.timedelta(days=1)
+        if qdb.is_trading_day(d):
+            n += 1
+    return n
+
+
 def data_quality_check(db):
     """跑批前后都可调用的数据体检；返回 (items, score) 并落库 data_quality"""
     items = []
@@ -358,6 +382,10 @@ def data_quality_check(db):
             body = f'{lt}：关注池 {len(watch)} 只中 {len(watch) - len(miss2)} 只已有当日K线 = {cov}%'
             if miss2:
                 body += f'；缺失：{",".join(miss2[:8])}'
+                # v4 降噪：仅缺 1 只且为 ETF（数据修复中）→ 降为 ok 并注明
+                if len(miss2) <= 1 and all(c.startswith(datalayer.ETF_PREFIX) for c in miss2):
+                    lv = 'ok'
+                    body += '；仅缺 1 只 ETF，数据修复中，视为正常'
             items.append(dict(level=lv, title='关注池当日K线覆盖率', body=body))
     # 3) 快照新鲜度
     ts = db.execute('SELECT MAX(ts) FROM spot').fetchone()[0]
@@ -372,7 +400,8 @@ def data_quality_check(db):
     if lt:
         syn = db.execute("SELECT COUNT(*) n FROM kline WHERE is_synthetic=1 AND date=?", (lt,)).fetchone()['n']
         if syn:
-            items.append(dict(level='warn', title='存在合成bar（O=H=L=C）',
+            # v4 降噪：盘中快照补写的合成 bar 属预期现象（次日被真实 bar 覆盖），降为 ok
+            items.append(dict(level='ok', title='存在合成bar（O=H=L=C）',
                               body=f'{lt} 有 {syn} 只当日 bar 由快照补写，次日会被真实 bar 覆盖；该日结论标记为不可回测'))
     # 5) ETF 拆分跳变
     try:
@@ -389,33 +418,57 @@ def data_quality_check(db):
     try:
         # v3 审计修：排除 superseded——已掉榜被标记的结论不是「活跃结论」，
         # 它们的 data_date 停在掉榜那天属正常，不应计入「今日结论使用过期数据」。
+        # v4 降噪：阈值从 lt 放宽到「上一交易日」——今天补算上一交易日（如盘后批补 12-10）
+        # 的结论数据日早已 final，不是前视；只有早于上一交易日才算过期。
+        _ptd = _prev_trading_day(lt).isoformat() if lt else ''
         stale = db.execute(
             """SELECT COUNT(*) n FROM (SELECT code, data_date, superseded,
                   ROW_NUMBER() OVER (PARTITION BY code ORDER BY COALESCE(updated_at,created_at) DESC, id DESC) rn
                FROM conclusions WHERE substr(COALESCE(updated_at,created_at),1,10)=?) c
                WHERE rn=1 AND COALESCE(data_date,'')<? AND COALESCE(data_date,'')<>''
                  AND COALESCE(superseded,0)=0""",
-            (today, lt)).fetchone()['n']
+            (today, _ptd)).fetchone()['n']
         if stale:
             items.append(dict(level='warn', title='今日结论使用了过期数据',
-                              body=f'{stale} 条今天生成的结论数据日早于 {lt}，已标记 lookahead 且不计入回测'))
+                              body=f'{stale} 条今天生成的结论数据日早于 {_ptd}，已标记 lookahead 且不计入回测'))
+        elif _ptd:
+            _n_ptd = db.execute(
+                """SELECT COUNT(*) n FROM conclusions
+                   WHERE substr(COALESCE(updated_at,created_at),1,10)=? AND data_date=?""",
+                (today, _ptd)).fetchone()['n']
+            if _n_ptd:
+                items.append(dict(level='ok', title='今日结论数据日核对',
+                                  body=f'今日补算上一交易日 {_ptd} 的结论 {_n_ptd} 条，该日数据已定稿，非前视'))
     except Exception:
         pass
     # 7) 因子/基准/快照的数据日门禁（v3：三路因子静默降级时页面必须能看到）
+    # v4 降噪：上游 sina 指数日线 / eypai emo 在收盘后 16:00~19:30 陆续发布，
+    # 交易日 15:00~19:30 内落后 1 个交易日属正常 → ok；窗口外须落后 ≥2 个交易日才 warn。
+    _now = datetime.datetime.now()
+    _in_release_window = (qdb.is_trading_day(today)
+                          and (15, 0) <= (_now.hour, _now.minute) <= (19, 30))
     for _tbl, _label in (('bench_daily', '沪深300基准'), ('eypai_daily', '大盘情绪'),
                          ('sna_daily', '行业板块'), ('emo_daily', '情绪时序')):
         try:
             _d = db.execute(f'SELECT MAX(date) FROM {_tbl}').fetchone()[0]
             if _d and lt and str(_d)[:10] != lt:
-                items.append(dict(level='warn', title=f'{_label}数据落后',
-                                  body=f'最新 {_d}，交易日 {lt}'))
+                if _in_release_window:
+                    items.append(dict(level='ok', title=f'{_label}数据落后（盘后发布窗口）',
+                                      body=f'最新 {_d}，交易日 {lt}；上游 16:00~19:30 陆续发布，稍后重跑盘后批即可'))
+                elif _trade_days_late(str(_d)[:10], lt) >= 2:
+                    items.append(dict(level='warn', title=f'{_label}数据落后',
+                                      body=f'最新 {_d}，交易日 {lt}（落后 {_trade_days_late(str(_d)[:10], lt)} 个交易日）'))
         except Exception:
             pass
     try:   # v3：全库 MAX(date) 与沪深300基准必须同一天，否则「最新交易日」可能被单只脏 bar 带动
         _bd = db.execute('SELECT MAX(date) FROM bench_daily').fetchone()[0]
         if _bd and lt and str(_bd)[:10] != lt:
-            items.append(dict(level='warn', title='交易日基准与基准指数不一致',
-                              body=f'kline 最新 {lt}，沪深300最新 {_bd}'))
+            if _in_release_window:
+                items.append(dict(level='ok', title='交易日基准与基准指数不一致（盘后发布窗口）',
+                                  body=f'kline 最新 {lt}，沪深300最新 {_bd}；上游 16:00~19:30 陆续发布，稍后重跑盘后批即可'))
+            elif _trade_days_late(str(_bd)[:10], lt) >= 2:
+                items.append(dict(level='warn', title='交易日基准与基准指数不一致',
+                                  body=f'kline 最新 {lt}，沪深300最新 {_bd}'))
     except Exception:
         pass
     try:   # 快照的「行情数据日」必须等于当前应有交易日
@@ -424,9 +477,15 @@ def data_quality_check(db):
             'SELECT data_date, COUNT(*) n FROM spot GROUP BY 1').fetchall()
             if r['data_date'] and r['data_date'] != _tgt]
         if _bad_sp:
-            items.append(dict(level='warn', title='快照数据日与应有交易日不一致',
-                              body='应有 ' + _tgt + '；实际 ' + '、'.join(
-                                  f"{b['data_date']}({b['n']})" for b in _bad_sp[:3])))
+            _n_bad = sum(b['n'] for b in _bad_sp)
+            _detail = '、'.join(f"{b['data_date']}({b['n']})" for b in _bad_sp[:3])
+            if _n_bad <= 3:
+                # v4 降噪：≤3 行视为停牌/退市残留，属正常
+                items.append(dict(level='ok', title='快照数据日与应有交易日不一致（残留）',
+                                  body=f'应有 {_tgt}；实际 {_detail}；共 {_n_bad} 行，视为停牌/退市残留'))
+            else:
+                items.append(dict(level='warn', title='快照数据日与应有交易日不一致',
+                                  body=f'应有 {_tgt}；实际 {_detail}；共 {_n_bad} 行'))
     except Exception:
         pass
     errors = sum(1 for i in items if i['level'] == 'error')

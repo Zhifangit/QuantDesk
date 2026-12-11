@@ -86,6 +86,7 @@ def set_logger(fn):
 
 # ---------------- 沪深300 基准 ----------------
 def sync_bench(db):
+    n = 0
     try:
         import akshare as ak
         import datalayer
@@ -93,11 +94,35 @@ def sync_bench(db):
         rows = [(str(r['date'])[:10], float(r['close'])) for _, r in df.iterrows()][-600:]
         db.executemany('INSERT OR REPLACE INTO bench_daily(date, close) VALUES(?,?)', rows)
         db.commit()
+        n = len(rows)
         LOG(f'基准同步: 沪深300 {len(rows)}条')
-        return len(rows)
     except Exception as e:
         LOG(f'基准同步失败(忽略): {str(e)[:80]}')
-        return 0
+    # 兜底：akshare 滞后时（收盘后仍只到昨日），用腾讯日K补缺失日期。
+    # fetch_kline_tencent 的 market_prefix 会把 '000300' 归 sz，指数不适用，故直接请求。
+    try:
+        import datetime
+        target = qdb.latest_bar_target(datetime.datetime.now())
+        cur = db.execute('SELECT MAX(date) FROM bench_daily').fetchone()[0]
+        cur = str(cur)[:10] if cur else ''
+        if not cur or cur < target:
+            import json as _json
+            import urllib.request as _ur
+            url = ('https://web.ifzq.gtimg.cn/appstock/app/fqkline/get'
+                   '?param=sh000300,day,,,10,qfq')
+            req = _ur.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+            raw = _ur.urlopen(req, timeout=15).read().decode('utf-8', 'ignore')
+            blk = (_json.loads(raw).get('data') or {}).get('sh000300') or {}
+            arr = blk.get('qfqday') or blk.get('day') or []
+            fix = [(str(r[0])[:10], float(r[2])) for r in arr if len(r) > 2]
+            fix = [(d, c) for d, c in fix if not cur or d > cur]
+            if fix:
+                db.executemany('INSERT OR REPLACE INTO bench_daily(date, close) VALUES(?,?)', fix)
+                db.commit()
+                LOG(f'基准同步: 腾讯兜底补 {len(fix)} 条，最新 {fix[-1][0]}')
+    except Exception as e:
+        LOG(f'基准同步: 腾讯兜底失败(忽略): {str(e)[:80]}')
+    return n
 
 
 def _bench_ret(db, days):
