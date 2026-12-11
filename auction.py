@@ -195,7 +195,7 @@ def check_auction(db):
     thr_lo = qdb.get_number(db, 'auction_open_lo', 2.0)
     thr_hi = qdb.get_number(db, 'auction_open_hi', 7.0)
     thr_vol = qdb.get_number(db, 'auction_vol_ratio', 1.0) / 100.0   # 竞价额/前日全天额 门槛
-    thr_full_score = qdb.get_number(db, 'thr_full_score', 85)
+    thr_full_score = qdb.get_number(db, 'thr_full_score')
     results = []
     import ledger as _led
     for c in hot:
