@@ -614,6 +614,17 @@ def run_pipeline(session='postmarket', do_screen=True):
                 _log(f'superseded 标记失败(忽略): {str(e)[:60]}')
             targets += [(p['code'], p['name'], 'stock', 'screen')
                         for p in picks if p['code'] not in known]
+        # 老大 12-12 钦定：预备池成员也走完整评估链路（LLM+因子+四色），
+        # 入池条件=主榜门槛不过；结论 source='watchpool'，只作观察样本、不入 IC/台账正式统计
+        try:
+            _wp_codes = {t[0] for t in targets}
+            for _m in ('watchpool', 'trendpool'):
+                for p in screener.screen(db, mode=_m):
+                    if p['code'] not in _wp_codes:
+                        _wp_codes.add(p['code'])
+                        targets.append((p['code'], p['name'], 'stock', 'watchpool'))
+        except Exception as e:
+            _log(f'预备池入分析池失败(忽略): {str(e)[:80]}')
         # v3：settings.holdings（真实持仓）必须并入分析池，否则跌破止损也不会重算/提示
         for _hc in _holdings_set(db):
             if _hc not in {t[0] for t in targets}:
@@ -1244,6 +1255,26 @@ def rescreen_api(refresh: int = 0):
         out = dict(rows=rows, at=at, date=today, dup_base=latest, bar_date=bar_date)
     _cache_put('rescreen', out)
     return JSONResponse(dict(_live_px_overwrite(out), cached=True))
+
+
+@app.post('/api/evaluate/{code}')
+def evaluate_api(code: str):
+    """按需单票完整评估：自选与预备池同一条链路（score_and_level + save_analysis）。
+    已有当日同版本结论直接复用，不重跑 LLM。"""
+    with qdb.db_ctx() as db:
+        row = db.execute(
+            "SELECT id FROM conclusions WHERE code=? AND COALESCE(engine_version,'')=? "
+            "ORDER BY updated_at DESC, id DESC LIMIT 1", (code, engine.VERSION)).fetchone()
+        if not row:
+            try:
+                a = score_and_level(db, code, '', with_llm=True)
+                if a:
+                    save_analysis(db, a, session='postmarket', source='watchpool')
+            except Exception as e:
+                _log(f'evaluate {code} failed: {str(e)[:120]}')
+    out = json.loads(overview().body)
+    c = next((x for x in (out.get('conclusions') or []) if x.get('code') == code), None)
+    return JSONResponse(c or {})
 
 
 @app.get('/api/concepts')

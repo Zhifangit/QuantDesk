@@ -192,7 +192,7 @@ def stats(db):
     rows = [dict(r) for r in db.execute(
         "SELECT l.*, c.engine_version FROM ledger l LEFT JOIN conclusions c ON c.id=("
         "  SELECT id FROM conclusions WHERE code=l.code AND date=l.sig_date "
-        "  AND session='postmarket' ORDER BY (source='sim'), id DESC LIMIT 1)")]
+        "  AND session='postmarket' AND COALESCE(source,'')<>'watchpool' ORDER BY (source='sim'), id DESC LIMIT 1)")]
     # v3 审计修（P2-2）：同 code+sig_date 在 postmarket 下可能有 watchlist/screen/sim 多条，
     # 旧版 MAX(id) 会把台账行归到「最后插入那条」（可能是 sim）的 engine_version。
     # 改为优先非 sim 来源、再取最新。
@@ -236,7 +236,7 @@ def health_report(db):
         "c.basalt_view, c.confidence, c.features, c.engine_version "
         "FROM ledger l LEFT JOIN conclusions c ON c.id=("
         "  SELECT id FROM conclusions WHERE code=l.code AND date=l.sig_date "
-        "  AND session='postmarket' ORDER BY (source='sim'), id DESC LIMIT 1) "
+        "  AND session='postmarket' AND COALESCE(source,'')<>'watchpool' ORDER BY (source='sim'), id DESC LIMIT 1) "
         "WHERE l.horizon='T1'")]
     cur = rows          # v3: 同上
     n = len(cur)

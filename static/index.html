@@ -876,6 +876,13 @@ async function openDetail(code) {
   let ov = ((OVERVIEW||{}).conclusions||[]).find(x=>x.code===code);
   const pick = ((OVERVIEW||{}).picks||[]).find(p=>p.code===code);
   if (!ov) {
+    // 先尝试按需完整评估（自选与预备池同链路：LLM+因子+四色）；失败才落机器兑底
+    try {
+      const ev = await api('/api/evaluate/' + encodeURIComponent(code), {method: 'POST'});
+      if (ev && ev.code === code && ev.level) ov = ev;
+    } catch (e) {}
+  }
+  if (!ov) {
     // 预备池/无结论标的：弹窗自足——分数/四维/赔率/共振全部来自 /api/kline features，不依赖 conclusions
     const f = (d && d.features) || {};
     let wpName = '';
