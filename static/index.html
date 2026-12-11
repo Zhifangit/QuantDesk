@@ -16,6 +16,19 @@
   --r:14px;
   --shadow:0 8px 28px rgba(15,23,42,.09);
 }
+html[data-theme="dark"] {
+  --bg:#0d1117; --panel:#161b22; --card:#161b22; --card2:#1c2129;
+  --line:#2d333f; --line2:#3a4150;
+  --txt:#e6edf3; --sub:#8b949e; --dim:#6e7681;
+  --shadow:0 8px 28px rgba(0,0,0,.55);
+}
+html[data-theme="dark"] body {
+  background:
+    radial-gradient(1100px 500px at 85% -10%, rgba(59,130,246,.07), transparent 60%),
+    radial-gradient(900px 420px at -10% 8%, rgba(34,211,238,.04), transparent 55%),
+    var(--bg);
+}
+<script>/* 主题初始化（防闪烁，head内同步执行） */(function(){var t=localStorage.getItem('qd_theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');document.documentElement.dataset.theme=t;})();</script>
 * { box-sizing:border-box; margin:0; padding:0; }
 ::selection { background:rgba(59,130,246,.35); }
 body {
@@ -200,6 +213,9 @@ nav button.on { background-size:220% 100%; animation:gradFlow 4s linear infinite
   *, *::before, *::after { animation:none !important; transition:none !important; }
 }
   .dragc, .dragc *{cursor:grabbing !important}
+html[data-theme="dark"] .status { background:#1c2129; }
+html[data-theme="dark"] .btn.ghost { background:#1c2129; color:var(--txt); }
+html[data-theme="dark"] .why { color:var(--sub); }
 </style>
 </head>
 <body>
@@ -210,6 +226,7 @@ nav button.on { background-size:220% 100%; animation:gradFlow 4s linear infinite
 <header>
   <h1>📈 QuantDesk</h1>
   <span class="status" id="status">加载中...</span>
+  <button class="btn ghost" onclick="toggleTheme()" title="日夜切换">🌓</button>
   <button class="btn" onclick="runNow('postmarket')">盘后跑一轮</button>
   <nav>
     <button id="tab-board" class="on" onclick="tab('board')">结论看板</button>
@@ -270,6 +287,11 @@ function showErr(msg) {
   ERR_T = setTimeout(hideErr, 12000);
 }
 function hideErr() { const el = document.getElementById('errbar'); if (el) el.style.display = 'none'; ERR_LAST = ''; }
+function toggleTheme() {
+  const cur = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = cur;
+  localStorage.setItem('qd_theme', cur);
+}
 window.onerror = function (m) { showErr(m); };
 window.addEventListener('unhandledrejection', function (e) {
   const r = e && e.reason; showErr((r && r.message) || r || '请求失败');
