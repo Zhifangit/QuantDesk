@@ -458,7 +458,7 @@ async function loadWatchpool(force, rescreen) {
     for (const r of list) {
       const isTrend = String(r.level || '').indexOf('趋势') >= 0;
       const lv = r.live || {};
-      h += `<tr><td><b style="cursor:pointer" onclick="openDetail('${jsq(r.code)}')" title="点击看K线详情">${esc(r.name)}</b> <span style="color:#6b7280;font-size:11px">${esc(r.code)}</span>${(r.concepts && r.concepts.length) ? `<br><span style="color:#7c3aed;font-size:11px">${esc(r.concepts.join('/'))}</span>` : ''}</td>
+      h += `<tr><td><b style="cursor:pointer" onclick="openDetail('${jsq(r.code)}')" title="点击看K线详情">${esc(r.name)}</b> <span style="color:#6b7280;font-size:11px">${esc(r.code)}</span><span class="kline-link" onclick="event.stopPropagation();openDetail('${jsq(r.code)}')">K线详情</span>${(r.concepts && r.concepts.length) ? `<br><span style="color:#7c3aed;font-size:11px">${esc(r.concepts.join('/'))}</span>` : ''}</td>
         <td><span style="background:${isTrend ? '#2563eb' : '#16a34a'};color:#fff;border-radius:8px;padding:4px 10px;font-weight:800;font-size:12px">${esc(r.level || '观察')}</span><br><span style="font-size:11px;color:#6b7280">${esc(r.action || '')}</span></td>
         <td><b>${fmt(r.score, 0)}</b></td>
         <td class="${num(r.pct) >= 0 ? 'up' : 'dn'}"><b>${fmt(r.px)}</b><br>${num(r.pct) >= 0 ? '+' : ''}${num(r.pct)}%</td>
