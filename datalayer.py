@@ -396,6 +396,16 @@ def backfill_watch(db, timeout=20):
                 continue
         except Exception:
             pass
+        # v4：腾讯兜底——新浪失败或返回不含当日 bar（如 ETF 588710 新浪侧缺当日）时，
+        # 用 fetch_kline_tencent 取最近 10 根前复权日线；若有当日 bar 则写入并计数。
+        try:
+            trows = fetch_kline_tencent(c, count=10)
+            if trows and trows[-1]['date'] == today:
+                qdb.save_kline(db, c, trows[-1:])
+                n += 1
+                continue
+        except Exception:
+            pass
         # v2.1：已有当日 bar（哪怕未完成）就不要用 O=H=L=C 的快照合成去覆盖它——
         # 收盘后由 finalize_today_from_tencent 定稿；只有完全缺失才合成。
         if db.execute('SELECT 1 FROM kline WHERE code=? AND date=?', (c, today)).fetchone():
@@ -681,6 +691,18 @@ def _snap_tag():
     return f'{now.date().isoformat()}|{sess}'
 
 
+def spot_cleanup_stale(db):
+    """清掉 spot 中 data_date 落后于最新 data_date 的过期行（如前一日残留、未被当日覆盖）。
+
+    在 spot_snapshot 成功写入后调用；异常吞掉，不影响快照刷新。
+    """
+    try:
+        db.execute('DELETE FROM spot WHERE data_date < (SELECT MAX(data_date) FROM spot)')
+        db.commit()
+    except Exception:
+        pass
+
+
 def spot_snapshot(db, timeout=45, min_interval=0):
     """全市场实时快照（新浪），入库 spot 表
 
@@ -721,6 +743,10 @@ def spot_snapshot(db, timeout=45, min_interval=0):
     except Exception:
         pass
     db.commit()
+    try:   # v4：清掉 data_date 过期的残留行（异常吞掉，不影响刷新）
+        spot_cleanup_stale(db)
+    except Exception:
+        pass
     _LAST_SNAP['ts'] = _time.time()
     _LAST_SNAP['tag'] = tag
     return len(rows)
