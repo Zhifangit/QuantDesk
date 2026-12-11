@@ -1254,27 +1254,67 @@ def concepts_api(refresh: int = 0):
             return JSONResponse(dict(ok=False, err=str(e)[:200]), status_code=500)
 
 
-@app.get('/api/watchpool')
-def watchpool_api(refresh: int = 0):
-    """预备池：还没拉出≥5%大阳的票，分两池——
-    蓄势池（中低位潜伏：站上MA20+温和量能）与趋势池（高位慢牛：趋势已成但未异动）。
-    与筛选主榜(big_day_20=True)互斥；仅观察，不做买入建议、不调LLM。"""
-    today = datetime.date.today().isoformat()
-    if not refresh:
-        c = _cache_get('watchpool')
-        if c:
-            return JSONResponse(dict(_live_px_overwrite(c), cached=True))
-        return JSONResponse(dict(rows=[], trend_rows=[], at='', date=today, cached=False))
-    with qdb.db_ctx() as db:
+def _wp_live(db, r, temp_score, idx_pct):
+    """预备池盘中重估（价格口径、无LLM）：实时现价 + 时点归一量能 + 买区位置判定。
+    返回 dict 并入行（前端加列显示）；失败返回空壳，前端回退原列。"""
+    code = str(r['code'])
+    out = dict(px=r.get('px'), pct=r.get('pct'), vr=None, level='', tag='', action='', reasons=[])
+    try:
+        sm = datalayer.spot_map_cached(db, ttl=60)
+        s = sm.get(code) or {}
+        if s.get('price'):
+            out['px'] = round(float(s['price']), 2)
+            out['pct'] = round(float(s.get('pct') or 0), 2)
+    except Exception:
+        pass
+    try:
+        kl = qdb.get_kline(db, code, 400)
+        f = engine.compute_features(kl)
+        if not f:
+            return out
+        z = engine.price_zones(f)
+        thr_full = qdb.get_number(db, 'thr_full_score', 82)
+        thr_light = qdb.get_number(db, 'thr_light_score', 60)
+        sc = float(r.get('score') or 0)
+        base = '满仓猛干' if sc >= thr_full else ('轻仓尝试' if sc >= thr_light else '观望')
+        gates = engine.full_gates(f, thr_full, temp=temp_score)
+        vr = None
         try:
-            datalayer.spot_snapshot(db, timeout=45)
+            amts = [float(b.get('amount') or 0) for b in kl[-6:]]
+            if len(amts) >= 6 and amts[-1] > 0:
+                vr = reassess.time_adjusted_vr(amts[-1], sum(amts[-6:-1]) / 5)
         except Exception:
             pass
-        try:
-            picks = screener.screen(db, mode='watchpool')
-        except Exception as e:
-            return JSONResponse(dict(rows=[], trend_rows=[], at='', date=today,
-                                     err=str(e)[:200], cached=True))
+        vr_ok = max(0.6, min(2.5, qdb.get_number(db, 'reassess_vr_thr', 1.0)))
+        v = signals.price_verdict(base, out['px'], z.get('buy_lo'), z.get('buy_hi'),
+                                  z.get('sl'), z.get('tp1'),
+                                  pct=out['pct'] or 0, vr=vr, vr_ok=vr_ok,
+                                  vr_strong=round(vr_ok * 1.5, 2), rr=z.get('rr_now'),
+                                  thr_full_rr=qdb.get_number(db, 'thr_full_rr', 1.4),
+                                  gates_ok=gates, is_holding=False,
+                                  max_chase_px=engine.max_chase_px(z.get('buy_hi') or 0),
+                                  overheat=engine.is_overheat(f)[0])
+        lvl = v['verdict']
+        if idx_pct is not None:
+            lvl = engine.intraday_market_cap(lvl, idx_pct)
+        lvl = engine.apply_temp_cap(lvl, temp_score, intraday=True)
+        out.update(level=lvl, tag=v.get('tag', ''), action=v.get('action', ''),
+                   reasons=v.get('reasons') or [], vr=vr)
+    except Exception as e:
+        _log(f'预备池重估 {code} 失败: {str(e)[:80]}')
+    return out
+
+
+@app.get('/api/watchpool')
+def watchpool_api(refresh: int = 0, rescreen: int = 0):
+    """预备池：还没拉出≥5%大阳的票，分两池——
+    蓄势池（中低位潜伏：站上MA20+温和量能）与趋势池（高位慢牛：趋势已成但未异动）。
+    与筛选主榜(big_day_20=True)互斥；仅观察，不做买入建议、不调LLM。
+    rescreen=1：对两池全部票做盘中价格重估（实时价+时点量能+买区判定），行内加 live 字段。"""
+    today = datetime.date.today().isoformat()
+    base = None if refresh else _cache_get('watchpool')
+    with qdb.db_ctx() as db:
+        out = base
 
         def _mk(p, level, action):
             sd = p.get('score_detail') or {}
@@ -1300,17 +1340,44 @@ def watchpool_api(refresh: int = 0):
                         detail=detail, buy_lo=p['buy_lo'], buy_hi=p['buy_hi'],
                         sl=p['sl'], tp1=p['tp1'], level=level, action=action)
 
-        rows = [_mk(p, '蓄势观察', '未启动 · 等放量突破确认') for p in picks]
-        trend_rows = []
-        try:
-            trend_picks = screener.screen(db, mode='trendpool')
-            trend_rows = [_mk(p, '趋势观察', '高位慢牛 · 等异动确认') for p in trend_picks]
-        except Exception as e:
-            _log(f'趋势池筛选失败: {str(e)[:80]}')
-        out = dict(rows=rows, trend_rows=trend_rows,
-                   at=datetime.datetime.now().strftime('%H:%M'), date=today)
-    _cache_put('watchpool', out)
-    return JSONResponse(dict(_live_px_overwrite(out), cached=True))
+        if out is None:
+            try:
+                datalayer.spot_snapshot(db, timeout=45)
+            except Exception:
+                pass
+            try:
+                picks = screener.screen(db, mode='watchpool')
+            except Exception as e:
+                return JSONResponse(dict(rows=[], trend_rows=[], at='', date=today,
+                                         err=str(e)[:200], cached=True))
+            rows = [_mk(p, '蓄势观察', '未启动 · 等放量突破确认') for p in picks]
+            trend_rows = []
+            try:
+                trend_picks = screener.screen(db, mode='trendpool')
+                trend_rows = [_mk(p, '趋势观察', '高位慢牛 · 等异动确认') for p in trend_picks]
+            except Exception as e:
+                _log(f'趋势池筛选失败: {str(e)[:80]}')
+            out = dict(rows=rows, trend_rows=trend_rows,
+                       at=datetime.datetime.now().strftime('%H:%M'), date=today)
+            _cache_put('watchpool', out)
+        if rescreen:
+            temp_score = None
+            try:
+                import market_temp
+                temp_score = market_temp.compute(db).get('score')
+            except Exception:
+                pass
+            idx_pct = None
+            try:
+                import live_market
+                im = live_market.index_now()
+                if im:
+                    idx_pct = im.get('pct')
+            except Exception:
+                pass
+            for r in (out.get('rows') or []) + (out.get('trend_rows') or []):
+                r['live'] = _wp_live(db, r, temp_score, idx_pct)
+    return JSONResponse(dict(_live_px_overwrite(out), cached=base is not None))
 
 @app.get('/api/eypai')
 def eypai_api(refresh: int = 0):
