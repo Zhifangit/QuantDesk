@@ -1004,19 +1004,37 @@ def rescreen_api(refresh: int = 0):
         if c:
             return JSONResponse(dict(_live_px_overwrite(c), cached=True))
         return JSONResponse(dict(rows=[], at='', date=today, bar_date=None, cached=False))
+    # v2.4：盘中重筛 TTL 150s——refresh=1 时缓存文件 150s 内写过则直接复用，不重跑
+    try:
+        _cp = _cache_path('rescreen')
+        if os.path.exists(_cp) and (time.time() - os.path.getmtime(_cp)) < 150:
+            c = _cache_get('rescreen')
+            if c:
+                _log('盘中重筛：150s 内缓存复用')
+                return JSONResponse(dict(_live_px_overwrite(c), cached=True))
+    except Exception:
+        pass
     with qdb.db_ctx() as db:
         bar_date = qdb.latest_trade_date(db)
         try:  # 盘中重筛前先刷全市场快照（老大 12-09：涨幅/现价必须是当日实时，不能拿隔夜 spot）
-            datalayer.spot_snapshot(db)
+            # min_interval=300：5 分钟内不重复拉全市场（同时段同交易日才复用，见 datalayer.spot_snapshot）
+            datalayer.spot_snapshot(db, timeout=45, min_interval=300)
             _log('盘中重筛：全市场快照已刷新')
         except Exception as e:
             _log(f'盘中重筛快照刷新失败(用旧快照): {str(e)[:60]}')
-        try:   # 关注池当日K线回填，体检覆盖率不再红灯
-            nb = datalayer.backfill_watch(db)
-            if nb:
-                _log(f'盘中重筛：关注池K线回填 {nb} 只')
-        except Exception:
-            pass
+        _now = datetime.datetime.now()
+        _intraday = _now.weekday() < 5 and datetime.time(9, 25) <= _now.time() < datetime.time(15, 0)
+        if _intraday:
+            # 盘中当日 bar 均非 final，backfill_watch 逐只走新浪拉当日K线（实测约234s），
+            # 且盘中数据本不完整（收盘后 finalize 会覆盖）→ 纯浪费，跳过；盘后 run_pipeline 仍回填
+            _log('盘中重筛：跳过K线回填(收盘后统一回填)')
+        else:
+            try:   # 关注池当日K线回填，体检覆盖率不再红灯
+                nb = datalayer.backfill_watch(db)
+                if nb:
+                    _log(f'盘中重筛：关注池K线回填 {nb} 只')
+            except Exception:
+                pass
         try:
             picks = screener.screen(db)
         except Exception as e:

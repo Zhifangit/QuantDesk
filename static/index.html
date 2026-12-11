@@ -464,22 +464,24 @@ async function loadWatchpool(force) {
     }
     return h + '</table>';
   };
-  let html = `<div style="font-size:13px;color:#6b7280;margin:6px 0">🕒 ${esc(d.at || '')}${d.cached ? '（今日缓存）' : ''} · 蓄势 ${rows.length} 只 / 趋势 ${tr.length} 只</div>`;
+  let html = `<div style="font-size:13px;color:#6b7280;margin:6px 0">🕒 ${esc(d.at || '')}${d.cached ? '（今日缓存·150s内缓存）' : ''} · 蓄势 ${rows.length} 只 / 趋势 ${tr.length} 只</div>`;
   html += tbl('🌱 蓄势池', '中低位潜伏：站上MA20 + 温和量能，尚未启动', rows);
   html += tbl('📈 趋势池', '高位慢牛：趋势已成但未出≥5%大阳，与蓄势池互斥', tr);
   sec.innerHTML = html;
 }
 
+let _rsLoading = false;   // 盘中重筛并发防护：一次要1~5分钟，连点时忽略重复触发
 async function loadRescreen(force) {
   const sec = document.getElementById('rescreen-sec');
   if (!sec) return;
-  sec.innerHTML = '<span style="font-size:13px;color:#6b7280">⏳ ' + (force ? '盘中重筛中（并发拉K线+打分，约1~2分钟）...' : '读取今日缓存...') + '</span>';
+  if (_rsLoading) return; _rsLoading = true;
+  sec.innerHTML = '<button class="btn" disabled style="opacity:.6;cursor:wait">⏳ 重筛中，请等待…</button> <span style="font-size:13px;color:#6b7280">' + (force ? '盘中重筛中（并发拉K线+打分，约1~2分钟）...' : '读取今日缓存...') + '</span>';
   let d;
   try { d = await api('/api/rescreen' + (force ? '?refresh=1' : ''), null, 300000); }
   catch (e) {
     sec.innerHTML = `⚠️ 重筛失败（${esc((e&&e.message)||e||'服务重启中')}） <button class="btn" onclick="loadRescreen(true)" style="margin-left:10px">↻ 重试</button>`;
     return;
-  }
+  } finally { _rsLoading = false; }
   const tagEl = document.getElementById('rs-tag');
   if (tagEl && d.date) tagEl.textContent = `${d.date.replace(/-/g,'').slice(2)}-盘中重筛`;
   if (!d.rows || !d.rows.length) {
