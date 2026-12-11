@@ -226,7 +226,7 @@ def rs_adj_of(rs):
 # ---------------- 组合因子 ----------------
 def compute_factors(db, code):
     """{mkt, ind, rs, why[], score_adj, rs_data}；三路因子都只读库，不发网络请求（可批量调用）"""
-    out = dict(mkt=0, ind=0, rs=0, why=[], rs_data=None, score_adj=0.0, mkt_ok=True)
+    out = dict(mkt=0, ind=0, rs=0, quality=0, reversal=0, why=[], rs_data=None, score_adj=0.0, mkt_ok=True)
     try:
         import eypai as eypai_mod
         mf, why = eypai_mod.market_factor(db)
@@ -255,5 +255,44 @@ def compute_factors(db, code):
                                   f'{rs["rs120"]:+.0f}%) {out["rs"]:+d}')
     except Exception as e:
         LOG(f'{code}: RS计算失败(忽略) {str(e)[:60]}')
-    out['score_adj'] = round(out['mkt'] + out['ind'] + out['rs'], 1)
+    out['quality'] = quality_adj(db, code)
+    out['reversal'] = reversal_adj(code)
+    if out['quality']:
+        out['why'].append(f'质量{out["quality"]:+d}: EPS方向')
+    if out['reversal']:
+        out['why'].append(f'反转{out["reversal"]:+d}: 20日超跌/追高')
+    out['score_adj'] = round(out['mkt'] + out['ind'] + out['rs']
+                             + out['quality'] + out['reversal'], 1)
     return out
+
+
+def quality_adj(db, code):
+    """C5 质量因子：EP = EPS/现价。EPS>0 → +1；EPS<0 → −1；无数据 0。±1。"""
+    try:
+        eps = qdb.get_eps(db, code)
+    except Exception:
+        return 0
+    if eps is None:
+        return 0
+    return 1 if eps > 0 else -1
+
+
+def reversal_adj(code):
+    """C5 反转因子：20日涨幅 ≤ −15% → +1（超跌反弹）；≥ +25% → −1（追高）。±1。"""
+    try:
+        db = qdb.get_conn()
+        try:
+            kl = qdb.get_kline(db, code, 30)
+        finally:
+            db.close()
+        if not isinstance(kl, list) or len(kl) < 22:
+            return 0
+        c_now, c_20 = float(kl[-1]['close']), float(kl[-21]['close'])
+        chg = (c_now / c_20 - 1) * 100 if c_20 else 0.0
+    except Exception:
+        return 0
+    if chg <= -15:
+        return 1
+    if chg >= 25:
+        return -1
+    return 0
