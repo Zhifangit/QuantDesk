@@ -149,7 +149,7 @@ def load_rows(db, engine_version=None):
     FROM ledger l
     LEFT JOIN conclusions c ON c.id = (
         SELECT id FROM conclusions WHERE code=l.code AND date=l.sig_date
-        AND session='postmarket' ORDER BY (source='sim'), id DESC LIMIT 1)
+        AND session='postmarket' AND COALESCE(source,'')<>'watchpool' ORDER BY (source='sim'), id DESC LIMIT 1)
     WHERE l.horizon='T1' AND COALESCE(l.lookahead,0)=0
     -- v3 审计修（P2-15）：同 code+sig_date 在 postmarket 下可有多来源行，MAX(id) 会取到
     -- 后写入的 sim 结论；改为优先非 sim 来源、再取最新，保证四维分/因子分来自产生信号的结论。
