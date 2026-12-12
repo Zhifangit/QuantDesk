@@ -251,26 +251,15 @@ def compute_factors(db, code):
                                   f'{rs["rs120"]:+.0f}%) {out["rs"]:+d}')
     except Exception as e:
         LOG(f'{code}: RS计算失败(忽略) {str(e)[:60]}')
-    out['quality'] = quality_adj(db, code)
+    # v8.1：EPS 已在 score_raw 里软加分（app.score_and_level / screener.screen 各 +1），
+    # 此处再按 EPS>0 加 1 就是同一事实计两次（天地科技 600582 复核发现的重复计分）。
+    out['quality'] = 0
     out['reversal'] = reversal_adj(code)
-    if out['quality']:
-        out['why'].append(f'质量{out["quality"]:+d}: EPS方向')
     if out['reversal']:
         out['why'].append(f'反转{out["reversal"]:+d}: 20日超跌/追高')
     out['score_adj'] = round(out['mkt'] + out['ind'] + out['rs']
                              + out['quality'] + out['reversal'], 1)
     return out
-
-
-def quality_adj(db, code):
-    """C5 质量因子：EP = EPS/现价。EPS>0 → +1；EPS<0 → −1；无数据 0。±1。"""
-    try:
-        eps = qdb.get_eps(db, code)
-    except Exception:
-        return 0
-    if eps is None:
-        return 0
-    return 1 if eps > 0 else -1
 
 
 def reversal_adj(code):
