@@ -15,7 +15,7 @@ if BASE not in sys.path:
     sys.path.insert(0, BASE)
 
 from fastapi import FastAPI, Body
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from contextlib import asynccontextmanager
 
@@ -712,7 +712,7 @@ async def _api_no_store(request, call_next):
     """API 响应禁止浏览器/代理缓存：数据类 GET 每次必须拿最新，避免旧缓存冒充新口径"""
     resp = await call_next(request)
     p = request.url.path
-    if p.startswith('/api/') or p in ('/', '/index.html'):
+    if p.startswith('/api/') or p.startswith('/static/') or p in ('/', '/index.html'):
         resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate'
     return resp
 app.mount('/static', StaticFiles(directory=os.path.join(BASE, 'static')), name='static')
@@ -721,8 +721,22 @@ app.mount('/static', StaticFiles(directory=os.path.join(BASE, 'static')), name='
 @app.get('/')
 def index():
     # index.html 用 no-cache：用缓存前必须 revalidate。
-    return FileResponse(os.path.join(BASE, 'static', 'index.html'),
-                        headers={'Cache-Control': 'no-cache'})
+    p = os.path.join(BASE, 'static', 'apple', 'index.html')
+    html = open(p, encoding='utf-8').read()
+    html = html.replace('__V__', _asset_ver())
+    return Response(html, media_type='text/html', headers={'Cache-Control': 'no-cache'})
+
+
+def _asset_ver():
+    """静态资源版本号：目录内容指纹，改一次换一次 URL，彻底杜绝磁盘缓存冻结旧代码"""
+    import hashlib
+    d = os.path.join(BASE, 'static', 'apple')
+    h = hashlib.md5()
+    for fn in sorted(os.listdir(d)):
+        fp = os.path.join(d, fn)
+        st = os.stat(fp)
+        h.update(f'{fn}:{st.st_mtime_ns}:{st.st_size}'.encode())
+    return h.hexdigest()[:10]
 
 
 def _cache_path(name):

@@ -273,6 +273,7 @@ def check_auction(db):
         row['note'] = note
         row.update(auction_px=px, gap_pct=round(gap, 2), over_buy=int(over_buy),
                    vol_ratio=round(vr * 100, 2) if vr is not None else None,
+                   amount=float(s.get('amount') or 0) if s else None,
                    price_source='今开' if opens.get(code) else '最新价')
         results.append(row)
     results.sort(key=lambda r: ({'出手': 0, '谨慎出手': 1}.get(r['verdict'], 2),

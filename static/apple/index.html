@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>QuantDesk</title>
+<link rel="stylesheet" href="/static/apple/style.css?v=__V__">
+<script src="/static/echarts.min.js"></script>
+<script>if(!window.echarts)document.write('<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"><\/script>')</script>
+</head>
+<body>
+<div class="errbar" id="errbar"><span id="errbar-msg"></span><button onclick="hideErr()">✕ 关闭</button></div>
+<div class="layout">
+  <aside class="sidebar dark">
+    <div class="brand">QuantDesk</div>
+    <nav id="sidenav"></nav>
+  </aside>
+  <div class="main-area" id="app"></div>
+</div>
+<div class="modal" id="modal" onclick="if(event.target===this)closeModal()">
+  <div class="mbox">
+    <div class="mhead"><div id="mtitle"></div><button class="x" onclick="closeModal()">✕</button></div>
+    <div id="chart"></div>
+    <div id="mdetail"></div>
+  </div>
+</div>
+<script src="/static/apple/core.js?v=__V__"></script>
+<script src="/static/apple/dash.js?v=__V__"></script>
+<script src="/static/apple/board.js?v=__V__"></script>
+<script src="/static/apple/watchpool.js?v=__V__"></script>
+<script src="/static/apple/gelh.js?v=__V__"></script>
+<script src="/static/apple/auction.js?v=__V__"></script>
+<script src="/static/apple/reassess.js?v=__V__"></script>
+<script src="/static/apple/ledger.js?v=__V__"></script>
+<script src="/static/apple/dq.js?v=__V__"></script>
+<script src="/static/apple/sim.js?v=__V__"></script>
+<script src="/static/apple/settings.js?v=__V__"></script>
+<script src="/static/apple/detail.js?v=__V__"></script>
+<script src="/static/apple/boot.js?v=__V__"></script>
+</body>
+</html>

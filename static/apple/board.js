@@ -1,0 +1,45 @@
+/* QuantDesk apple board v6 — 范式：KPI + 筛选条 + 全量决策表（行级操作） */
+PAGES.board = async function (app) {
+  app.innerHTML = '<div class="loading">⏳ 加载中...</div>';
+  let o;
+  try { o = await api('/api/overview'); } catch (e) { app.innerHTML = `<div class="alert-banner">加载失败：${esc((e && e.message) || e)} <button class="btn sm ghost" onclick="go('board')">重试</button></div>`; return; }
+  OVERVIEW = o;
+  const concls = o.conclusions || [];
+  const cnt = { '满仓猛干': 0, '轻仓尝试': 0, '观望': 0, '立即止损': 0 };
+  concls.forEach(c => { if (cnt[c.level] != null) cnt[c.level]++; });
+  const t = o.market_temp || {}, ml = o.mainline || null;
+  const dq = Array.isArray(o.data_quality) ? o.data_quality.filter(x => x && x.level && x.level !== 'ok') : [];
+  const wlOrder = (o.watchlist || []).map(w => w.code), wlSet = new Set(wlOrder);
+  const conMap = {}; concls.forEach(c => conMap[c.code] = c);
+  const mine = concls.filter(c => wlSet.has(c.code)).sort((a, b) => wlOrder.indexOf(a.code) - wlOrder.indexOf(b.code));
+  const picked = (o.picks || []).map(p => { const c = conMap[p.code] || {}; return Object.assign({}, c, { code: p.code, name: p.name || c.code, score_raw: c.score_raw != null ? c.score_raw : (p.score_raw != null ? p.score_raw : p.score), level: c.level || '待深析' }); }).sort((a, b) => num(b.score_raw) - num(a.score_raw));
+
+  let html = `<div style="margin-bottom:24px"><h1 style="font-size:var(--text-heading);font-weight:600;letter-spacing:-.015em;margin:0">结论看板</h1><p class="hint" style="margin:6px 0 0">${concls.length}条结论 · <button class="btn sm" onclick="runNow('postmarket')">盘后跑一轮</button></p></div>`;
+  html += `<div class="kpi-row">` + Object.entries(cnt).map(([k, v]) => kpi(k, v, '', '')).join('') + `</div>`;
+
+  let env = '';
+  if (t.level != null) env += `🌡️ ${fmt(t.score, 0)} ${esc(t.level)} · ${esc(t.advice || '')}`;
+  if (ml && ml.sectors && ml.sectors.length) env += ` · 🧭 ${ml.sectors.slice(0, 6).map(x => esc(x.name)).join('、')}`;
+  if (o.risk_tags && o.risk_tags.length) env += ` · ⚠ ${o.risk_tags.map(x => esc(x.tag)).join('、')}`;
+  if (dq.length || o.risk_notice) env += ` · 📋 ${dq.map(x => esc(x.level)).join('、')}${o.risk_notice ? ' ⚠' : ''}`;
+  if (env) html += `<div class="alert-banner">${env}</div>`;
+
+  const rowOf = (c, addBtn) => ({
+    n: nameOf(c), code: esc(String(c.code)), lv: lvChip(c.level),
+    raw: fmt(c.score_raw, 1), adj: fmt(c.quant_score != null ? c.quant_score : c.score_adj, 1),
+    zone: `${fmt(c.buy_lo)}~${fmt(c.buy_hi)}`, tp: `${fmt(c.tp1)}/${fmt(c.tp2)}`, sl: fmt(c.sl),
+    rr: fmt(c.rr_now) + (c?.rr_stars ? '★'.repeat(c.rr_stars) : ''), conf: fmt(c.confidence, 0), rk: fmt(num(c.risk), 2), dt: esc(String(c.date || '')), act: esc(c.action || ''),
+    op: `<button class="link-btn" onclick="openDetail('${esc(jsq(String(c.code)))}')">详情</button>` + (addBtn && !wlSet.has(c.code) ? ` <button class="link-btn" onclick="addPick('${esc(jsq(String(c.code)))}')">＋自选</button>` : '')
+  });
+  html += sec('我的自选', `<span class="hint">${mine.length}只 · 按池顺序</span>`, tbl([
+    { k: 'n', label: '名称' }, { k: 'code', label: '代码' }, { k: 'lv', label: '四色' }, { k: 'raw', label: '原始分', num: 1 }, { k: 'adj', label: '综合分', num: 1 },
+    { k: 'zone', label: '买入区间', num: 1 }, { k: 'tp', label: '止盈tp1/2', num: 1 }, { k: 'sl', label: '止损', num: 1 }, { k: 'rr', label: '赔率', num: 1 }, { k: 'conf', label: '信心', num: 1 }, { k: 'rk', label: '风险', num: 1 }, { k: 'dt', label: '结论日' }, { k: 'act', label: '操作' }, { k: 'op', label: '' }
+  ], mine.map(c => rowOf(c, false))));
+  html += sec('筛选标的', `<span class="hint">${picked.length}只 · 按原始分排序 · ${esc(picked[0] && picked[0].date || '')}</span>`, tbl([
+    { k: 'n', label: '名称' }, { k: 'code', label: '代码' }, { k: 'lv', label: '四色' }, { k: 'raw', label: '原始分', num: 1 }, { k: 'adj', label: '综合分', num: 1 },
+    { k: 'zone', label: '买入区间', num: 1 }, { k: 'tp', label: '止盈tp1/2', num: 1 }, { k: 'sl', label: '止损', num: 1 }, { k: 'rr', label: '赔率', num: 1 }, { k: 'conf', label: '信心', num: 1 }, { k: 'rk', label: '风险', num: 1 }, { k: 'dt', label: '结论日' }, { k: 'act', label: '操作' }, { k: 'op', label: '' }
+  ], picked.map(c => rowOf(c, true))));
+  if ((o.log || []).length) html += `<details class="disclose"><summary>跑批日志</summary><div class="logbox">${esc((o.log || []).join('\n'))}</div></details>`;
+  app.innerHTML = html;
+};
+async function addPick(code) { await api('/api/watchlist', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, name: nameOf2(code) }) }); go('board'); }

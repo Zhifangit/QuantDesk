@@ -1,0 +1,49 @@
+/* QuantDesk apple dash v6.1 — 真实契约：鳄鱼=/api/eypai.gelh，sim=positions自算，dq={items,score} */
+PAGES.dash = async function (app) {
+  app.innerHTML = '<div class="loading">⏳ 汇总今日数据...</div>';
+  let ov, yp;
+  try { ov = await api('/api/overview'); } catch (e) { app.innerHTML = `<div class="alert-banner">加载失败：${esc((e && e.message) || e)} <button class="btn sm ghost" onclick="go('dash')">重试</button></div>`; return; }
+  OVERVIEW = ov;
+  yp = await Promise.allSettled([api('/api/eypai'), api('/api/dataquality')]).then(r => r.map(x => x.status === 'fulfilled' ? x.value : null));
+  const [ep, dq] = yp;
+  let led = null, sim = null;
+  [led, sim] = await Promise.allSettled([api('/api/ledger', null, 8000), api('/api/sim')]).then(r => r.map(x => x.status === 'fulfilled' ? x.value : null));
+
+  const croc = (ep && ep.row) || {};
+  const emo = (ep && ep.emo) || {};
+  const arr = x => Array.isArray(x) ? x : (x == null || x === '' ? [] : String(x).split(/[,，;；、]/));
+  const t = ov.market_temp || {};
+  const st = (led && led.stats && led.stats.t1) || {};
+  const score = dq ? Number(dq.score) : null;
+  const issues = dq && Array.isArray(dq.items) ? dq.items.filter(x => x && x.level && x.level !== 'ok') : [];
+  const concls = ov.conclusions || [];
+  const cnt = { '满仓猛干': 0, '轻仓尝试': 0, '观望': 0, '立即止损': 0 };
+  concls.forEach(c => { if (cnt[c.level] != null) cnt[c.level]++; });
+  const pos = (sim && sim.positions) || [];
+  const open = pos.filter(p => p.status !== 'sold');
+  const mv = open.reduce((a, p) => a + num(p.price) * num(p.shares), 0);
+  const floatPnl = open.reduce((a, p) => a + (num(p.price) - num(p.buy_price)) * num(p.shares), 0);
+  const realized = pos.filter(p => p.status === 'sold').reduce((a, p) => a + num(p.pnl), 0);
+
+  let html = `<div style="margin-bottom:24px"><h1 style="font-size:var(--text-heading);font-weight:600;letter-spacing:-.015em;margin:0">仪表盘</h1><p class="hint" style="margin:6px 0 0">今日概览 · ${esc(ov.latest_trade_date || '')} · ${ov.running ? '跑批运行中' : '服务空闲'} <button class="btn sm" onclick="runNow('postmarket')">盘后跑一轮</button></p></div>`;
+  html += `<div class="kpi-row">` +
+    kpi('市场温度' + itip('市场温度', '市场环境综合分（涨跌家数/连板/基差等）：越高越适合开仓，越低越应收缩仓位。'), fmt(t.score, 0), t.level || '', (t.advice ? esc(t.advice) : '') + (t.data_date ? ` · ${esc(t.data_date)}收盘` : '')) +
+    kpi('鳄鱼得分率' + itip('鳄鱼得分率', '鳄鱼罗盘的全量历史综合评分，用于判断当日是否适合开仓；明细见下方全量表。'), croc.rate != null ? fmt(num(croc.rate), 1) + '%' : '—', croc.state || '', (croc.style || '') + (croc.veto ? ` · ⛔${esc(croc.veto_reason || croc.veto)}` : '')) +
+    kpi('模拟盘总资产', fmt(sim ? sim.cash + mv : null, 0), `${open.length}/3只`, `浮盈 ${fmt(floatPnl, 0)} · 已实现 ${fmt(realized, 0)}`) +
+    kpi('数据健康度', score != null ? `${Math.round(score)}/100` : '—', issues.length ? `${issues.length}项异常` : '全部正常', `台账T+1 ${num(st.n)}笔 · 胜率 ${fmt(num(st.win_rate), 1)}%`) +
+    kpi('涨停 / 跌停', `${num(emo.zt)} / ${num(emo.dt)}`, '', `炸板率 ${fmt(num(emo.zbr), 1)}%`) +
+    kpi('连板 / 晋级率', `${num(emo.maxboard)} / ${fmt(num(emo.jinji), 1)}%`, '', 'IF基差日内 ' + (ep && ep.if_basis_chg != null ? (ep.if_basis_chg > 0 ? '+' : '') + fmt(ep.if_basis_chg, 1) : '—')) +
+    `</div>`;
+
+
+  html += sec('🐊 鳄鱼罗盘 · 全量', '', `<table class="tbl"><tbody>` +
+    [['数据日', croc.date || '—'], ['综合得分率', croc.rate != null ? fmt(num(croc.rate), 1) + '%' : '—'], ['总样本/满仓可用', `${num(croc.total)} / ${num(croc.full_avail)}`], ['状态', croc.state || '—'], ['风格', (croc.style || '') + (croc.style_note ? ' ' + esc(croc.style_note) : '')], ['一票否决', croc.veto ? esc(croc.veto_reason || String(croc.veto)) : '无'], ['警告', arr(croc.warns).join('；') || '无'], ['主线行业', arr(croc.leader_inds).join('、') || '—'], ['领涨股', arr(croc.leaders).slice(0, 5).join('、') || '—'], ['大盘环境因子', ep && ep.mf_adj != null ? `${ep.mf_adj > 0 ? '+' : ''}${ep.mf_adj}（${esc((ep.mf_why || []).join('；'))}）` : '—']].map(([a, b]) => `<tr><td class="hint">${esc(a)}</td><td>${esc(b)}</td></tr>`).join('') + '</tbody></table>');
+  if (issues.length || ov.risk_notice) html += `<div class="alert-banner">📋 ${issues.map(x => `${esc(x.level)}:${esc(x.title)} — ${esc(x.body)}`).join('；')}${ov.risk_notice ? ' ⚠' + esc(ov.risk_notice) : ''}</div>`;
+  if (ov.risk_tags && ov.risk_tags.length) html += sec('风险标签', '', tbl([{ k: 't', label: '标签' }, { k: 'l', label: '级别' }, { k: 'w', label: '说明' }], ov.risk_tags.map(x => ({ t: esc(x.tag), l: esc(x.level || ''), w: esc(x.text || '') }))));
+  if (open.length) html += sec('持仓逐只明细', '', tbl([{ k: 'n', label: '名称' }, { k: 'c', label: '代码' }, { k: 'px', label: '现价', num: 1 }, { k: 'bp', label: '成本', num: 1 }, { k: 'fp', label: '浮盈', num: 1 }, { k: 'sl', label: '距止损', num: 1 }], open.map(p => {
+    const c = concls.find(x => x.code === p.code) || {};
+    const px = num(p.price), sl = num(c.sl);
+    return { n: esc(p.name || ''), c: esc(String(p.code)), px: fmt(px, 2), bp: fmt(num(p.buy_price), 2), fp: fmt((px - num(p.buy_price)) / (num(p.buy_price) || 1) * 100, 2) + '%', sl: sl ? fmt((px - sl) / (px || 1) * 100, 2) + '%' : '—' };
+  })));
+  app.innerHTML = html;
+};
