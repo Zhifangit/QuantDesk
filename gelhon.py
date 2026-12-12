@@ -372,8 +372,44 @@ US_LEADERS = {
 
 # ---- 大A指数总览条（沪/创/科创综指/科创50/沪深300/中证1000）----
 _CN_IDX = [('s_sh000001', '上证指数'), ('s_sz399006', '创业板指'), ('s_sh000680', '科创综指'),
-           ('s_sh000688', '科创50'), ('s_sh000300', '沪深300'), ('s_sh000852', '中证1000')]
+           ('s_sh000300', '沪深300'), ('s_sh000852', '中证1000'), ('s_sz399001', '深证成指')]
 _CN_CACHE = {'ts': 0.0, 'data': None}
+
+# ---- 全球指数实时（美股六项+纳指期货）----
+_US_GLOBAL = [('gb_$inx', '标普500'), ('gb_ixic', '纳斯达克'), ('gb_nvda', '英伟达'),
+              ('gb_mu', '美光'), ('gb_sox', '费城半导体指数'), ('hf_NQ', '纳指期货指数')]
+_UG_CACHE = {'ts': 0.0, 'data': None}
+
+
+def global_idx_realtime():
+    """新浪 gb_ + hf_ 批量拉美股指数/个股/纳指期货实时；失败返回 None"""
+    import time
+    now = time.time()
+    if _UG_CACHE['data'] and now - _UG_CACHE['ts'] < 300:
+        return _UG_CACHE['data']
+    out = []
+    try:
+        req = urllib.request.Request('https://hq.sinajs.cn/list=' + ','.join(s for s, _ in _US_GLOBAL),
+                                     headers={**UA, 'Referer': 'https://finance.sina.com.cn'})
+        txt = urllib.request.urlopen(req, timeout=8).read().decode('gbk', 'ignore')
+    except Exception:
+        return None
+    for s, label in _US_GLOBAL:
+        seg = _sina_seg(txt, s)
+        if seg is None:
+            continue
+        f = seg.split(',')
+        try:
+            if s.startswith('hf_'):
+                out.append(dict(name=label, val=float(f[0]), pct=None))
+            else:
+                out.append(dict(name=label, val=float(f[1]), pct=float(f[2])))
+        except Exception:
+            continue
+    if out:
+        _UG_CACHE.update({'ts': now, 'data': out})
+        return out
+    return None
 
 
 def cn_index_realtime():
@@ -478,11 +514,12 @@ def _gb_parse(txt, s, kind, sect=None):
         return None
 
 
-def us_realtime():
-    """新浪批量报价：指数+热门个股+板块ETF+板块领涨股；含常规收盘与扩展时段两套口径；失败返回 None"""
+def us_realtime(force=False):
+    """新浪批量报价：指数+热门个股+板块ETF+板块领涨股；含常规收盘与扩展时段两套口径；失败返回 None。
+    force=True：跳过 5 分钟缓存直接拉（美股23小时交易，每次点击要新鲜数据）。"""
     import time
     now = time.time()
-    if _US_CACHE['data'] and now - _US_CACHE['ts'] < 300:
+    if not force and _US_CACHE['data'] and now - _US_CACHE['ts'] < 300:
         return _US_CACHE['data']
     try:
         syms = [s for s, _ in US_IDX] + [s for s, _ in US_HOT] + [s for s, _ in US_SECT]
@@ -527,3 +564,59 @@ def latest(db, limit=2):
         'SELECT aid,title,time_label,digest,synced_at FROM gelhon_daily '
         'ORDER BY CAST(aid AS INTEGER) DESC LIMIT ?', (limit,)).fetchall()
     return [dict(r) for r in rows]
+
+
+# ---- 新闻快报：新浪财经滚动（免费、无签名）----
+_NEWS_CACHE = {'ts': 0.0, 'data': None}
+
+
+def news_flash(days=3, limit=80):
+    import time as _t
+    now = _t.time()
+    if _NEWS_CACHE['data'] and now - _NEWS_CACHE['ts'] < 1800:
+        return _NEWS_CACHE['data']
+    cut = now - days * 86400
+    out = []
+    for page in range(1, 5):
+        try:
+            req = urllib.request.Request(
+                'https://feed.mix.sina.com.cn/api/roll/get?pageid=153&lid=2516&k=&num=50&page=%d' % page,
+                headers={'User-Agent': 'Mozilla/5.0'})
+            d = json.loads(urllib.request.urlopen(req, timeout=8).read().decode('utf-8', 'ignore'))['result']
+        except Exception:
+            break
+        for it in d.get('data') or []:
+            ts = int(it.get('intime') or 0)
+            if ts and ts < cut:
+                continue
+            out.append(dict(t=_t.strftime('%m-%d %H:%M', _t.localtime(ts)),
+                            title=it.get('title') or '', url=it.get('url') or '',
+                            media=it.get('media_name') or ''))
+        if len(out) >= limit:
+            break
+    out = out[:limit]
+    _NEWS_CACHE.update({'ts': now, 'data': out})
+    return out
+
+
+_MD_CACHE = {}
+
+
+def master_daily(news):
+    """LLM 把近几日新闻标题压成日报：主线/风险/机会各一段。按日缓存。"""
+    import time as _t
+    day = _t.strftime('%Y-%m-%d')
+    if day in _MD_CACHE:
+        return _MD_CACHE[day]
+    titles = '\n'.join(x['title'] for x in (news or [])[:60])
+    txt, model, err = '', None, 'no-news'
+    try:
+        from basalt_brain import chat_text as _ct
+        txt, model, err = _ct([
+            {'role': 'system', 'content': '你是市场日报编辑。只输出纯文本，不要 markdown、不要标题符号。'},
+            {'role': 'user', 'content': '以下是近3日财经新闻标题。请输出：①今日主线（1-2句）②风险点（1-2句）③机会点（1-2句）。每段一句话，直接给结论。\n' + titles}
+        ])
+    except Exception as e:
+        err = str(e)
+    _MD_CACHE[day] = dict(text=txt or '', err=err or None, model=model)
+    return _MD_CACHE[day]

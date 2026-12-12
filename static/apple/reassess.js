@@ -27,8 +27,11 @@ PAGES.re = async function (app) {
     </div>
     <details class="disclose" style="margin:-8px 0 8px"><summary>依据</summary><div class="hint" style="padding:0 20px 8px">信号日 ${esc(r.sig_date || '')} · 买区${fmt(r.buy_lo)}~${fmt(r.buy_hi)} 止损${fmt(r.sl)}<br>${esc(r.note || '')}</div></details>`;
   }
-  html += `<details class="disclose" style="margin-top:24px"><summary>🔁 盘中重筛（折叠）</summary><div id="rescreen-sec"></div></details>`;
   app.innerHTML = html;
+};
+PAGES.rescreen = async function (app) {
+  app.innerHTML = '<div class="loading">⏳ 加载中...</div>';
+  app.innerHTML = `<h1 style="font-size:var(--text-heading);font-weight:600;margin:0 0 16px">盘中重筛</h1><div id="rescreen-sec"></div>`;
   loadRescreen(false);
 };
 async function refreshRe() { try { await api('/api/reassess?refresh=1', null, 60000); } catch (e) { } _route = null; go('re'); }

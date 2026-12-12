@@ -1,4 +1,25 @@
 /* QuantDesk apple dash v6.1 — 真实契约：鳄鱼=/api/eypai.gelh，sim=positions自算，dq={items,score} */
+function crocHub(ep) {
+  const croc = (ep && ep.row) || {};
+  const arr = x => Array.isArray(x) ? x : (x == null || x === '' ? [] : String(x).split(/[,，;；、]/));
+  const leadersFmt = (() => {
+    try {
+      const v = typeof croc.leaders === 'string' ? JSON.parse(croc.leaders) : (Array.isArray(croc.leaders) ? croc.leaders : []);
+      return (v || []).slice(0, 5).map(l => `${l.name || ''}${l.lianban ? `(${l.lianban}板)` : ''}${l.ind ? `·${l.ind}` : ''}`).join('、') || '—';
+    } catch (e) { return '—'; }
+  })();
+  const pairs = [
+    ['数据日', croc.date || '—'], ['综合得分率', croc.rate != null ? fmt(num(croc.rate), 1) + '%' : '—'], ['总样本/满仓可用', `${num(croc.total)} / ${num(croc.full_avail)}`], ['状态', croc.state || '—'], ['风格', (() => { const s = croc.style || '', n = croc.style_note || ''; return (n && s && n.startsWith(s)) ? n : ((s + (n ? ' ' + n : '')) || '—'); })()], ['一票否决', croc.veto ? (croc.veto_reason || String(croc.veto)) : '无'], ['警告', arr(croc.warns).join('；') || '无'], ['主线行业', arr(croc.leader_inds).join('、') || '—'], ['领涨股', leadersFmt], ['大盘环境因子', ep && ep.mf_adj != null ? `${ep.mf_adj > 0 ? '+' : ''}${ep.mf_adj}（${(ep.mf_why || []).join('；')}）` : '—'], ['IM基差', (() => { const e = (ep && ep.emo) || {}, s = (((ep || {}).basis_rt || {}).syms || {}).IM || {}; return `${fmt(e.im_basis, 2)}（日度）· ${s.v_now != null ? `实时${fmt(s.v_now, 2)}` : '无实时'}${s.delta_day != null ? ` · 日内${s.delta_day > 0 ? '+' : ''}${fmt(s.delta_day, 2)}` : ''}${s.asof ? ` · ${s.asof}` : ''}`; })()], ['IF基差', (() => { const e = (ep && ep.emo) || {}, s = (((ep || {}).basis_rt || {}).syms || {}).IF || {}; return `${fmt(e.if_basis, 2)}（日度）· ${s.v_now != null ? `实时${fmt(s.v_now, 2)}` : '无实时'}${s.delta_day != null ? ` · 日内${s.delta_day > 0 ? '+' : ''}${fmt(s.delta_day, 2)}` : ''}${s.asof ? ` · ${s.asof}` : ''}`; })()]
+  ];
+  return '<div class="hub">' + pairs.map(([k, v]) => `<div class="hub-card"><div class="hub-k">${esc(k)}</div><div class="hub-v">${esc(v)}</div></div>`).join('') + '</div>';
+}
+async function refreshCroc() {
+  try {
+    const ep = await api('/api/eypai');
+    const el = document.querySelector('.hub');
+    if (el) el.outerHTML = crocHub(ep);
+  } catch (e) { console.error('refreshCroc', e); }
+}
 PAGES.dash = async function (app) {
   app.innerHTML = '<div class="loading">⏳ 汇总今日数据...</div>';
   let ov, yp;
@@ -25,7 +46,17 @@ PAGES.dash = async function (app) {
   const floatPnl = open.reduce((a, p) => a + (num(p.price) - num(p.buy_price)) * num(p.shares), 0);
   const realized = pos.filter(p => p.status === 'sold').reduce((a, p) => a + num(p.pnl), 0);
 
-  let html = `<div style="margin-bottom:24px"><h1 style="font-size:var(--text-heading);font-weight:600;letter-spacing:-.015em;margin:0">仪表盘</h1><p class="hint" style="margin:6px 0 0">今日概览 · ${esc(ov.latest_trade_date || '')} · ${ov.running ? '跑批运行中' : '服务空闲'} <button class="btn sm" onclick="runNow('postmarket')">盘后跑一轮</button></p></div>`;
+  const leadersFmt = (() => {
+    try {
+      const v = typeof croc.leaders === 'string' ? JSON.parse(croc.leaders) : (Array.isArray(croc.leaders) ? croc.leaders : []);
+      return (v || []).slice(0, 5).map(l => `${l.name || ''}${l.lianban ? `(${l.lianban}板)` : ''}${l.ind ? `·${l.ind}` : ''}`).join('、') || '—';
+    } catch (e) { return '—'; }
+  })();
+  const riskChip = lv => {
+    const cls = /高|严|否决|high|error/.test(lv) ? 'bad' : (/中|警|warn|med/.test(lv) ? 'warn' : 'neutral');
+    return `<span class="chip ${cls}">${esc(lv || '提示')}</span>`;
+  };
+  let html = `<div style="margin-bottom:24px"><h1 style="font-size:var(--text-heading);font-weight:600;letter-spacing:-.015em;margin:0">仪表盘</h1><p class="hint" style="margin:6px 0 0">今日概览 · ${esc(ov.latest_trade_date || '')} <button class="btn sm" onclick="go('dash')">刷新</button></p></div>`;
   html += `<div class="kpi-row">` +
     kpi('市场温度' + itip('市场温度', '市场环境综合分（涨跌家数/连板/基差等）：越高越适合开仓，越低越应收缩仓位。'), fmt(t.score, 0), t.level || '', (t.advice ? esc(t.advice) : '') + (t.data_date ? ` · ${esc(t.data_date)}收盘` : '')) +
     kpi('鳄鱼得分率' + itip('鳄鱼得分率', '鳄鱼罗盘的全量历史综合评分，用于判断当日是否适合开仓；明细见下方全量表。'), croc.rate != null ? fmt(num(croc.rate), 1) + '%' : '—', croc.state || '', (croc.style || '') + (croc.veto ? ` · ⛔${esc(croc.veto_reason || croc.veto)}` : '')) +
@@ -36,10 +67,9 @@ PAGES.dash = async function (app) {
     `</div>`;
 
 
-  html += sec('🐊 鳄鱼罗盘 · 全量', '', `<table class="tbl"><tbody>` +
-    [['数据日', croc.date || '—'], ['综合得分率', croc.rate != null ? fmt(num(croc.rate), 1) + '%' : '—'], ['总样本/满仓可用', `${num(croc.total)} / ${num(croc.full_avail)}`], ['状态', croc.state || '—'], ['风格', (croc.style || '') + (croc.style_note ? ' ' + esc(croc.style_note) : '')], ['一票否决', croc.veto ? esc(croc.veto_reason || String(croc.veto)) : '无'], ['警告', arr(croc.warns).join('；') || '无'], ['主线行业', arr(croc.leader_inds).join('、') || '—'], ['领涨股', arr(croc.leaders).slice(0, 5).join('、') || '—'], ['大盘环境因子', ep && ep.mf_adj != null ? `${ep.mf_adj > 0 ? '+' : ''}${ep.mf_adj}（${esc((ep.mf_why || []).join('；'))}）` : '—']].map(([a, b]) => `<tr><td class="hint">${esc(a)}</td><td>${esc(b)}</td></tr>`).join('') + '</tbody></table>');
+  html += `<div class="sec-card"><div class="sec-head" style="justify-content:flex-start"><span class="sec-t">🐊 鳄鱼罗盘 · 全量</span><button class="btn sm ghost" onclick="refreshCroc()">刷新</button></div><div class="sec-body">` + crocHub(ep) + '</div></div>';
   if (issues.length || ov.risk_notice) html += `<div class="alert-banner">📋 ${issues.map(x => `${esc(x.level)}:${esc(x.title)} — ${esc(x.body)}`).join('；')}${ov.risk_notice ? ' ⚠' + esc(ov.risk_notice) : ''}</div>`;
-  if (ov.risk_tags && ov.risk_tags.length) html += sec('风险标签', '', tbl([{ k: 't', label: '标签' }, { k: 'l', label: '级别' }, { k: 'w', label: '说明' }], ov.risk_tags.map(x => ({ t: esc(x.tag), l: esc(x.level || ''), w: esc(x.text || '') }))));
+  if (ov.risk_tags && ov.risk_tags.length) html += sec('风险标签', '', tbl([{ k: 't', label: '标签' }, { k: 'l', label: '级别' }, { k: 'w', label: '说明' }], ov.risk_tags.map(x => ({ t: esc(x.tag), l: riskChip(x.level), w: esc(x.text || '') }))));
   if (open.length) html += sec('持仓逐只明细', '', tbl([{ k: 'n', label: '名称' }, { k: 'c', label: '代码' }, { k: 'px', label: '现价', num: 1 }, { k: 'bp', label: '成本', num: 1 }, { k: 'fp', label: '浮盈', num: 1 }, { k: 'sl', label: '距止损', num: 1 }], open.map(p => {
     const c = concls.find(x => x.code === p.code) || {};
     const px = num(p.price), sl = num(c.sl);

@@ -3,7 +3,7 @@ var OVERVIEW = null, chart = null, ERR_T = null, ERR_LAST = '';
 
 var NAV = [
   ['dash', '仪表盘'], ['board', '结论看板'], ['watchpool', '预备池'], ['gelh', '暗盘魔方'],
-  ['auction', '竞价策略'], ['re', '盘中重估'], ['ledger', '回测台账'],
+  ['auction', '竞价策略'], ['re', '盘中重估'], ['rescreen', '盘中重筛'], ['ledger', '回测台账'],
   ['dq', '数据质量'], ['sim', '模拟炒股'], ['settings', '设置'],
 ];
 
@@ -22,7 +22,7 @@ function nameOf2(code) {
     : (w && w.name && String(w.name).trim()) ? w.name : '';
   return nm || code;
 }
-function lvChip(lv) { const m = { '满仓猛干': 'lv-full', '轻仓尝试': 'lv-light', '观望': 'lv-watch', '立即止损': 'lv-stop' }; return `<span class="chip ${m[lv] || 'neutral'}">${esc(lv || '—')}</span>`; }
+function lvChip(lv) { const m = { '满仓猛干': 'lv-full', '轻仓尝试': 'lv-light', '观望': 'lv-watch', '立即止损': 'lv-stop' }; const cls = m[lv] || 'neutral'; const inline = lv === '满仓猛干' ? ' style="background:rgba(52,199,89,.14);color:#16a34a"' : ''; return `<span class="chip ${cls}"${inline}>${esc(lv || '—')}</span>`; }
 function aucChip(v) { const m = { '出手': 'lv-full', '谨慎出手': 'lv-light', '观望': 'lv-watch', '无数据': 'neutral', '异常': 'lv-stop' }; return `<span class="chip ${m[v] || 'neutral'}">${esc(v || '')}</span>`; }
 
 /* ===== shadcn dashboard 范式组件（全站统一）===== */
@@ -31,14 +31,21 @@ function kpi(label, value, delta, desc) {
   const d = delta == null || delta === '' ? '' : `<div class="kd ${delta[0] === '-' ? 'dn' : delta[0] === '+' ? 'up' : ''}">${esc(delta)}</div>`;
   return `<div class="kpi"><div class="kk">${label}</div><div class="kv">${esc(value)}</div>${d}${desc ? `<div class="kdesc">${esc(desc)}</div>` : ''}</div>`;
 }
-/* 区块卡：标题 + 可选右侧动作 + 内容 */
+/* 区块卡：标题 + 可选右侧动作 + 折叠按钮 + 内容 */
 function sec(title, actions, body) {
-  return `<div class="sec-card"><div class="sec-head"><span class="sec-t">${title}</span>${actions || ''}</div><div class="sec-body">${body}</div></div>`;
+  return `<div class="sec-card"><div class="sec-head"><span class="sec-t">${title}</span><span style="display:flex;gap:8px;align-items:center">${actions || ''}<button class="btn sm ghost sec-x" onclick="secToggle(this)">收起</button></span></div><div class="sec-body">${body}</div></div>`;
+}
+function secToggle(btn) {
+  const body = btn.closest('.sec-card').querySelector('.sec-body');
+  const hide = body.style.display !== 'none';
+  body.style.display = hide ? 'none' : '';
+  btn.textContent = hide ? '展开' : '收起';
 }
 /* 表格：cols=[{k,label,num?}], rows=[] */
 function tbl(cols, rows) {
-  const head = cols.map(c => `<th${c.num ? ' class="num"' : ''}>${c.label}</th>`).join('');
-  const body = (rows || []).map(r => '<tr>' + cols.map(c => `<td${c.num ? ' class="num"' : ''}>${r[c.k] == null ? '—' : r[c.k]}</td>`).join('') + '</tr>').join('');
+  const cls = c => [c.num ? 'num' : '', c.cls || ''].filter(Boolean).join(' '); 
+  const head = cols.map(c => `<th${cls(c) ? ` class="${cls(c)}"` : ''}>${c.label}</th>`).join('');
+  const body = (rows || []).map(r => '<tr>' + cols.map(c => `<td${cls(c) ? ` class="${cls(c)}"` : ''}>${r[c.k] == null ? '—' : r[c.k]}</td>`).join('') + '</tr>').join('');
   return `<table class="tbl"><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td colspan="${cols.length}" class="hint">暂无数据</td></tr>`}</tbody></table>`;
 }
 /* tabs：[{id,label}] + 容器 id，配合 switchTab */
@@ -136,3 +143,26 @@ function gauge(val, max, label, tone) {
     <span class="gk">${esc(label)}</span>
   </div>`;
 }
+/* 行情元数据列（全站股票表同步用）：行上挂 m=<meta>，取值缺项显示— */
+function metaOf(m) {
+  return {
+    msc: fmt(m && m.score, 1),
+    mpx: fmt(m && m.px),
+    mpct: `<span class="${num(m && m.pct) >= 0 ? 'up' : 'dn'}">${fmt(num(m && m.pct), 2)}%</span>`,
+    mvr: fmt(m && m.vr, 2),
+    mpos60: fmt(m && m.pos60, 1) + '%',
+    mzone: `${fmt(m && m.zone_lo)}~${fmt(m && m.zone_hi)}`,
+    msl: fmt(m && m.sl, 2),
+    mtp: fmt(m && m.tp1, 2)
+  };
+}
+const META_COLDefs = [
+  { k: 'msc', label: '分数', num: 1, cls: 'nola gl' },
+  { k: 'mpx', label: '现价', num: 1, cls: 'nola' },
+  { k: 'mpct', label: '涨跌幅', num: 1, cls: 'nola' },
+  { k: 'mvr', label: '量比', num: 1, cls: 'nola' },
+  { k: 'mpos60', label: '60日位置', num: 1, cls: 'nola glp' },
+  { k: 'mzone', label: '买区', num: 1, cls: 'nola gl' },
+  { k: 'msl', label: '止损', num: 1, cls: 'nola' },
+  { k: 'mtp', label: '止盈', num: 1, cls: 'nola' }
+];
