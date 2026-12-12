@@ -831,12 +831,57 @@ def dataquality_api():
     return JSONResponse(dict(items=items, score=score, at=datetime.datetime.now().isoformat(timespec='seconds')))
 
 
+def _stock_meta(db, codes):
+    """按代码批量取行情/特征元数据：现价/涨幅(spot) + 量比/60日位置/买区/止损/止盈/分数/四色(最新结论+features)。缺项=None。"""
+    out = {}
+    codes = [c for c in codes if c]
+    if not codes:
+        return out
+    ph = ','.join('?' * len(codes))
+    sp = {r[0]: (r[1], r[2]) for r in db.execute(f"SELECT code, price, pct FROM spot WHERE code IN ({ph})", codes)}
+    cc = {}
+    for c in qdb.latest_conclusions(db):
+        if c['code'] in set(codes):
+            cc[c['code']] = c
+    for code in codes:
+        s = sp.get(code)
+        c = cc.get(code)
+        feats = {}
+        if c:
+            try:
+                feats = json.loads(c.get('features') or '{}')
+            except Exception:
+                pass
+        p60 = feats.get('pos_in_60d')
+        out[code] = dict(
+            px=s[0] if s else None, pct=s[1] if s else None,
+            vr=feats.get('vol_ratio'),
+            pos60=round(p60 * 100, 1) if p60 is not None else None,
+            zone_lo=c.get('buy_lo') if c else None, zone_hi=c.get('buy_hi') if c else None,
+            sl=c.get('sl') if c else None, tp1=c.get('tp1') if c else None,
+            score=c.get('score_raw') if c else None, level=c.get('level') if c else None)
+    return out
+
+
+def _attach_stock_meta(db, rows):
+    """就地给 rows 每个带 code 的 dict 挂 m=<元数据>。"""
+    codes = [r.get('code') for r in rows if isinstance(r, dict) and r.get('code')]
+    meta = _stock_meta(db, codes)
+    for r in rows:
+        if isinstance(r, dict):
+            r['m'] = meta.get(r.get('code'))
+    return rows
+
+
 @app.get('/api/overview')
 def overview():
     with qdb.db_ctx() as db:
         # v2.2：看板展示「每只票的最新结论」而不按引擎版本过滤——否则升级版本后看板会全空；
         # 旧版结论打 engine_mismatch 标记由前端提示（交易决策类接口仍只认当前版本）
         concls = qdb.latest_conclusions(db)
+        _codes = [c['code'] for c in concls]
+        _sp = {r[0]: (r[1], r[2]) for r in db.execute(
+            "SELECT code, price, pct FROM spot WHERE code IN (%s)" % ','.join('?' * len(_codes)), _codes)} if _codes else {}
         lt = qdb.latest_trade_date(db)
         dq = qdb.latest_quality(db)
         for c in concls:
@@ -853,10 +898,13 @@ def overview():
                               action=c.get('action'))
             # v3.3：最高容忍买价（买区上沿+1%）与赔率星级；rr_zone 缺失时用 rr_now 兜底
             c['max_chase'] = engine.max_chase_px(c.get('buy_hi'))
-            _rrz = c.get('rr_zone')
-            if _rrz is None:
-                _rrz = c.get('rr_now')
-            c['rr_stars'] = engine.rr_stars(_rrz)
+            c['rr_stars'] = engine.rr_stars(c.get('rr_now'))
+            _p = _sp.get(c['code'])
+            c['px'] = _p[0] if _p else None
+            c['pct'] = _p[1] if _p else None
+            c['vr'] = feats.get('vol_ratio')
+            _p60 = feats.get('pos_in_60d')
+            c['pos60'] = round(_p60 * 100, 1) if _p60 is not None else None
             c['data_stale'] = 1 if (lt and c.get('date') and c['date'] < lt) else 0
             c['engine_version'] = c.get('engine_version') or feats.get('engine_version') or 'v1'
             c['engine_mismatch'] = 1 if c['engine_version'] != engine.VERSION else 0
@@ -985,6 +1033,8 @@ def auction_api(refresh: int = 0):
     if not refresh:
         c = _cache_get('auction')
         if c:
+            with qdb.db_ctx() as db:
+                _attach_stock_meta(db, c.get('rows') or [])
             c['window_ok'] = auction_mod.in_window()
             c['window_msg'] = auction_mod.window_msg()
             return JSONResponse(dict(c, cached=True))
@@ -995,6 +1045,7 @@ def auction_api(refresh: int = 0):
             rows, sentiment = auction_mod.check_auction(db)
         except Exception as e:
             rows, sentiment = [dict(code='-', verdict='异常', note=str(e)[:100])], None
+        _attach_stock_meta(db, rows)
         out = dict(rows=rows, sentiment=sentiment,
                    window_ok=auction_mod.in_window(), window_msg=auction_mod.window_msg(),
                    now=datetime.datetime.now().strftime('%H:%M'))
@@ -1010,6 +1061,8 @@ def reassess_api(refresh: int = 0):
     if not refresh:
         c = _cache_get('reassess')
         if c:
+            with qdb.db_ctx() as db:
+                _attach_stock_meta(db, c.get('rows') or [])
             c['window_ok'] = reassess_mod.in_window()
             c['window_msg'] = reassess_mod.window_msg()
             return JSONResponse(dict(c, cached=True))
@@ -1027,6 +1080,8 @@ def reassess_api(refresh: int = 0):
                 _vrs2 = qdb.get_number(_db2, 'reassess_vr_thr', 1.0)
             rep = dict(rows=[], at='', vr_thr=round(_vr_clamp(_vrs2), 2),
                        err=str(e)[:200])
+    with qdb.db_ctx() as db:
+        _attach_stock_meta(db, rep.get('rows') or [])
     rep['window_ok'] = reassess_mod.in_window()
     rep['window_msg'] = reassess_mod.window_msg()
     if rep.get('rows') and not rep.get('err'):      # v2.1：异常结果不落缓存，避免当天一直显示异常
@@ -1539,7 +1594,7 @@ def gelh_api(refresh: int = 0):
         us_rt = None
         us_ext_stale = False
         try:
-            us_rt = gelhon_mod.us_realtime()
+            us_rt = gelhon_mod.us_realtime(bool(refresh))
             if us_rt and any(x.get('ext_price') for x in us_rt):
                 try:
                     import datetime as _dtm
@@ -1571,8 +1626,20 @@ def gelh_api(refresh: int = 0):
             cn_idx = gelhon_mod.cn_index_realtime()
         except Exception:
             pass
+    us_idx = None
+    try:
+        us_idx = gelhon_mod.global_idx_realtime()
+    except Exception:
+        pass
+    news, news_llm = None, None
+    try:
+        news = gelhon_mod.news_flash()
+        news_llm = gelhon_mod.master_daily(news)
+    except Exception:
+        pass
     return JSONResponse(dict(arts=arts, ind=ind, us_views=us_views, us=us_rt,
-                             cn_idx=cn_idx, us_ext_stale=us_ext_stale))
+                             cn_idx=cn_idx, us_idx=us_idx, us_ext_stale=us_ext_stale,
+                             news=news, news_llm=news_llm))
 
 
 @app.get('/api/analysis')
@@ -1619,6 +1686,7 @@ def ledger_api():
     with qdb.db_ctx() as db:
         rows = ledger_mod.get_rows_named(db)
         st = ledger_mod.stats(db)
+        _attach_stock_meta(db, rows)
     return JSONResponse(dict(rows=rows, stats=st, avg_fee_pct=st.get('fee_pct', 0.12)))
 
 
@@ -1708,6 +1776,8 @@ def sim_api():
                 except Exception:
                     pass
             out.append(item)
+    with qdb.db_ctx() as _dbm:
+        _attach_stock_meta(_dbm, out)
     return JSONResponse(dict(init_cash=init, cash=cash, positions=out, fee_pct=fee_pct))
 
 

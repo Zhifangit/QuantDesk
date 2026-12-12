@@ -19,7 +19,7 @@ function renderLgTbl() {
   if (lv) rows = rows.filter(r => r.level === lv);
   if (rng > 0) { const cut = new Date(Date.now() - rng * 864e5).toISOString().slice(0, 10); rows = rows.filter(r => (r.sig_date || '') >= cut); }
   const el = document.getElementById('lg-tbl'); if (!el) return;
-  el.innerHTML = tbl([{ k: 'd', label: '信号日' }, { k: 'c', label: '代码' }, { k: 'n', label: '名称' }, { k: 'lv', label: '四色' }, { k: 'r', label: 'T+1%', num: 1 }, { k: 'hit', label: '命中' }], rows.map(r => ({ d: esc(r.sig_date || ''), c: esc(String(r.code)), n: esc(r.name || ''), lv: lvChip(r.level), r: fmt(num(r.ret_pct), 2), hit: [r.buy_hit ? '买' : '', r.tp1_hit ? '盈' : '', r.sl_hit ? '损' : ''].filter(Boolean).join('/') || '—' })));
+  el.innerHTML = tbl([{ k: 'd', label: '信号日' }, { k: 'c', label: '代码' }, { k: 'n', label: '名称' }, { k: 'lv', label: '四色' }, { k: 'r', label: 'T+1%', num: 1 }, { k: 'hit', label: '命中' }, ...META_COLDefs], rows.map(r => ({ d: esc(r.sig_date || ''), c: esc(String(r.code)), n: esc(r.name || ''), lv: lvChip(r.level), r: fmt(num(r.ret_pct), 2), hit: [r.buy_hit ? '买' : '', r.tp1_hit ? '盈' : '', r.sl_hit ? '损' : ''].filter(Boolean).join('/') || '—', ...metaOf(r.m) })));
 }
 window.addEventListener('dd-change', e => { if (e.detail.id === 'lg-lv' || e.detail.id === 'lg-rng') renderLgTbl(); });
 function renderNav() {

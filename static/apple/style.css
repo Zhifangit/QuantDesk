@@ -141,7 +141,7 @@ section.page.on { display: block; }
 
 /* ---------- Chip / Badge ---------- */
 .chip { display: inline-flex; align-items: center; gap: 5px; border-radius: var(--radius-buttons); padding: 3px 12px; font-size: 12px; font-weight: var(--fw-medium); white-space: nowrap; }
-.chip.lv-full { background: rgba(255,59,48,.10); color: var(--color-alert-red); }
+.chip.lv-full { background: rgba(52,199,89,.14); color: var(--good); }
 .chip.lv-light { background: rgba(0,113,227,.10); color: var(--blue); }
 .chip.lv-watch { background: var(--line-soft); color: var(--muted); }
 .chip.lv-stop { background: rgba(255,59,48,.16); color: var(--color-alert-red); font-weight: 700; }
@@ -153,11 +153,33 @@ section.page.on { display: block; }
 .up { color: var(--up); } .dn { color: var(--dn); }
 
 /* ---------- 表格 ---------- */
-table.tbl { width: 100%; border-collapse: collapse; background: var(--surface-card-white); border-radius: var(--radius-cards); overflow: hidden; box-shadow: var(--shadow-rest); }
-table.tbl th { text-align: left; font-size: 14px; font-weight: 500; color: var(--txt); padding: 0 8px; height: 40px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-table.tbl td { padding: 8px; font-size: 14px; vertical-align: top; border-bottom: 1px solid var(--line-soft); line-height: 1.7; }
+table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; background: var(--surface-card-white); border-radius: var(--radius-cards); overflow: visible; box-shadow: var(--shadow-rest); }
+table.tbl th { text-align: left; font-size: 12px; font-weight: var(--fw-medium); color: var(--muted); padding: 0 10px; height: 44px; border-bottom: 1px solid var(--line-soft); white-space: nowrap; background: var(--line-soft); }
+table.tbl td { padding: 16px 10px; font-size: 14px; vertical-align: middle; border-bottom: 1px solid var(--line-soft); line-height: 1.6; }
+table.tbl tbody tr:nth-child(odd) td { background: color-mix(in srgb, var(--line-soft) 45%, transparent); }
 table.tbl tr:last-child td { border-bottom: none; }
-table.tbl tr:hover td { background: var(--line-soft); }
+table.tbl tbody tr:hover td { background: var(--line-soft); }
+table.tbl .gl, table.tbl th.gl { border-left: 1px solid var(--line-soft); padding-left: 20px !important; }
+table.tbl .glp, table.tbl th.glp { padding-right: 20px !important; }
+/* 预备池：表格铺满大框（卡片全宽），列间距统一 padding */
+table.tbl { width: 100%; }
+/* 全站表格：外围包一圈线，颜色同分组框线 */
+table.tbl { border: 1px solid var(--line-soft); }
+/* 预备池：买区列封顶=内容宽，消除该列拉伸留白 */
+table.tbl th:nth-child(9), table.tbl td:nth-child(9) { width: 119px; }
+/* 预备池：块内列间距收紧到一半（块间留白不动） */
+table.tbl td:not(.gl):not(.glp), table.tbl th:not(.gl):not(.glp) { padding-left: 16px !important; padding-right: 16px !important; }
+/* 预备池：分组列的“内侧”也收紧，只保留朝外的边界留白 */
+table.tbl td.gl, table.tbl th.gl { padding-right: 16px !important; }
+table.tbl td.glp, table.tbl th.glp { padding-left: 16px !important; }
+table.tbl td.nola { text-align: left !important; }
+/* 卡片 HUB */
+.hub { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; }
+.hub-card { background: var(--surface-card-white); border: 1px solid var(--line); border-radius: var(--radius-cards); box-shadow: var(--shadow-rest); padding: 16px 18px; transition: box-shadow .4s var(--ease), transform .4s var(--ease), border-color .4s var(--ease); }
+.hub-card:hover { border-color: rgba(10,132,255,.45); }
+.hub-card:hover { box-shadow: var(--shadow-hover); transform: translateY(-2px); }
+.hub-k { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+.hub-v { font-size: 15px; font-weight: var(--fw-medium); color: var(--txt); line-height: 1.5; word-break: break-all; }
 
 /* ---------- 看板手风琴卡 ---------- */
 .acc { background: var(--surface-card-white); border-radius: var(--radius-cards); box-shadow: var(--shadow-rest); margin-bottom: var(--spacing-16); transition: box-shadow .5s var(--ease), transform .5s var(--ease); }
@@ -294,7 +316,7 @@ table.tbl tr:hover td { background: var(--line-soft); }
 .sidebar nav button { border: none; background: none; cursor: pointer; font-family: inherit; font-size: 14px; line-height: 1.6; color: var(--muted); text-align: left; padding: 8px 12px; border-radius: 8px; transition: background .15s, color .15s; }
 .sidebar nav button:hover { background: var(--line-soft); color: var(--txt); }
 .sidebar nav button.on { background: var(--line-soft); color: var(--txt); font-weight: 500; }
-.main-area { flex: 1; min-width: 0; padding: 48px 56px 96px; max-width: 1200px; }
+.main-area { flex: 1; min-width: 0; padding: 48px 56px 96px; }
 
 .dash-hero h1 { font-size: var(--text-heading); font-weight: var(--fw-semibold); letter-spacing: -.015em; margin: 0; }
 .dash-hero p { color: var(--muted); font-size: 14px; margin: 8px 0 32px; }
@@ -313,7 +335,7 @@ table.tbl tr:hover td { background: var(--line-soft); }
 .sidebar.dark nav button { color: var(--muted); }
 .sidebar.dark nav button:hover { background: var(--line-soft); color: var(--txt); }
 .sidebar.dark nav button.on { background: var(--line-soft); color: var(--txt); font-weight: 500; }
-.sidebar .grp { font-size: 11px; color: var(--muted); padding: 14px 12px 4px; }
+.sidebar .grp { font-size: 13px; color: var(--txt); font-weight: 900; padding: 14px 12px 4px; }
 .sidebar .theme-toggle { margin-top: auto; }
 
 /* ===== 日间主题（Apple 原令牌）===== */
@@ -354,13 +376,14 @@ button:focus-visible, .ptab:focus-visible, .dd button:focus-visible, .link-btn:f
 /* ===== shadcn 范式补充：KPI delta/描述、区块卡、页内tabs ===== */
 .kpi .kd { font-size: 12px; font-weight: 600; margin-top: 6px; color: var(--muted); }
 .kpi .kd.up { color: var(--good); } .kpi .kd.dn { color: var(--bad); }
+
 .kpi .kdesc { font-size: 12px; color: var(--muted); margin-top: 6px; line-height: 1.5; }
-.sec-card { background: var(--surface-card-white); border-radius: var(--radius-cards); box-shadow: var(--shadow-rest); margin-bottom: 20px; overflow: hidden; }
+.sec-card { background: var(--surface-card-white); border-radius: var(--radius-cards); box-shadow: var(--shadow-rest); margin-bottom: 20px; overflow: visible; }
 .sec-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line-soft); }
 .sec-t { font-size: 14px; font-weight: 600; }
 .sec-body { padding: 16px 20px; }
 table.tbl thead th { background: var(--line-soft); }
-table.tbl td.num, table.tbl th.num { text-align: right; font-variant-numeric: tabular-nums; }
+table.tbl td.num, table.tbl th.num { font-variant-numeric: tabular-nums; }
 .ptabs { display: flex; gap: 8px; margin-bottom: 16px; }
 .ptab { padding: 6px 14px; border-radius: 8px; border: 1px solid var(--line-soft); background: transparent; font-size: 13px; cursor: pointer; color: var(--muted); }
 .ptab.on { background: #e5e5e5; color: #171717; border-color: transparent; }
@@ -377,3 +400,18 @@ table.tbl td.num, table.tbl th.num { text-align: right; font-variant-numeric: ta
 .itip:hover, .itip:focus-visible { color: var(--blue); }
 .itip-pop { display: none; position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(100% + 8px); z-index: 60; width: max-content; max-width: 320px; background: var(--surface-card-white); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow-hover); padding: 8px 10px; font-size: 12px; line-height: 1.6; color: var(--txt); text-align: left; white-space: normal; pointer-events: none; }
 .itip:hover .itip-pop, .itip:focus-visible .itip-pop { display: block; }
+
+/* 暗盘魔方：小程序式列表（行+细分隔线，无卡片无表格） */
+.plist { display: flex; flex-direction: column; }
+.prow { display: flex; align-items: baseline; gap: 12px; padding: 10px 4px; border-bottom: 1px solid var(--line-soft); }
+.prow:last-child { border-bottom: none; }
+.pname { font-size: 14px; color: var(--txt); min-width: 96px; }
+.pval { font-size: 14px; font-weight: 600; }
+.phint { font-size: 12px; color: var(--muted); }
+
+/* 暗盘魔方：宫格磁贴式 */
+.pgrid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+.ptile { background: var(--surface-card-white); border: 1px solid var(--line-soft); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
+.ptile .pn { font-size: 16px; font-weight: 700; color: var(--txt); }
+.ptile .pv { font-size: 16px; font-weight: 700; }
+.ptile .ph { font-size: 11px; color: var(--muted); }
