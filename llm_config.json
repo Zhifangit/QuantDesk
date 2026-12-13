@@ -10,8 +10,13 @@
   "_providers_说明": "按数组顺序降级：每个供应商是独立限流池，一个 429 不会连累另一个。api_key 留占位符的供应商会被自动跳过，不会去撞 401。",
   "providers": [
     {
+      "name": "basalt本地",
+      "url": "http://127.0.0.1:8080/v1/chat/completions",
+      "models": ["qwen4-35b-a3b"]
+    },
+    {
       "name": "basalt远程",
-      "url": "https://households-competitions-mary-wal.trycloudflare.com/v1/chat/completions",
+      "url": "https://desktop-uqaoqeb-2.tailfea84a.ts.net/v1/chat/completions",
       "models": ["basalt"],
       "api_key": "sk-basalt-ff8bc6998f9ca1dcabedd32e"
     },
@@ -51,5 +56,6 @@
       "api_key": "如使用请填自己的Key"
     }
   ],
-  "_安全提示": "本副本含真实密钥（basalt远程，见 README-basalt-remote.md）；分发/入库前注意脱敏。"
+  "_安全提示": "本副本含真实密钥（basalt远程，见 README-basalt-remote.md）；分发/入库前注意脱敏。",
+  "_通道说明": "本地部署先走 127.0.0.1:8080（无需 Key）；云端部署连不上本地时自动降级到 Tailscale Funnel 公网地址。"
 }
