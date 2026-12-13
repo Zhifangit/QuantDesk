@@ -13,11 +13,11 @@ CONFIG_PATH = os.environ.get('QUANTDESK_LLM_CONFIG') or os.path.join(BASE_DIR, '
 PROMPT_VERSION = 'v8'
 FORMULA_MODEL = 'formula-v1'
 
-# 默认仍是本机的本地 basalt；llm_config.json 或环境变量可改成任意 OpenAI 兼容接口
+# 默认留空：没配置任何通道时直接走本地公式算法（不发请求、不撞端口、不等待）
 DEFAULTS = dict(
     enabled=True,
-    url='http://127.0.0.1:8080/v1/chat/completions',
-    models=['qwen4-35b-a3b'],
+    url='',
+    models=[],
     api_key='',
     providers=None,             # 可选：多供应商数组，见 llm_config.example.json
     timeout=90,
@@ -90,7 +90,7 @@ def _endpoints():
                         key=(p.get('api_key') or '').strip(),
                         thinking=(p.get('thinking') or '').strip().lower()))
     if not out:
-        out.append(dict(name='default', url=(CFG.get('url') or '').strip(),
+        out.append(dict(name='自定义通道', url=(CFG.get('url') or '').strip(),
                         models=list(CFG.get('models') or []),
                         key=(CFG.get('api_key') or '').strip(),
                         thinking=(CFG.get('thinking') or '').strip().lower()))
@@ -102,6 +102,140 @@ ENDPOINTS = _endpoints()
 # 兼容旧代码（app.py / gelhon.py 直接读这两个常量）
 BASALT_URL = ENDPOINTS[0]['url']
 MODEL = ENDPOINTS[0]['models'][0] if ENDPOINTS[0]['models'] else ''
+
+
+def reload_config():
+    """从 llm_config.json 重新加载配置并重建通道表——设置页保存后立即生效，不必重启服务。
+
+    返回 (ok, msg)。配置非法时保留原配置，避免把服务搞成不可用。
+    """
+    global CFG, ENDPOINTS, BASALT_URL, MODEL
+    try:
+        new_cfg = _load_config()
+    except Exception as e:
+        return False, f'配置加载失败: {str(e)[:120]}'
+    CFG = new_cfg
+    ENDPOINTS = _endpoints()
+    BASALT_URL = ENDPOINTS[0]['url'] if ENDPOINTS else ''
+    MODEL = ENDPOINTS[0]['models'][0] if ENDPOINTS and ENDPOINTS[0]['models'] else ''
+    # 换通道后旧的探活/熔断结果不再有效
+    _PROBE['at'], _PROBE['ok'] = 0.0, False
+    _COOL.clear()
+    # gelhon 等模块持有旧常量引用，这里同步一遍
+    try:
+        import gelhon
+        gelhon.BASALT_URL = BASALT_URL
+        gelhon.MODEL = MODEL
+    except Exception:
+        pass
+    return True, 'ok'
+
+
+def save_config(url=None, api_key=None, model=None, enabled=True, timeout=None):
+    """把设置页填的三个字段写进 llm_config.json（单通道形态），随后热重载。
+
+    url / api_key / model 全空 = 关闭 LLM，直接走本地公式算法。
+    密钥留空但地址/模型没变 = 保留原密钥（设置页不回显密钥，留空是「不修改」而非「清除」）。
+    """
+    cfg = {}
+    try:
+        with open(CONFIG_PATH, 'r', encoding='utf-8') as fp:
+            raw = json.load(fp)
+        if isinstance(raw, dict):
+            cfg = raw
+    except Exception:
+        pass
+    url = (url or '').strip()
+    api_key = (api_key or '').strip()
+    model = (model or '').strip()
+    # 留空且地址/模型与现有通道一致 → 沿用原密钥，避免「只改地址忘填密钥」把 Key 抹掉
+    if not api_key and url:
+        for e in _endpoints():
+            if (e.get('url') or '').strip() == url:
+                old = (e.get('key') or '').strip()
+                if _api_key(old):
+                    api_key = old
+                break
+    cfg['enabled'] = bool(enabled)
+    # 单通道形态：清掉 providers，避免旧的 basalt/deepseek 残留继续被使用
+    cfg.pop('providers', None)
+    # 清掉描述旧多通道架构的注释键：新用户看到「本地 8080 / Tailscale」只会困惑，
+    # 且旧副本里的密钥提示不该跟着分发包走
+    for stale in ('_providers_说明', '_其他免费通道_备用', '_通道说明', '_安全提示'):
+        cfg.pop(stale, None)
+    if url and model:
+        cfg['url'] = url
+        cfg['models'] = [model]
+        cfg['api_key'] = api_key
+    else:
+        cfg['url'] = ''
+        cfg['models'] = []
+        cfg['api_key'] = ''
+    if timeout:
+        try:
+            cfg['timeout'] = int(timeout)
+        except Exception:
+            pass
+    cfg['_说明'] = ('LLM 通道配置。url / api_key / models 三处留空 = 不调用任何大模型，'
+                  '直接用本地公式算法出结论。改完在设置页保存即生效，无需重启。')
+    tmp = CONFIG_PATH + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fp:
+        json.dump(cfg, fp, ensure_ascii=False, indent=2)
+    os.replace(tmp, CONFIG_PATH)
+    return reload_config()
+
+
+def _ep_reachable(ep, timeout=0.4):
+    """通道是否真能连上：云端看有没有真 Key，本地看端口是否在听。
+
+    只看 _ep_ok 不够——本地地址永远通过，但 8080 没起服务时它其实用不了，
+    设置页回填就会显示一个假的"当前通道"。
+    """
+    url = (ep.get('url') or '').strip()
+    if not url.startswith('http'):
+        return False
+    if _is_local(url):
+        import socket
+        try:
+            host = '127.0.0.1'
+            rest = url.split('//', 1)[1]
+            hostport = rest.split('/', 1)[0]
+            if ':' in hostport:
+                host, port = hostport.rsplit(':', 1)
+            else:
+                port = '443' if url.startswith('https') else '80'
+            if host in ('localhost', '0.0.0.0'):
+                host = '127.0.0.1'
+            s = socket.create_connection((host, int(port)), timeout=timeout)
+            s.close()
+            return True
+        except Exception:
+            return False
+    return bool(_api_key(ep.get('key')))
+
+
+def config_view():
+    """给设置页回填用的当前配置（api_key 脱敏，只回是否已填）。
+
+    回填「当前真正会用到的通道」：优先第一个真能连上的通道，再退到第一个有地址的。
+    直接取 ENDPOINTS[0] 会误导——本地 8080 常没起服务，真正干活的是后面的云端通道。
+    """
+    ep = None
+    for e in ENDPOINTS:
+        if _ep_reachable(e):
+            ep = e
+            break
+    if ep is None:
+        for e in ENDPOINTS:
+            if (e.get('url') or '').strip():
+                ep = e
+                break
+    url = (ep.get('url') or '').strip() if ep else ''
+    models = list(ep.get('models') or []) if ep else []
+    return dict(url=url, model=(models[0] if models else ''),
+                has_key=bool(_api_key(ep.get('key'))) if ep else False,
+                enabled=bool(CFG.get('enabled')),
+                mode=('llm' if is_configured() else 'formula'))
 
 
 def _is_local(url):

@@ -372,18 +372,16 @@ def sync_rs_universe(db, timeout=20, workers=8):
 
 
 def backfill_watch(db, timeout=20):
-    """关注池当日K线回填：
-    关注池 = codes ∪ 最新筛选 ∪ 近10日结论；缺当日 bar 的标的先拉新浪真实部分bar
-    （ETF 走 fund_etf_hist_sina），失败则盘中用快照合成。返回回填只数。"""
+    """关注池最近交易日K线回填：
+    关注池 = codes ∪ 最新筛选 ∪ 近10日结论；缺目标交易日 bar 的标的先拉新浪真实bar
+    （ETF 走 fund_etf_hist_sina），失败则盘中用快照合成。返回回填只数。
+    v5 修：非交易日（周末/节假日）也必须回填——目标改为「最近应存在的交易日」
+    （周末=上一交易日）。此前非交易日直接 return 0，导致既不在自选、也不在 RS
+    清单里的关注池标的（如历史筛选票）长期停在旧日期，健康检查报覆盖率警告。"""
     import quantdb as qdb
     now = datetime.datetime.now()
-    today = now.date().isoformat()
-    if not is_trading_day(today):
-        return 0
-    # v2.2：目标交易日不是今天（凌晨/盘前/周末）→ 没有可回填的当日数据，直接退出
-    if qdb.latest_bar_target(now) != today:
-        return 0
-    watch = _watch_universe(db, today)
+    target = qdb.latest_bar_target(now)   # 最近应存在的交易日；周末/盘前自动回退到上一交易日
+    watch = _watch_universe(db, target)
     n = 0
     lt = qdb.latest_trade_date(db)
     for c in sorted(watch):
@@ -392,30 +390,33 @@ def backfill_watch(db, timeout=20):
         cat = 'etf' if c.startswith(ETF_PREFIX) else 'stock'
         try:
             rows = fetch_kline_sina(c, category=cat, timeout=timeout)
-            if rows and rows[-1]['date'] == today:
+            if rows and rows[-1]['date'] == target:
                 qdb.save_kline(db, c, rows[-1:])
                 n += 1
                 continue
         except Exception:
             pass
-        # v4：腾讯兜底——新浪失败或返回不含当日 bar（如 ETF 588710 新浪侧缺当日）时，
-        # 用 fetch_kline_tencent 取最近 10 根前复权日线；若有当日 bar 则写入并计数。
+        # v4：腾讯兜底——新浪失败或返回不含目标 bar（如 ETF 588710 新浪侧缺当日）时，
+        # 用 fetch_kline_tencent 取最近 10 根前复权日线；若有目标 bar 则写入并计数。
         try:
             trows = fetch_kline_tencent(c, count=10)
-            if trows and trows[-1]['date'] == today:
+            if trows and trows[-1]['date'] == target:
                 qdb.save_kline(db, c, trows[-1:])
                 n += 1
                 continue
         except Exception:
             pass
+        # 非交易日不合成历史 bar：合成只用于盘中当日兜底，历史日必须拉真实数据
+        if not is_trading_day(now.date()):
+            continue
         # v2.1：已有当日 bar（哪怕未完成）就不要用 O=H=L=C 的快照合成去覆盖它——
         # 收盘后由 finalize_today_from_tencent 定稿；只有完全缺失才合成。
-        if db.execute('SELECT 1 FROM kline WHERE code=? AND date=?', (c, today)).fetchone():
+        if db.execute('SELECT 1 FROM kline WHERE code=? AND date=?', (c, target)).fetchone():
             continue
-        try:   # 盘中兑底：快照合成
+        try:   # 盘中兜底：快照合成
             now = datetime.datetime.now()
             if (now.hour, now.minute) >= (9, 30):
-                bar = _synth_bar(db, c, today)
+                bar = _synth_bar(db, c, target)
                 if bar:
                     qdb.save_kline(db, c, [bar], synthetic=1)
                     n += 1

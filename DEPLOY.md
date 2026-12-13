@@ -38,29 +38,52 @@ start_quantdesk.bat        # 双击；-stop 停止
 - 要从外部访问：`export QUANTDESK_HOST=0.0.0.0`（或 `QUANTDESK_HOST=0.0.0.0 ./run.sh --daemon`）。
   **注意**：这是个人量化看板，没有登录鉴权，公网暴露等于把持仓和自选股公开，务必加防火墙白名单或反向代理鉴权。
 
-## 4. LLM 配置
+## 4. LLM 配置（可选，包内默认为空）
 
-**本机（main 分支）**：直连 `http://127.0.0.1:8080/v1/chat/completions`，模型 `qwen4-35b-a3b`，无需 Key。
+**本包开箱即用，不需要任何大模型或 API Key。** 默认配置为空，系统会用内置公式算法产出全部结论
+（数据同步、筛选、价位线、台账、回测完全不受影响，只是没有自然语言解读）。
 
-**云端（本包 / feat/llm-basalt-remote 分支）**：包里的 `llm_config.json` 已配成两级通道——
-先试本地 8080（云主机上通常连不上，会秒失败），再走 Tailscale Funnel 公网地址：
-- URL：`https://desktop-uqaoqeb-2.tailfea84a.ts.net/v1/chat/completions`
-- 模型：`basalt`
-- Key：`sk-basalt-ff8bc6998f9ca1dcabedd32e`
+需要 AI 深析时，两种方式任选：
 
-通道按 `providers` 数组顺序降级，每个供应商独立限流池；占位 Key 的供应商自动跳过。
-环境变量 `QUANTDESK_LLM_URL / QUANTDESK_LLM_MODEL / QUANTDESK_LLM_KEY` 优先级最高，但它们只覆盖默认单通道，**不会覆盖 providers**；要改通道请直接编辑 `llm_config.json`。
-改完重启。公网地址与排错细节见包内 `README-basalt-remote.md`；Funnel 是公网可达的，请妥善保管 Key，不用时可让本机执行 `tailscale funnel reset` 吊销入口。
+**方式一：网页设置（推荐，即时生效无需重启）**
+
+启动后打开「设置 → LLM 设置」，填三个字段 → 点「保存并生效」：
+
+| 字段 | 示例 |
+|---|---|
+| API 地址 | `https://api.deepseek.com/chat/completions` |
+| API 密钥 | `sk-...`（本地模型可留空） |
+| 模型名称 | `deepseek-chat` |
+
+点「🧪 连通测试」可先验证；点「清空（改用本地算法）」可随时回到零依赖模式。
+地址与模型名必须同时填写或同时留空，否则会被拒绝。
+
+**方式二：编辑配置文件**
+
+把 `llm_config.example.json` 复制为 `llm_config.json`，填入自己的 `url` / `models` / `api_key`，重启服务。
+
+任何 OpenAI 兼容接口都能用，例如：
+
+```
+DeepSeek     https://api.deepseek.com/chat/completions                            deepseek-chat
+通义千问      https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions   qwen-plus
+魔搭         https://api-inference.modelscope.cn/v1/chat/completions              Qwen/Qwen3-8B
+本地 Ollama  http://127.0.0.1:11434/v1/chat/completions                           qwen2.5:14b
+```
+
+环境变量 `QUANTDESK_LLM_URL / QUANTDESK_LLM_MODEL / QUANTDESK_LLM_KEY` 优先级最高，
+`QUANTDESK_LLM_ENABLED=0` 可强制关闭。
 
 验证：
 
 ```bash
 curl -s -X POST http://127.0.0.1:4917/api/llm/test   # 返回 "ok":true 即通
 curl -s http://127.0.0.1:4917/api/llm                # 看通道状态与累计 token 用量
+curl -s http://127.0.0.1:4917/api/llm/config         # 看当前配置与模式(llm|formula)
 ```
 
-没配 Key 也能跑：自动降级到公式档位定性（数据同步、筛选、价位线、台账、回测都不受影响），
-只是没有自然语言解读，且兜底口径强制保守（乐观降中性、信心压到满仓门槛下，绝不升级档位）。
+无 LLM 时兜底口径强制保守：乐观降为中性、信心压到满仓门槛之下，**只会降档不会升级**，
+所以开不开 LLM 不影响结论的安全性，只影响解读的丰富度。
 
 ## 5. 数据
 

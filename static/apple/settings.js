@@ -5,9 +5,10 @@ PAGES.settings = async function (app) {
   try { s = await api('/api/settings'); }
   catch (e) { app.innerHTML = `<div class="alert-banner">⚠️ 设置读取失败（${esc((e && e.message) || e)}）<button class="btn sm ghost" onclick="go('settings')">重试</button></div>`; return; }
   try { OVERVIEW = await api('/api/overview'); } catch (e) { }
-  const [llm, hz] = await Promise.allSettled([api('/api/llm', null, 10000), fetch('/healthz').then(r => r.json()).catch(() => null)]);
+  const [llm, hz, lcfg] = await Promise.allSettled([api('/api/llm', null, 10000), fetch('/healthz').then(r => r.json()).catch(() => null), api('/api/llm/config', null, 10000)]);
   const L = llm.status === 'fulfilled' ? llm.value : null;
   const H = hz.status === 'fulfilled' ? hz.value : null;
+  const C = (lcfg.status === 'fulfilled' && lcfg.value) ? lcfg.value : {};
 
   const fields = [['thr_full_score', '满仓·量化分线'], ['thr_full_conf', '满仓·信心线'], ['thr_full_rr', '满仓·赔率线'],
     ['thr_light_score', '轻仓·量化分线'], ['thr_light_rr', '轻仓·赔率线'],
@@ -32,10 +33,25 @@ PAGES.settings = async function (app) {
     <table class="tbl"><tr><th>代码</th><th>名称</th><th>类型</th><th></th></tr>${wl.map(c => `<tr><td>${esc(c.code)}</td><td>${esc(c.name || '')}</td><td>${esc(c.category || '')}</td><td><button class="btn sm ghost" onclick="delCode('${esc(jsq(c.code))}')">移除</button></td></tr>`).join('') || '<tr><td colspan="4" class="hint">空</td></tr>'}</table>
     <div style="margin-top:12px;display:flex;gap:8px"><input id="newcode" class="sm input" placeholder="代码或名称（如 603893 / 片仔癀）" style="flex:1"><button class="btn sm" onclick="addCode()">添加</button></div></div>`;
 
-  html += `<div class="card" style="padding:24px 28px;margin-bottom:20px"><div style="font-size:14px;font-weight:600;margin-bottom:12px">LLM 通道</div>
-    ${L ? `<table class="tbl"><tr><th>通道</th><th>地址</th><th>模型</th><th>可用</th><th>思考模式</th></tr>${(L.providers || []).map(p => `<tr><td>${esc(p.name)}</td><td class="hint">${esc(p.url)}</td><td>${esc((p.models || []).join(','))}</td><td>${p.usable ? '<span class="chip good">✓</span>' : '<span class="chip warn">✗</span>'}</td><td>${esc(p.thinking || '—')}</td></tr>`).join('')}</table>
-    <div class="hint" style="margin-top:8px">启用 ${L.enabled ? '✓' : '✗'} · 已配置 ${L.configured ? '✓' : '✗'} · Key ${L.has_key ? '有' : '无'}</div>` : '<div class="empty">读取失败</div>'}
-    <div style="margin-top:12px"><button class="btn sm ghost" onclick="llmTest()">🧪 连通测试</button><span id="llm-test-msg" class="hint"></span></div></div>`;
+  html += `<div class="card" style="padding:24px 28px;margin-bottom:20px"><div style="font-size:14px;font-weight:600;margin-bottom:12px">LLM 设置</div>
+    <div class="hint" style="margin-bottom:12px">填写 OpenAI 兼容接口（如 DeepSeek / 通义 / 本地 Ollama）。三项留空 = 不调用任何大模型，全部结论改用本地公式算法快速产出。</div>
+    <div class="form-grid">
+      <div class="fld"><label>API 地址</label><input class="sm input" type="text" id="llm_url" placeholder="https://api.deepseek.com/chat/completions" value="${esc(C.url || '')}"></div>
+      <div class="fld"><label>API 密钥</label><input class="sm input" type="password" id="llm_key" placeholder="${C.has_key ? '已保存（留空则不修改）' : '留空表示无需密钥'}" value=""></div>
+      <div class="fld"><label>模型名称</label><input class="sm input" type="text" id="llm_model" placeholder="deepseek-chat" value="${esc(C.model || '')}"></div>
+    </div>
+    <div style="margin-top:16px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <button class="btn sm" onclick="saveLlm()">保存并生效</button>
+      <button class="btn sm ghost" onclick="llmTest()">🧪 连通测试</button>
+      <button class="btn sm ghost" onclick="clearLlm()">清空（改用本地算法）</button>
+      <span id="llm-test-msg" class="hint"></span>
+    </div>
+    <div class="hint" style="margin-top:10px">当前模式：${C.mode === 'llm' ? '<span style="color:#22c55e">大模型</span>' : '<span style="color:var(--muted)">本地公式算法</span>'}${C.url ? ' · ' + esc(C.url) : ''}${C.model ? ' · ' + esc(C.model) : ''}</div>
+  </div>`;
+
+  html += `<div class="card" style="padding:24px 28px;margin-bottom:20px"><div style="font-size:14px;font-weight:600;margin-bottom:12px">通道明细</div>
+    ${L ? `<table class="tbl"><tr><th>通道</th><th>地址</th><th>模型</th><th>可用</th></tr>${(L.providers || []).map(p => `<tr><td>${esc(p.name)}</td><td class="hint">${esc(p.url)}</td><td>${esc((p.models || []).join(','))}</td><td>${p.usable ? '<span class="chip good">✓</span>' : '<span class="chip warn">✗</span>'}</td></tr>`).join('') || '<tr><td colspan="4" class="hint">未配置（本地公式算法）</td></tr>'}</table>
+    <div class="hint" style="margin-top:8px">启用 ${L.enabled ? '✓' : '✗'} · 已配置 ${L.configured ? '✓' : '✗'} · Key ${L.has_key ? '有' : '无'}</div>` : '<div class="empty">读取失败</div>'}</div>`;
 
   html += `<div class="card" style="padding:24px 28px;margin-bottom:20px"><div style="font-size:14px;font-weight:600;margin-bottom:12px">概念标签</div><div id="concept-stats" class="hint">⏳ 读取中...</div>
     <div style="margin-top:12px;display:flex;gap:8px"><button class="btn sm ghost" onclick="conceptSync(1)">同步热概念(1~4分钟)</button><button class="btn sm ghost" onclick="conceptSync(2)">全量铺底(20~40分钟)</button><span id="concept-msg" class="hint"></span></div></div>`;
@@ -60,6 +76,25 @@ async function addCode() {
   go('settings');
 }
 async function delCode(code) { try { await api('/api/watchlist/' + encodeURIComponent(code), { method: 'DELETE' }); } catch (e) { } go('settings'); }
+async function saveLlm() {
+  const url = document.getElementById('llm_url'), model = document.getElementById('llm_model'), key = document.getElementById('llm_key');
+  const msg = document.getElementById('llm-test-msg');
+  const u = (url.value || '').trim(), m = (model.value || '').trim(), k = (key.value || '').trim();
+  // 密钥留空且之前没存过、也没填地址，就是「全部留空 → 本地算法」，属于合法保存
+  if (msg) { msg.textContent = '⏳ 保存中...'; msg.className = 'hint'; }
+  try {
+    const r = await api('/api/llm/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: u, model: m, api_key: k }) }, 20000);
+    if (!r.ok) { if (msg) { msg.className = 'hint up'; msg.textContent = '⚠ ' + esc(r.msg || '保存失败'); } return; }
+    await go('settings');
+  } catch (e) {
+    if (msg) { msg.className = 'hint up'; msg.textContent = '⚠ ' + ((e && e.message) || e); }
+  }
+}
+async function clearLlm() {
+  if (!confirm('清空 LLM 配置，改为本地公式算法出结论？')) return;
+  try { await api('/api/llm/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: '', model: '', api_key: '' }) }, 20000); await go('settings'); }
+  catch (e) { showErr((e && e.message) || e || '清空失败'); }
+}
 async function llmTest() {
   const msg = document.getElementById('llm-test-msg'); if (!msg) return; msg.textContent = '⏳ 测试中...';
   try { const r = await api('/api/llm/test', { method: 'POST' }, 60000); msg.innerHTML = r.ok ? `<span class="dn">✅ 可用（${esc(r.model || '?')}，${r.seconds}s）</span>` : `<span class="up">⚠ ${esc(r.error || '失败')}</span>`; } catch (e) { msg.textContent = '⚠ ' + ((e && e.message) || e); }

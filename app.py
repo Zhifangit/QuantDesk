@@ -808,12 +808,43 @@ def llm_status():
     return JSONResponse(basalt_brain.describe())
 
 
+@app.get('/api/llm/config')
+def llm_config_get():
+    """设置页回填：当前通道地址/模型/是否已填 Key/当前模式(llm|formula)。"""
+    return JSONResponse(basalt_brain.config_view())
+
+
+@app.post('/api/llm/config')
+def llm_config_set(body: dict = Body(default={})):
+    """保存 LLM 配置并热重载（无需重启服务）。
+
+    url / api_key / model 任意一项留空 = 关闭 LLM，全部结论改由本地公式算法产出。
+    """
+    url = str(body.get('url') or '').strip()
+    model = str(body.get('model') or '').strip()
+    key = str(body.get('api_key') or '').strip()
+    # 只填了一半（有 url 没 model，或反之）→ 拒绝，避免半配置状态空转
+    if bool(url) != bool(model):
+        return JSONResponse(dict(ok=False, msg='API 地址与模型名称需同时填写，或同时留空'),
+                            status_code=400)
+    if url and not url.lower().startswith(('http://', 'https://')):
+        return JSONResponse(dict(ok=False, msg='API 地址需以 http:// 或 https:// 开头'),
+                            status_code=400)
+    ok, msg = basalt_brain.save_config(url=url, api_key=key, model=model,
+                                       enabled=bool(url and model))
+    if not ok:
+        return JSONResponse(dict(ok=False, msg=msg), status_code=500)
+    view = basalt_brain.config_view()
+    _log(f"LLM 配置已更新: mode={view['mode']} url={url or '(空)'} model={model or '(空)'}")
+    return JSONResponse(dict(ok=True, msg='', config=view))
+
+
 @app.post('/api/llm/test')
 def llm_test():
     """真发一次最小请求，确认 Key/模型可用"""
     if not basalt_brain.is_configured():
         return JSONResponse(dict(ok=False, model=None,
-                                 error='未配置 LLM：请在 llm_config.json 填 api_key 后重启服务',
+                                 error='未配置 LLM：当前为本地公式算法模式（如需大模型请在下方填写地址/密钥/模型）',
                                  reply='', seconds=0))
     t0 = time.time()
     txt, model, err = basalt_brain.chat_text(

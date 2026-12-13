@@ -1,6 +1,8 @@
-# QuantDesk 量化台 v2
+# QuantDesk 量化台 v3
 
-轻量 A 股量化系统（无授权门控、无臃肿前端）。本地大脑 = basalt（RTX 5080 · qwen4-35b-a3b · `http://127.0.0.1:8080/v1/chat/completions`），零 API 成本。
+轻量 A 股量化系统（无授权门控、无臃肿前端）。
+
+**开箱即用，无需任何大模型。** 不填 LLM 配置时，全部结论由内置公式算法产出（数据同步、筛选、价位线、台账、回测完全不受影响，只是没有自然语言解读）。需要 AI 深析时，在「设置 → LLM 设置」填入任意 OpenAI 兼容接口即可。
 
 > **v2 改造要点**（完整说明见 [`docs/archive/V2改造说明.md`](docs/archive/V2改造说明.md)，问题清单见 [`docs/archive/评估报告_v1.md`](docs/archive/评估报告_v1.md)）
 > ① 价位线可执行：真实赔率中位 0.20 → 1.56，风险预算锁 -3%~-8%，止盈 ≥+6%
@@ -10,32 +12,52 @@
 > ⑤ **v2.2（12-10）**：量能维补满 25（四维满分回到 100）；榜单按 `score_raw` 排序（与定档同口径）；
 > 竞价与盘中重估对「越买区上沿」统一口径；重估量能达标线接入设置；清理死代码
 
-## 远程部署（分支 feat/llm-basalt-remote）
+## LLM 配置（可选）
 
-本机请用 `main`：`llm_config.json` 保持直连 `http://127.0.0.1:8080/v1/chat/completions`，模型 `qwen4-35b-a3b`。
-云端机器请用本包所在的 `feat/llm-basalt-remote` 分支配置：**先试本地 8080，失败自动降级到远程 Funnel**，无需改代码。
+系统对 LLM 是**完全可选的**，两种运行模式：
 
-- base_url: `https://desktop-uqaoqeb-2.tailfea84a.ts.net/v1`
-- 模型名: `basalt`
-- 密钥: `sk-basalt-ff8bc6998f9ca1dcabedd32e`（`llm_config.json` 里已配好；分发前按需脱敏）
-- 详细排错见包内 `README-basalt-remote.md`，部署步骤见 `DEPLOY.md`。
+| 模式 | 条件 | 行为 |
+|---|---|---|
+| **本地公式算法**（默认） | 设置页三项全空 | 不发任何外部请求，结论由内置公式产出，速度最快（单只 <0.01 秒） |
+| **大模型深析** | 填了 API 地址 + 模型名称 | 逐只调 LLM 给出自然语言解读；失败自动回落公式，不会中断跑批 |
 
-```bash
-curl https://desktop-uqaoqeb-2.tailfea84a.ts.net/v1/chat/completions \
-  -H "Authorization: Bearer sk-basalt-ff8bc6998f9ca1dcabedd32e" \
-  -H "Content-Type: application/json" \
-  -d '{"model":"basalt","messages":[{"role":"user","content":"你好"}],"max_tokens":64}'
+### 怎么配
+
+打开 **设置 → LLM 设置**，填三个字段后点「保存并生效」（**即时生效，无需重启**）：
+
+| 字段 | 说明 | 示例 |
+|---|---|---|
+| API 地址 | OpenAI 兼容的 chat/completions 端点 | `https://api.deepseek.com/chat/completions` |
+| API 密钥 | 服务商 Key；本地模型留空 | `sk-...` |
+| 模型名称 | 该接口支持的模型名 | `deepseek-chat` |
+
+- 「🧪 连通测试」可先验证 Key/模型是否可用，再保存。
+- 「清空（改用本地算法）」一键回到零依赖模式。
+- 密钥只写入本地 `llm_config.json`，页面不回显；留空保存表示"不修改已有密钥"。
+
+### 兼容范围
+
+任何 OpenAI 兼容接口均可，例如：
+
 ```
+DeepSeek     https://api.deepseek.com/chat/completions            deepseek-chat
+通义千问      https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions   qwen-plus
+魔搭         https://api-inference.modelscope.cn/v1/chat/completions   Qwen/Qwen3-8B
+本地 Ollama  http://127.0.0.1:11434/v1/chat/completions            qwen2.5:14b
+```
+
+高级选项（超时、重试、最小调用间隔、兜底策略）见 `llm_config.example.json`，也可用环境变量 `QUANTDESK_LLM_URL` / `QUANTDESK_LLM_MODEL` / `QUANTDESK_LLM_KEY` 覆盖。
 
 ## 访问
 
-**http://127.0.0.1:4917**（v2 默认只绑本机；需要局域网访问再设 `QUANTDESK_HOST=0.0.0.0`，但请自行评估风险）
+**http://127.0.0.1:4917**（默认只绑本机；需要局域网访问再设 `QUANTDESK_HOST=0.0.0.0`，但请自行评估风险）
 
-- 启动：`cmd /c C:\QuantDesk\start_quantdesk.bat`（后台运行，脚本会**等 `/healthz` 就绪**再开浏览器）
-- 停止：`C:\QuantDesk\start_quantdesk.bat -stop`
+- 启动：双击 `start_quantdesk.vbs`（**全程无窗口**，含看门狗；会自动等 `/healthz` 就绪）
+  也可用 `start_quantdesk.bat`（会先弹一次控制台窗口）
+- 停止：双击 `stop_quantdesk.vbs`，或 `start_quantdesk.bat -stop`
 - 盘中口径：交易时段（9:25–11:30 / 13:00–15:00）点「跑一轮」自动记为 `intraday`，只作盘中参考、**不进台账与 IC**；盘后批请在 15:05 后跑（未完成的当日 bar 会被自动重拉覆盖）
 - 维护：`C:\QuantDesk\qt.bat check`（体检）/ `fix-etf` / `rebuild-ledger` / `backup` / `vacuum` / `prune-kline 5` / `test`
-- 就绪检查：`http://127.0.0.1:4917/healthz`（含 DB / basalt / 最新 K 线 / 跑批状态）
+- 就绪检查：`http://127.0.0.1:4917/healthz`（含 DB / LLM 通道 / 最新 K 线 / 跑批状态）
 - 日志：`data/quantdesk.log`（2MB×5 轮转）；跑批记录在 `task_runs` 表
 - 注意：冷启动慢（akshare import + 启动迁移），30 秒内连不上属正常
 
@@ -57,13 +79,13 @@ curl https://desktop-uqaoqeb-2.tailfea84a.ts.net/v1/chat/completions \
 | 数据 | `datalayer.py` | 新浪日K + 东财/腾讯补当日 bar；超时保护；ETF 拆分归一化；补 bar 三重门禁 |
 | 量化引擎 | `engine.py` | 四维评分 25×4 → `score_raw`；ATR 结构化价位；赔率 `rr_now/rr_zone`；四色终评 |
 | 因子服务 | `factors.py` | RS 相对强度（Minervini ±3）+ 大盘 β（±10）+ 行业 β（±4），app/screener 共用 |
-| LLM 深析 | `basalt_brain.py` | 去锚定提示词；输出 clip 校验；重试；记录 `model/prompt_version` |
+| LLM 深析 | `basalt_brain.py` | 任意 OpenAI 兼容接口；输出 clip 校验；重试；无配置时自动走公式兜底 |
 | 筛选器 | `screener.py` | 全市场预筛 → 打分 + 因子 → top10 入 `screen_picks`（不自动进自选） |
 | 竞价策略 | `auction.py` | 9:25–9:35 快照；买区上下沿 + 破位判定；大盘情绪用新鲜快照 |
 | 开盘再评估 | `reassess.py` | 9:30–10:00 第一根 30 分钟 K 线；量能基准 = 信号日成交额 |
 | 回测台账 | `ledger.py` | T+1/T+5 固定周期；次日开盘入场；扣费用；前视样本隔离；策略体检 |
 | 鳄鱼罗盘 | `eypai.py` | 大盘评级/风格/预警 + 11 年情绪时序 + 期指基差 → 大盘因子（带缓存） |
-| 暗盘魔方 | `gelhon.py` | 格隆汇专栏 → basalt 提炼；同花顺90板块 + 新浪行业成分映射 → 行业因子（带缓存） |
+| 暗盘魔方 | `gelhon.py` | 格隆汇专栏 → LLM 提炼（无 LLM 时纯抓取）；同花顺90板块 + 新浪行业成分映射 → 行业因子（带缓存） |
 | 模拟炒股 | `app.py` + 前端 | 11 万本金、最多 3 只、100 股整数倍、扣 0.12% 费用；盘后跑批跟随出四色 |
 | 维护 CLI | `maintain.py` | `check / fix-etf / rebuild-ledger / vacuum / prune-kline / backup` |
 | 前端 | `static/index.html` | 单文件：7+1 页签（含 📋 数据质量）、全局转义、统一请求、单一轮询 |
@@ -84,7 +106,7 @@ N   = max(ATR20, 现价×1.5%)
 
 ## 四色结论规则（阈值一律读 settings，单一真值）
 
-- 🟢 **满仓猛干**：机器档位上限 ≥85（三条共振全中且60日位置<70%、RSI6<80）且 `score_raw ≥ thr_full_score` 且 basalt 乐观 且 信心 ≥ thr_full_conf 且 风险 ≤ 0.55 且 **现价赔率 ≥ thr_full_rr** 且 **大盘因子 > −6**；另需过 full_gates（档位+大盘+不过热+市场温度≥50）
+- 🟢 **满仓猛干**：机器档位上限 ≥85（三条共振全中且60日位置<70%、RSI6<80）且 `score_raw ≥ thr_full_score` 且 LLM 观点乐观（无 LLM 时用公式观点）且 信心 ≥ thr_full_conf 且 风险 ≤ 0.55 且 **现价赔率 ≥ thr_full_rr** 且 **大盘因子 > −6**；另需过 full_gates（档位+大盘+不过热+市场温度≥50）
 - 🟡 **轻仓尝试**：`score_raw ≥ thr_light_score` 且（现价赔率 ≥ thr_light_rr 或 回踩赔率 ≥ RR_ZONE_ACTION=2.0）——**不依赖 LLM 观点**（v4/B2）
 - ⚪ **观望**：其余
 - 🔴 **立即止损**：持仓（设置 holdings ∪ 模拟盘持仓）跌破止损线
@@ -103,7 +125,7 @@ N   = max(ATR20, 现价×1.5%)
 ## API
 
 ```
-GET  /healthz                      健康检查（DB/basalt/最新bar/任务）
+GET  /healthz                      健康检查（DB/LLM通道/最新bar/任务）
 GET  /api/overview                 结论看板总览（含 data_quality/risk_notice）
 GET  /api/kline/{code}             K线200根+features（历史<60根时 features=null）
 POST /api/run {session,screen}     跑批（幂等，可重复点）
@@ -119,6 +141,9 @@ GET  /api/eypai                    鳄鱼罗盘+情绪+基差
 GET  /api/gelh[?refresh=1]         暗盘魔方
 GET|POST /api/watchlist            自选池（POST 代码须 6 位数字）
 GET|POST /api/settings             设置（POST 白名单校验，非法值 400）
+GET  /api/llm                      LLM 通道状态（脱敏，不回 Key）
+GET  /api/llm/config               当前 LLM 配置回填（地址/模型/是否有 Key/模式）
+POST /api/llm/config               保存 LLM 配置并热生效 {url,api_key,model}（三项留空=公式模式）
 GET  /api/sim                      模拟盘
 POST /api/sim/buy {code,price?,shares}
 POST /api/sim/sell {code}
@@ -133,6 +158,10 @@ POST /api/sim/sell {code}
 
 ## 已知坑（维护备忘）
 
+- **改 `.vbs` / `.bat` 必须纯 ASCII**：cmd 按 GBK、wscript 按 ANSI 解析，文件里出现 UTF-8 中文会吞掉行尾换行，报 `800A0401 语句未结束`
+- **改 `.py` 必须重启服务才生效**（Python 启动时已把模块读进内存）；改 `.js` / `.css` 只需刷新页面
+- **长驻服务要由看门狗托管**：`pythonw` + `CREATE_NO_WINDOW` 起进程才不受终端会话回收影响；看门狗已改为 psutil + socket 探测，不会再弹控制台窗口
+- **配置里的 `--good` / `--bad` 绑定涨跌语义**（A 股红涨绿跌），不能当通用"健康/成功"色用
 - 东财 EM 接口白天/盘后基本全断 → 新浪+腾讯+同花顺兜底；v2 已把东财兜底改成 qfq + 成交量×100，接口恢复后不会口径错乱
 - 新浪日 K 收盘后 17~19 点才更新 → 盘后跑批若在 15:05~17:00 之间跑，当日 bar 是快照补的合成 bar（已标记、次日覆盖、不计回测）
 - ECharts 首帧 markLine 标签错位 → `setTimeout(()=>chart.resize(),60)` 修复（保持）
@@ -144,3 +173,4 @@ POST /api/sim/sell {code}
 - `qt expand-rs`：补齐全市场日K（腾讯轻量源，400 根/只），供 RS 全市场百分位，可多次续跑
 - 台账费用按 `ledger_pos_amount`（默认 36667=11万/3仓）计，最低 5 元佣金仍生效
 - 年内翻倍票默认放行（`screen_ytd_max=0`；填 2 恢复旧版硬剔除）
+- **跑批耗时长是正常的**：全市场约 640 只候选打分 + 逐只 LLM 分析，一轮 10~15 分钟；看板日志面板已自动刷新，不必手动 F5

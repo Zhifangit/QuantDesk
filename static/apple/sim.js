@@ -12,15 +12,43 @@ PAGES.sim = async function (app) {
   html += sec('持仓', '', tbl([
     { k: 'c', label: '代码' }, { k: 'n', label: '名称' }, ...META_COLDefs, { k: 'sh', label: '股数', num: 1 }, { k: 'bp', label: '买价', num: 1 }, { k: 'lp', label: '现价', num: 1 }, { k: 'fp', label: '浮盈', num: 1 }, { k: 'op', label: '' }
   ], open.map(p => ({ c: esc(String(p.code)), n: esc(p.name || ''), ...metaOf(p.m), sh: num(p.shares), bp: fmt(p.buy_price), lp: fmt(p.price), fp: fmt((num(p.price) - num(p.buy_price)) * num(p.shares)), op: `<button class="link-btn" onclick="simSell('${esc(jsq(String(p.code)))}')">卖出</button>` }))));
-  html += sec('买入下单', '<span class="hint">最多同时持3只 · 100股整数手</span>', `<div style="display:flex;gap:8px"><input id="sim-code" class="sm input" placeholder="代码（6位）" style="flex:1"><input id="sim-shares" class="sm input" type="number" step="100" placeholder="股数" style="width:110px"><button class="btn sm" onclick="simBuy()">买入</button></div>`);
+  html += sec('买入下单', '<span class="hint">最多同时持3只 · 100股整数手 · 价格留空按现价（偏离现价超25%会被拒）</span>', `<div style="display:flex;gap:8px;align-items:center"><input id="sim-code" class="sm input" placeholder="代码（6位）" style="flex:1" oninput="simPriceHint()"><input id="sim-price" class="sm input" type="number" step="0.01" min="0" placeholder="买入价（留空=现价）" style="width:160px"><input id="sim-shares" class="sm input" type="number" step="100" placeholder="股数" style="width:110px"><button class="btn sm" onclick="simBuy()">买入</button></div>`);
   if (closed.length) html += sec('已平仓', '', tbl([{ k: 'c', label: '代码' }, { k: 'n', label: '名称' }, { k: 'bp', label: '买价', num: 1 }, { k: 'sp', label: '卖价', num: 1 }, { k: 'pnl', label: '盈亏', num: 1 }], closed.map(p => ({ c: esc(String(p.code)), n: esc(p.name || ''), bp: fmt(p.buy_price), sp: fmt(p.sell_price), pnl: fmt(p.pnl) }))));
   app.innerHTML = html;
 };
 async function simBuy() {
-  const code = document.getElementById('sim-code').value.trim(), shares = parseInt(document.getElementById('sim-shares').value, 10);
+  const codeEl = document.getElementById('sim-code'), priceEl = document.getElementById('sim-price'), sharesEl = document.getElementById('sim-shares');
+  const code = codeEl.value.trim(), shares = parseInt(sharesEl.value, 10), priceRaw = priceEl.value.trim();
   if (!/^\d{6}$/.test(code)) { alert('代码需为6位数字'); return; }
   if (!(shares > 0 && shares % 100 === 0)) { alert('股数需为100整数倍'); return; }
-  try { const r = await api('/api/sim/buy', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, shares }) }); if (!r.ok) alert(r.msg || '买入失败'); } catch (e) { alert((e && e.message) || e); }
+  const body = { code, shares };
+  if (priceRaw !== '') {
+    const px = Number(priceRaw);
+    if (!(px > 0)) { alert('买入价需为正数；留空则按现价成交'); return; }
+    body.price = px;
+  }
+  try {
+    const r = await api('/api/sim/buy', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (!r.ok) { alert(r.msg || '买入失败'); return; }
+    alert('已买入 ' + r.shares + ' 股 @ ' + fmt(r.price, 2) + ' 元' + (priceRaw === '' ? '（现价）' : '（委托价）'));
+  } catch (e) { alert((e && e.message) || e); return; }
   go('sim');
+}
+var _simPxHint = { t: 0 };
+async function simPriceHint() {
+  const el = document.getElementById('sim-code'), pe = document.getElementById('sim-price');
+  if (!el || !pe) return;
+  const code = el.value.trim();
+  if (!/^\d{6}$/.test(code)) { pe.placeholder = '买入价（留空=现价）'; return; }
+  const now = Date.now();
+  if (now - (_simPxHint.t || 0) < 600) return;
+  _simPxHint.t = now;
+  try {
+    const r = await api('/api/kline/' + code, {}, 15000);
+    const cEl = document.getElementById('sim-code');
+    if (!cEl || cEl.value.trim() !== code) return;
+    const kl = r && r.kline, px = kl && kl.length ? Number(kl[kl.length - 1].close) : 0;
+    if (px > 0) pe.placeholder = '现价 ' + fmt(px, 2) + '（留空按此价）';
+  } catch (e) { /* 查价失败不影响下单，后端仍按现价成交 */ }
 }
 async function simSell(code) { if (!confirm('确认卖出 ' + code + '？')) return; try { await api('/api/sim/sell', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) }); } catch (e) { alert((e && e.message) || e); } go('sim'); }

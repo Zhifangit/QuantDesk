@@ -14,11 +14,37 @@ function crocHub(ep) {
   return '<div class="hub">' + pairs.map(([k, v]) => `<div class="hub-card"><div class="hub-k">${esc(k)}</div><div class="hub-v">${esc(v)}</div></div>`).join('') + '</div>';
 }
 async function refreshCroc() {
+  // 必须带 refresh=1：后端只有收到该参数才会真去 eypai.net 拉最新数据；
+  // 不带参数时只是把库里同一份数据再读一遍，看起来"点了没反应"。
+  const btn = document.querySelector('button[onclick="refreshCroc()"]');
+  const label = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ 同步中（约20秒）'; }
   try {
-    const ep = await api('/api/eypai');
+    const ep = await api('/api/eypai?refresh=1', null, 90000);
     const el = document.querySelector('.hub');
     if (el) el.outerHTML = crocHub(ep);
-  } catch (e) { console.error('refreshCroc', e); }
+    // KPI 里的鳄鱼得分率也要同步更新，否则上方卡片还是旧值
+    const row = (ep && ep.row) || {};
+    const kpiCards = document.querySelectorAll('.kpi');
+    for (const k of kpiCards) {
+      const kk = k.querySelector('.kk');
+      if (kk && kk.textContent.indexOf('鳄鱼得分率') === 0) {
+        const kv = k.querySelector('.kv'), kd = k.querySelector('.kdesc');
+        const nv = row.rate != null ? fmt(num(row.rate), 1) + '%' : '—';
+        if (kv) kv.textContent = nv;
+        if (kd) kd.textContent = (row.style || '') + (row.veto ? ` · ⛔${row.veto_reason || row.veto}` : '');
+        break;
+      }
+    }
+    if (btn) {
+      const d = row.date ? ` 已更新至 ${row.date}` : ' 已刷新';
+      btn.textContent = '✓' + d;
+      setTimeout(() => { btn.textContent = label || '刷新'; btn.disabled = false; }, 2600);
+    }
+  } catch (e) {
+    if (btn) { btn.textContent = '✕ 刷新失败'; setTimeout(() => { btn.textContent = label || '刷新'; btn.disabled = false; }, 2600); }
+    showErr((e && e.message) || e || '鳄鱼罗盘刷新失败');
+  }
 }
 PAGES.dash = async function (app) {
   app.innerHTML = '<div class="loading">⏳ 汇总今日数据...</div>';

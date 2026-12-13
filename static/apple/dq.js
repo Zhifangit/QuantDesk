@@ -8,7 +8,14 @@ PAGES.dq = async function (app) {
   let html = `<div style="margin-bottom:24px"><h1 style="font-size:var(--text-heading);font-weight:600;letter-spacing:-.015em;margin:0">数据质量</h1><p class="hint" style="margin:6px 0 0">${items.length}项检查 · ${bad.length}项异常 <button class="btn sm ghost" onclick="go('dq')">🔄 重跑体检</button></p></div>`;
   html += `<div class="kpi-row">` + kpi('健康度', `${Math.round(score)}/100`, bad.length ? `${bad.length}项` : '正常', '') + `</div>`;
   html += sec('检查清单', '', tbl([
-    { k: 't', label: '项目' }, { k: 'lv', label: '级别' }, { k: 'msg', label: '说明' }
-  ], items.map(x => ({ t: esc(x.title || x.name || ''), lv: `<span class="chip ${x.level === 'ok' ? 'good' : x.level === 'warn' ? 'warn' : 'lv-stop'}">${esc(x.level)}</span>`, msg: esc(x.msg || x.body || '') }))));
+    { k: 't', label: '项目' }, { k: 'lv', label: '级别', cls: 'gl' }, { k: 'msg', label: '说明' }
+  ], items.map(x => {
+    const lv = x.level || 'ok';
+    // 级别用中文+符号，比裸英文 "ok" 更直观；配色走 good/warn/lv-stop 三个已校正的类
+    const badge = lv === 'ok' ? `<span class="chip good">✓ 正常</span>`
+      : lv === 'warn' ? `<span class="chip warn">! 告警</span>`
+        : `<span class="chip lv-stop">✕ 异常</span>`;
+    return { t: esc(x.title || x.name || ''), lv: badge, msg: esc(x.msg || x.body || '') };
+  })));
   app.innerHTML = html;
 };
