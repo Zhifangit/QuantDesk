@@ -579,7 +579,8 @@ def clear_picks(db, date):
 
 def get_picks(db, date=None):
     if date is None:
-        r = db.execute('SELECT MAX(date) d FROM screen_picks').fetchone()
+        r = db.execute('SELECT MAX(date) d FROM screen_picks '
+                       'WHERE date<=(SELECT MAX(date) FROM kline)').fetchone()
         date = r['d'] if r else None
     if not date:
         return []

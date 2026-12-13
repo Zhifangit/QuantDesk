@@ -35,7 +35,7 @@ def _watch_universe(db, today=None):
     uni = {r['code'] for r in db.execute('SELECT code FROM codes')}
     try:
         uni |= {r['code'] for r in db.execute(
-            'SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks)')}
+            'SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks WHERE date<=(SELECT MAX(date) FROM kline))')}
         uni |= {r['code'] for r in db.execute(
             "SELECT DISTINCT code FROM conclusions WHERE date>=date(?, '-10 day')", (today,))}
     except Exception:
@@ -551,7 +551,7 @@ def finalize_today_from_tencent(db, force=False):
     # codes = 关注池 ∪ 最新榜单 ∪ 模拟持仓 ∪ 真实持仓。
     codes = set()
     for _sql in ('SELECT code FROM codes', 'SELECT code FROM sim_pos',
-                 'SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks)'):
+                 'SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks WHERE date<=(SELECT MAX(date) FROM kline))'):
         try:
             codes |= {r['code'] for r in db.execute(_sql)}
         except Exception:

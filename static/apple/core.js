@@ -46,7 +46,8 @@ function tbl(cols, rows) {
   const cls = c => [c.num ? 'num' : '', c.cls || ''].filter(Boolean).join(' '); 
   const head = cols.map(c => `<th${cls(c) ? ` class="${cls(c)}"` : ''}>${c.label}</th>`).join('');
   const body = (rows || []).map(r => '<tr>' + cols.map(c => `<td${cls(c) ? ` class="${cls(c)}"` : ''}>${r[c.k] == null ? '—' : r[c.k]}</td>`).join('') + '</tr>').join('');
-  return `<table class="tbl"><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td colspan="${cols.length}" class="hint">暂无数据</td></tr>`}</tbody></table>`;
+  const dense = cols.length > 12 ? ' dense' : '';
+  return `<div class="tblwrap"><table class="tbl${dense}"><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td colspan="${cols.length}" class="hint">暂无数据</td></tr>`}</tbody></table></div>`;
 }
 /* tabs：[{id,label}] + 容器 id，配合 switchTab */
 function tabsBar(items, active) {
