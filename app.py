@@ -381,7 +381,7 @@ def data_quality_check(db):
         watch |= {r['code'] for r in db.execute(
             "SELECT DISTINCT code FROM conclusions WHERE date>=date(?, '-10 day')", (lt,))}
         watch |= {r['code'] for r in db.execute(
-            'SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks)')}
+            'SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks WHERE date<=(SELECT MAX(date) FROM kline))')}
         if watch:
             miss2 = [c for c in watch if not db.execute(
                 'SELECT 1 FROM kline WHERE code=? AND date=?', (c, lt)).fetchone()]
@@ -1253,8 +1253,8 @@ def rescreen_api(refresh: int = 0):
             _live_idx = (_lm3x.index_now() or {}).get('pct')
         except Exception:
             _live_idx = None
-        _vr_set = qdb.get_number(db, 'reassess_vr30', 8)
-        _vr_ok = _vr_clamp(_vr_set / 8.0)
+        _vr_set = qdb.get_number(db, 'reassess_vr_thr', 1.0)
+        _vr_ok = _vr_clamp(_vr_set)
         _vr_strong = round(_vr_ok * 1.5, 2)
 
         def _deep(p):
@@ -1524,7 +1524,7 @@ def eypai_api(refresh: int = 0):
                 leaders = []
             scope = {r['code'] for r in db.execute('SELECT code FROM codes')}
             scope |= {r['code'] for r in db.execute(
-                'SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks)')}
+                'SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks WHERE date<=(SELECT MAX(date) FROM kline))')}
             seen = set()
             for l in leaders:
                 if l.get('code') in scope and l['code'] not in seen:
@@ -1788,6 +1788,15 @@ def sim_api():
                                 atr_N = json.loads(lc['features']).get('atr20')
                             except Exception:
                                 atr_N = None
+                    # 没有结论（新买入的票还没跑批）时按成本 -7% 估一个基准，
+                    # 否则开关打开也永远不显示，用户会以为功能坏了
+                    est_base = False
+                    try:
+                        if not base_sl or float(base_sl) <= 0:
+                            base_sl = round(float(r['buy_price']) * 0.93, 2)
+                            est_base = True
+                    except (TypeError, ValueError):
+                        base_sl = None
                     high_since = None
                     hr = db.execute('SELECT MAX(high) h FROM kline WHERE code=? AND date>=?',
                                     (r['code'], r['buy_date'])).fetchone()
@@ -1797,15 +1806,23 @@ def sim_api():
                         r['buy_price'], base_sl, high_since, px, atr_N,
                         mode=tmode, trigger_pct=ttrig, atr_mult=tamult)
                     if eff:
+                        if est_base:
+                            tinfo = (tinfo + ' · ' if tinfo else '') + \
+                                f'该股暂无结论，基准止损按成本-7% 估算 {float(base_sl):.2f}'
                         item['trail_sl'] = round(eff, 2)
+                        item['trail_base_sl'] = round(float(base_sl), 2)
                         item['trail_raised'] = bool(raised)
                         item['trail_info'] = tinfo
+                        item['trail_mode'] = tmode
                 except Exception:
                     pass
             out.append(item)
     with qdb.db_ctx() as _dbm:
         _attach_stock_meta(_dbm, out)
-    return JSONResponse(dict(init_cash=init, cash=cash, positions=out, fee_pct=fee_pct))
+        _ts_on = qdb.get_number(_dbm, 'trailing_stop', 0) >= 0.5
+        _ts_mode = (qdb.get_setting(_dbm, 'trailing_mode') or 'breakeven').strip().lower() or 'breakeven'
+    return JSONResponse(dict(init_cash=init, cash=cash, positions=out, fee_pct=fee_pct,
+                             trailing_on=bool(_ts_on), trailing_mode=_ts_mode))
 
 
 @app.post('/api/sim/buy')
@@ -1977,6 +1994,11 @@ def settings_set(body: dict = Body(...)):
     with qdb.db_ctx() as db:
         norms, errs = [], []
         for k, v in body.items():
+            # 数字字段收到空串时视为「未改动」跳过：移动端误清空/输入中不应
+            # 让整批保存回滚（曾因某字段非法导致移动止损等全部存不进去）。
+            # holdings(codes)/trailing_mode(str) 空串是合法清空，不在此跳过。
+            if v == '' and k in qdb.SETTING_SPEC and qdb.SETTING_SPEC[k][0] in ('float', 'int'):
+                continue
             ok, norm = qdb.validate_setting(k, v)
             if ok:
                 norms.append((k, norm))
