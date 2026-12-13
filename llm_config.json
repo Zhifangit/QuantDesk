@@ -11,7 +11,7 @@
   "providers": [
     {
       "name": "basalt远程",
-      "url": "https://desktop-uqaoqeb-1.tailfea84a.ts.net/v1/chat/completions",
+      "url": "https://households-competitions-mary-wal.trycloudflare.com/v1/chat/completions",
       "models": ["basalt"],
       "api_key": "sk-basalt-ff8bc6998f9ca1dcabedd32e"
     },
