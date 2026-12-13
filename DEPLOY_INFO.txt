@@ -1,0 +1,38 @@
+QuantDesk distribution package
+Version: v3.0 + 2026-12-13 patchset
+Built: 2026-12-13
+License/usage: personal quantitative dashboard, no auth - bind to 127.0.0.1 only
+
+LLM: OPTIONAL. This package ships with an EMPTY llm_config.json.
+  Out of the box it runs entirely on the built-in formula engine (no API key needed,
+  no external request, fastest mode). To enable AI commentary, open the web UI
+  Settings -> LLM Settings and fill in API URL + API key + model name, or copy
+  llm_config.example.json to llm_config.json and edit it.
+
+Package contents
+  - Code: app.py engine.py screener.py datalayer.py quantdb.py watchdog.py and the rest
+  - Frontend: static/apple/*.js, style.css
+  - Launchers: start_quantdesk.vbs (silent) / start_quantdesk.bat / start_quantdesk.ps1,
+               stop_quantdesk.vbs, run.sh (Linux/macOS)
+  - Docs: README.md, DEPLOY.md, docs/CHANGELOG_20261213.md (full change log)
+  - Config: llm_config.json (EMPTY template, no keys), llm_config.example.json
+  - EXCLUDED: data/ (runtime DB + logs), __pycache__/, exports/, any private notes
+
+What changed in this patchset (details in docs/CHANGELOG_20261213.md)
+  1. LLM made fully optional: empty config = built-in formula engine (no network, <0.01s per stock)
+  2. Settings UI: new "LLM Settings" card (API URL / key / model) with connect test and
+     one-click revert to formula mode; saving applies instantly, no restart
+  3. screener.py: dropped amount-ordering candidate pool; quant score decides (300 -> 643 candidates)
+  4. board.js: added missing runNow(); watchlist shown even without conclusions; log auto-refresh
+  5. sim.js: manual buy price input
+  6. datalayer.py: weekend backfill fixed (was returning 0 on non-trading days)
+  7. watchdog.py: no more console popups (psutil + socket probe + hidden window)
+  8. start/stop_quantdesk.vbs: silent launchers (pure ASCII)
+  9. dash.js: eypai refresh now passes refresh=1
+ 10. dq.js / style.css: health badge color fixed (was red-on-green)
+
+Notes
+  - Backend .py changes need a service restart to take effect; frontend .js/.css only need a page reload.
+  - Start the service via start_quantdesk.vbs so the watchdog keeps it alive (survives terminal exit).
+  - Keep .vbs / .bat pure ASCII: cmd parses GBK, wscript parses ANSI, UTF-8 Chinese breaks both.
+  - First run builds an empty DB and syncs the whole market (about 5-8 minutes).

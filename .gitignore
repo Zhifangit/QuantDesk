@@ -1,0 +1,35 @@
+# ---- QuantDesk ----
+# Runtime data: database, K-line cache, logs, snapshots. Never commit.
+data/
+exports/
+.backup_*/
+_audit/
+
+# LLM credentials: real keys live here. Ship llm_config.example.json instead.
+llm_config.json
+.env
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+nul
+.idea/
+.vscode/
+*.swp
+
+# Local notes that may contain private info (ours only)
+README-basalt-remote.md
+seed_picks.py
+git_branches.html

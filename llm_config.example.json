@@ -1,0 +1,16 @@
+{
+  "_说明": "LLM 通道配置。url / models / api_key 三处留空 = 不调用任何大模型，全部结论由本地公式算法产出（数据同步、筛选、价位线、台账、回测都不受影响，只是没有自然语言解读）。改完在网页「设置 -> LLM 设置」保存即生效，无需重启。",
+  "enabled": true,
+  "url": "",
+  "models": [],
+  "api_key": "",
+  "timeout": 60,
+  "max_tokens": 1200,
+  "temperature": 0,
+  "retry": 2,
+  "min_interval": 3,
+  "fallback": "formula",
+  "_填写示例": "以 DeepSeek 为例：url=https://api.deepseek.com/chat/completions，models=[\"deepseek-chat\"]，api_key=你的Key。任何 OpenAI 兼容接口都可以，包括本地 Ollama（http://127.0.0.1:11434/v1/chat/completions）。",
+  "_环境变量": "QUANTDESK_LLM_URL / QUANTDESK_LLM_MODEL / QUANTDESK_LLM_KEY 优先级高于本文件；QUANTDESK_LLM_ENABLED=0 可强制关闭。",
+  "_安全提示": "本文件为模板，不含任何真实密钥。把它改名为 llm_config.json 并填入自己的配置，或直接在网页设置页填写。"
+}

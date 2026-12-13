@@ -1,0 +1,99 @@
+/* QuantDesk apple board v6 — 范式：KPI + 筛选条 + 全量决策表（行级操作） */
+PAGES.board = async function (app) {
+  app.innerHTML = '<div class="loading">⏳ 加载中...</div>';
+  let o;
+  try { o = await api('/api/overview'); } catch (e) { app.innerHTML = `<div class="alert-banner">加载失败：${esc((e && e.message) || e)} <button class="btn sm ghost" onclick="go('board')">重试</button></div>`; return; }
+  OVERVIEW = o;
+  const concls = o.conclusions || [];
+  const cnt = { '满仓猛干': 0, '轻仓尝试': 0, '观望': 0, '立即止损': 0 };
+  concls.forEach(c => { if (cnt[c.level] != null) cnt[c.level]++; });
+  const t = o.market_temp || {}, ml = o.mainline || null;
+  const dq = Array.isArray(o.data_quality) ? o.data_quality.filter(x => x && x.level && x.level !== 'ok') : [];
+  const wlRows = o.watchlist || [];
+  const wlOrder = wlRows.map(w => w.code), wlSet = new Set(wlOrder);
+  const conMap = {}; concls.forEach(c => conMap[c.code] = c);
+  // 以自选表为准：有结论的用结论，没结论的留占位行（待分析），否则新加的自选看板完全不显示
+  const mine = wlRows.map(w => {
+    const c = conMap[w.code];
+    return c ? Object.assign({}, c, { name: c.name || w.name })
+             : { code: w.code, name: w.name || w.code, level: '待分析', _pending: true };
+  }).sort((a, b) => wlOrder.indexOf(a.code) - wlOrder.indexOf(b.code));
+  const picked = (o.picks || []).map(p => { const c = conMap[p.code] || {}; return Object.assign({}, c, { code: p.code, name: p.name || c.code, score_raw: c.score_raw != null ? c.score_raw : (p.score_raw != null ? p.score_raw : p.score), level: c.level || '待深析' }); }).sort((a, b) => num(b.score_raw) - num(a.score_raw));
+
+  let html = `<div style="margin-bottom:24px"><h1 style="font-size:var(--text-heading);font-weight:600;letter-spacing:-.015em;margin:0">结论看板</h1><p class="hint" style="margin:6px 0 0">${concls.length}条结论${o.running ? ' · 跑批运行中' : ''} · <button class="btn sm" onclick="runNow('postmarket')">盘后跑一轮</button></p></div>`;
+  html += `<div class="kpi-row">` + Object.entries(cnt).map(([k, v]) => kpi(k, v, '', '')).join('') + `</div>`;
+
+  let env = '';
+  if (t.level != null) env += `🌡️ ${fmt(t.score, 0)} ${esc(t.level)} · ${esc(t.advice || '')}`;
+  if (ml && ml.sectors && ml.sectors.length) env += ` · 🧭 ${ml.sectors.slice(0, 6).map(x => esc(x.name)).join('、')}`;
+  if (o.risk_tags && o.risk_tags.length) env += ` · ⚠ ${o.risk_tags.map(x => esc(x.tag)).join('、')}`;
+  if (dq.length || o.risk_notice) env += ` · 📋 ${dq.map(x => esc(x.level)).join('、')}${o.risk_notice ? ' ⚠' : ''}`;
+  if (env) html += `<div class="hint" style="margin-bottom:16px">${env}</div>`;
+
+  const rowOf = (c, addBtn) => ({
+    n: nameOf(c), code: esc(String(c.code)), lv: lvChip(c.level),
+    raw: fmt(c.score_raw, 1), adj: fmt(c.quant_score != null ? c.quant_score : c.score_adj, 1),
+    zone: `${fmt(c.buy_lo)}~${fmt(c.buy_hi)}`, tp: `${fmt(c.tp1)}/${fmt(c.tp2)}`, sl: fmt(c.sl),
+    px: fmt(c.px), pct: c.pct == null ? '—' : `<span class="${num(c.pct) >= 0 ? 'up' : 'dn'}">${fmt(num(c.pct), 2)}%</span>`, vr: fmt(c.vr, 2), pos60: c.pos60 == null ? '—' : fmt(c.pos60, 1) + '%',
+    rr: fmt(c.rr_now), conf: fmt(c.confidence, 0), rk: fmt(num(c.risk), 2), dt: esc(String(c.date || '')),
+    act: c._pending ? '<span class="hint">待跑批分析</span>' : esc(c.action || ''),
+    op: `<button class="link-btn" onclick="openDetail('${esc(jsq(String(c.code)))}')">详情</button>` + (addBtn && !wlSet.has(c.code) ? ` <button class="link-btn" onclick="addPick('${esc(jsq(String(c.code)))}')">＋自选</button>` : '')
+  });
+  const COLS = [
+    { k: 'n', label: '名称' }, { k: 'code', label: '代码' }, { k: 'lv', label: '四色', cls: 'glp' },
+    { k: 'raw', label: '原始分', cls: 'gl' }, { k: 'adj', label: '综合分', num: 1, cls: 'nola glp' },
+    { k: 'px', label: '现价', num: 1, cls: 'nola gl' }, { k: 'pct', label: '涨跌幅', num: 1, cls: 'nola' }, { k: 'vr', label: '量比', num: 1, cls: 'nola' }, { k: 'pos60', label: '60日位置', num: 1, cls: 'nola glp' },
+    { k: 'zone', label: '买入区间', cls: 'gl' }, { k: 'tp', label: '止盈tp1/2', num: 1, cls: 'nola' }, { k: 'sl', label: '止损', num: 1, cls: 'nola glp' },
+    { k: 'rr', label: '赔率', cls: 'gl' }, { k: 'conf', label: '信心', num: 1, cls: 'nola' }, { k: 'rk', label: '风险', num: 1, cls: 'nola glp' },
+    { k: 'op', label: '', cls: 'gl' }
+  ];
+  const dtOf = arr => { const ds = [...new Set(arr.map(c => c.date).filter(Boolean))].sort(); return ds.length ? ds[ds.length - 1] : ''; };
+  const pendingCnt = mine.filter(c => c._pending).length;
+  html += sec('我的自选', `<span class="hint">${mine.length}只 · 按池顺序${pendingCnt ? ` · ${pendingCnt}只待分析` : ''}${dtOf(mine) ? ' · 结论日 ' + esc(dtOf(mine.filter(c => !c._pending))) : ''}</span>`, tbl(COLS, mine.map(c => rowOf(c, false))));
+  html += sec('筛选标的', `<span class="hint">${picked.length}只 · 按原始分排序 · 结论日 ${esc(picked[0] && picked[0].date || '')}</span>`, tbl(COLS, picked.map(c => rowOf(c, true))));
+  if ((o.log || []).length || o.running) html += `<details class="disclose" ${o.running ? 'open' : ''}><summary>跑批日志${o.running ? ' · 实时刷新中' : ''}</summary><div class="logbox" id="runlog-box">${esc((o.log || []).join('\n'))}</div></details>`;
+  app.innerHTML = html;
+  if (o.running) startLogPoll(); else stopLogPoll();
+};
+async function addPick(code) { await api('/api/watchlist', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, name: nameOf2(code) }) }); go('board'); }
+async function runNow(session) {
+  const b = document.querySelector('button[onclick^="runNow("]');
+  if (b) { b.disabled = true; const t = b.textContent; b.textContent = '⏳ 跑批中...'; b._orig = t; }
+  try {
+    await api('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session }) });
+    await go('board');
+  } catch (e) {
+    showErr((e && e.message) || e || '跑批失败');
+    if (b) { b.disabled = false; b.textContent = b._orig || '盘后跑一轮'; }
+  }
+}
+
+/* ===== 跑批日志自动轮询：仅刷新日志框，不重绘整页，不打断用户操作 ===== */
+var _logTimer = null, _logBusy = false, _logRunning = false;
+function stopLogPoll() { if (_logTimer) { clearInterval(_logTimer); _logTimer = null; } }
+function startLogPoll() {
+  stopLogPoll();
+  _logRunning = true; // 调用本函数的前提是进入时正在跑批；首轮 tick 若已结束也要触发整页刷新
+  _logTimer = setInterval(async () => {
+    // 离开看板页 / 日志框已被移除 → 停止，避免跨页堆积请求
+    if (_route !== 'board' || !document.getElementById('runlog-box')) { stopLogPoll(); return; }
+    if (_logBusy) return;
+    _logBusy = true;
+    try {
+      const r = await fetch('/api/overview', { cache: 'no-store' });
+      if (!r.ok) return;
+      let j = await r.json();
+      const o = (j && typeof j === 'object' && 'data' in j) ? j.data : j;
+      const box = document.getElementById('runlog-box');
+      if (!box) { stopLogPoll(); return; }
+      box.textContent = (o.log || []).join('\n') || '暂无日志';
+      box.scrollTop = box.scrollHeight; // 跟随最新一行
+      const sm = box.closest('details') && box.closest('details').querySelector('summary');
+      if (sm) sm.textContent = o.running ? '跑批日志 · 实时刷新中' : '跑批日志';
+      // 跑批刚结束：停轮询 + 整页刷新一次，让结论/KPI 更新
+      if (_logRunning && !o.running) { stopLogPoll(); go('board'); return; }
+      _logRunning = !!o.running;
+    } catch (e) { /* 轮询失败静默，不弹错误条 */ }
+    finally { _logBusy = false; }
+  }, 4000);
+}
