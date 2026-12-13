@@ -141,12 +141,13 @@ section.page.on { display: block; }
 
 /* ---------- Chip / Badge ---------- */
 .chip { display: inline-flex; align-items: center; gap: 5px; border-radius: var(--radius-buttons); padding: 3px 12px; font-size: 12px; font-weight: var(--fw-medium); white-space: nowrap; }
-.chip.lv-full { background: rgba(52,199,89,.14); color: var(--good); }
+.chip.lv-full { background: rgba(52,199,89,.14); color: #22c55e; }
 .chip.lv-light { background: rgba(0,113,227,.10); color: var(--blue); }
 .chip.lv-watch { background: var(--line-soft); color: var(--muted); }
 .chip.lv-stop { background: rgba(255,59,48,.16); color: var(--color-alert-red); font-weight: 700; }
 .chip.neutral { background: var(--line-soft); color: var(--muted); }
-.chip.good { background: rgba(52,199,89,.14); color: var(--good); }
+/* 注意：--good 在 A 股红涨绿跌约定下等于 --up（红），不能当「正常」用；此处必须写死绿色 */
+.chip.good { background: rgba(52,199,89,.14); color: #22c55e; }
 .chip.bad { background: rgba(255,59,48,.12); color: var(--color-alert-red); }
 .chip.warn { background: rgba(234,179,8,.14); color: var(--bad-warn, #eab308); }
 

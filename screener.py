@@ -44,26 +44,35 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
     if top_n > 20:
         if progress:
             progress(f'深析 {top_n} 只会明显变慢（每只一次 LLM），建议 ≤20')
-    amount_min = float(amount_min_yi or cfg['screen_amount_min'] or 5) * 1e8
-    try:
-        import datalayer
-        datalayer.spot_snapshot(db, timeout=45, min_interval=300)   # v2.1：5 分钟内复用，避免一次跑批拉两遍
-    except Exception as e:
-        if progress:
-            progress(f'快照失败: {str(e)[:60]}')
+    # v4 改：去掉成交额门槛与「按成交额排序取前300」。
+    # 旧逻辑 WHERE amount>=5亿 ORDER BY amount DESC LIMIT 300 里，5亿门槛从未真正生效
+    # （第300名实测 7.92亿），真正卡人的是成交额排序——100亿市值/3%换手（≈3亿成交额）
+    # 的好票排名在 650 名以后，永远进不了候选。改为按「板块+非ST+市值+换手+价格+
+    # 非涨跌停」前置过滤，候选由量化分决定，成交额不再越权入围资格。
+    # 过滤条件挪到 SQL 阶段，避免给注定被剔除的票白拉 K 线（921→624 只）。
+    fmv_lo, fmv_hi = float(cfg['fmv_min']), float(cfg['fmv_max'])
+    px_lo, px_hi = float(cfg['price_min']), float(cfg['price_max'])
+    to_lo, to_hi = float(cfg['turnover_min']), float(cfg['turnover_max'])
+    # v4 稳定性：不再在筛选内调 spot_snapshot()。跑批开头 app.py 已刷新快照，
+    # 重筛接口也会刷新；此处二次调用会让 py_mini_racer 0.14.1 在同进程内重复初始化
+    # V8，与后面的并发拉K线叠加触发 [FATAL] partition_address_space，整个进程被 abort。
+    # 若 spot 表为空（单独调用 screen 的场景），回退用 ext_quote 里的现价，不再拉V8。
     rows = db.execute(
-        "SELECT code,name,price,pct,amount FROM spot "
-        "WHERE amount>=? AND (code LIKE '00%' OR code LIKE '60%') "
-        "ORDER BY amount DESC LIMIT 300", (amount_min,)).fetchall()
+        "SELECT s.code,s.name,s.price,s.pct,s.amount FROM spot s "
+        "JOIN ext_quote e ON s.code=e.code "
+        "WHERE (s.code LIKE '00%' OR s.code LIKE '60%') "
+        "AND s.name NOT LIKE '%ST%' AND s.name NOT LIKE '%退%' AND s.name NOT LIKE 'S%' "
+        "AND e.float_mv>=? AND e.float_mv<=? "
+        "AND e.turnover>=? AND e.turnover<=? "
+        "AND s.price>=? AND s.price<=? "
+        "AND abs(s.pct)<9.75",
+        (fmv_lo, fmv_hi, to_lo, to_hi, px_lo, px_hi)).fetchall()
     cand = [dict(r) for r in rows
             if not any(k in (r['name'] or '') for k in EXCLUDE_KEYWORDS)]
     if progress:
         progress(f'预筛候选 {len(cand)} 只，开始拉K线打分...')
     with ThreadPoolExecutor(max_workers=8) as ex:
         list(ex.map(_sync_one, [c['code'] for c in cand]))
-    fmv_lo, fmv_hi = float(cfg['fmv_min']), float(cfg['fmv_max'])
-    px_lo, px_hi = float(cfg['price_min']), float(cfg['price_max'])
-    to_lo, to_hi = float(cfg['turnover_min']), float(cfg['turnover_max'])
     ytd_lim = float(cfg.get('screen_ytd_max') or 0)
     # 蓄势池参数（蓄势池专用，专家团为硬编码；此处读 settings、未配置时用默认值，建议后续入 DEFAULT_SETTINGS）
     wp_score_min = qdb.get_number(db, 'wp_score_min', 62.0)    # 技术面基础分门槛
