@@ -10,6 +10,23 @@
 > ⑤ **v2.2（12-10）**：量能维补满 25（四维满分回到 100）；榜单按 `score_raw` 排序（与定档同口径）；
 > 竞价与盘中重估对「越买区上沿」统一口径；重估量能达标线接入设置；清理死代码
 
+## 远程部署（分支 feat/llm-basalt-remote）
+
+本机请用 `main`：`llm_config.json` 保持直连 `http://127.0.0.1:8080/v1/chat/completions`，模型 `qwen4-35b-a3b`。
+云端机器请用本包所在的 `feat/llm-basalt-remote` 分支配置：**先试本地 8080，失败自动降级到远程 Funnel**，无需改代码。
+
+- base_url: `https://desktop-uqaoqeb-2.tailfea84a.ts.net/v1`
+- 模型名: `basalt`
+- 密钥: `sk-basalt-ff8bc6998f9ca1dcabedd32e`（`llm_config.json` 里已配好；分发前按需脱敏）
+- 详细排错见包内 `README-basalt-remote.md`，部署步骤见 `DEPLOY.md`。
+
+```bash
+curl https://desktop-uqaoqeb-2.tailfea84a.ts.net/v1/chat/completions \
+  -H "Authorization: Bearer sk-basalt-ff8bc6998f9ca1dcabedd32e" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"basalt","messages":[{"role":"user","content":"你好"}],"max_tokens":64}'
+```
+
 ## 访问
 
 **http://127.0.0.1:4917**（v2 默认只绑本机；需要局域网访问再设 `QUANTDESK_HOST=0.0.0.0`，但请自行评估风险）

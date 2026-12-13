@@ -40,11 +40,19 @@ start_quantdesk.bat        # 双击；-stop 停止
 
 ## 4. LLM 配置
 
-默认走本机 basalt（`http://127.0.0.1:8080/v1`，模型 `qwen4-35b-a3b`）。
-要换/加通道：复制 `llm_config.example.json` 为 `llm_config.json`，填 `providers` 数组
-（按顺序降级，每个供应商独立限流池；占位 Key 的供应商自动跳过）。
-环境变量 `QUANTDESK_LLM_URL / QUANTDESK_LLM_MODEL / QUANTDESK_LLM_KEY` 优先级最高。
-改完重启。验证：
+**本机（main 分支）**：直连 `http://127.0.0.1:8080/v1/chat/completions`，模型 `qwen4-35b-a3b`，无需 Key。
+
+**云端（本包 / feat/llm-basalt-remote 分支）**：包里的 `llm_config.json` 已配成两级通道——
+先试本地 8080（云主机上通常连不上，会秒失败），再走 Tailscale Funnel 公网地址：
+- URL：`https://desktop-uqaoqeb-2.tailfea84a.ts.net/v1/chat/completions`
+- 模型：`basalt`
+- Key：`sk-basalt-ff8bc6998f9ca1dcabedd32e`
+
+通道按 `providers` 数组顺序降级，每个供应商独立限流池；占位 Key 的供应商自动跳过。
+环境变量 `QUANTDESK_LLM_URL / QUANTDESK_LLM_MODEL / QUANTDESK_LLM_KEY` 优先级最高，但它们只覆盖默认单通道，**不会覆盖 providers**；要改通道请直接编辑 `llm_config.json`。
+改完重启。公网地址与排错细节见包内 `README-basalt-remote.md`；Funnel 是公网可达的，请妥善保管 Key，不用时可让本机执行 `tailscale funnel reset` 吊销入口。
+
+验证：
 
 ```bash
 curl -s -X POST http://127.0.0.1:4917/api/llm/test   # 返回 "ok":true 即通
