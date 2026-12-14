@@ -15,7 +15,8 @@
     localStorage.setItem('qd_theme', th);
     // 系统状态栏跟随主题（PWA/移动浏览器沉浸式状态栏）：浅色主题配浅色状态栏，深色配黑
     const tc = document.querySelector('meta[name="theme-color"]');
-    if (tc) tc.setAttribute('content', th === 'dark' ? '#000000' : '#f5f5f7');
+    // 状态栏色 = 顶栏色(--surface-card-white)：浅色#ffffff / 深色#171717，避免割裂
+    if (tc) tc.setAttribute('content', th === 'dark' ? '#171717' : '#ffffff');
     const ab = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
     if (ab) ab.setAttribute('content', th === 'dark' ? 'black-translucent' : 'default');
     // 通知原生 APK 壳同步状态栏（若桥接存在；纯网页无此对象时静默跳过）

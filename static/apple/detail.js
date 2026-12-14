@@ -65,20 +65,24 @@ async function openDetail(code) {
   series.push({ name: '九转卖', type: 'scatter', xAxisIndex: 0, yAxisIndex: 0, data: tdS, z: 5, symbol: 'rect', symbolSize: 20, itemStyle: { color: DN, borderRadius: 4 }, label: tdLblS });
   document.getElementById('modal').classList.add('on');
   if (chart) chart.dispose();
-  document.getElementById('chart').style.height = '620px';
+  // 图表高度响应式：手机别占满屏，决策信息才能尽快进入视野
+  var isNarrow = window.innerWidth <= 820;
+  document.getElementById('chart').style.height = isNarrow ? '380px' : '560px';
   chart = echarts.init(document.getElementById('chart'));
   const GRID = '#86868b', SPLIT = 'rgba(0,0,0,.06)';
   chart.setOption({
     tooltip: { trigger: 'axis', axisPointer: { type: 'cross' }, backgroundColor: '#fff', borderColor: 'rgba(0,0,0,.1)', textStyle: { color: '#1d1d1f', fontSize: 12 }, extraCssText: 'box-shadow:0 12px 32px rgba(0,0,0,.14);border-radius:12px;padding:10px 12px;', formatter: function (ps) { const p = ps.find(x => x.seriesType === 'candlestick') || ps[0]; if (!p) return ''; const i = p.dataIndex, k = kl[i]; if (!k) return ''; const prev = i > 0 ? kl[i - 1].close : k.open; const pct = prev ? ((k.close / prev - 1) * 100).toFixed(2) : '0.00'; const cc = k.close >= prev ? UP : DN; return `<b>${esc(k.date)}</b><br>开: ${k.open.toFixed(2)} 收: <b style="color:${cc}">${k.close.toFixed(2)}</b><br>低: ${k.low.toFixed(2)} 高: ${k.high.toFixed(2)}<br>涨跌幅: <b style="color:${cc}">${pct >= 0 ? '+' : ''}${pct}%</b>`; } },
     axisPointer: { link: [{ xAxisIndex: 'all' }] },
-    legend: { top: 0, data: ['K', 'MA5', 'MA10', 'MA20', 'MA60', 'MACD', 'DIF', 'DEA'], textStyle: { color: GRID, fontSize: 11 }, itemWidth: 14, itemHeight: 9 },
-    grid: [{ left: 56, right: 104, top: 32, height: '55%' }, { left: 56, right: 104, top: '70%', bottom: 62 }],
+    // 图例只留主图5项：副图 MACD/DIF/DEA 放图例会在窄屏挤成两行重叠，改用右侧价位标注区同栏说明
+    legend: { top: 0, data: ['K', 'MA5', 'MA10', 'MA20', 'MA60'], textStyle: { color: GRID, fontSize: 11 }, itemWidth: 12, itemHeight: 8, itemGap: isNarrow ? 8 : 12 },
+    // right 保留 88px 给右侧价位标注（买区/止盈/止损 position:end），不能压太窄否则文字被裁
+    grid: [{ left: 44, right: isNarrow ? 88 : 104, top: 26, height: isNarrow ? '52%' : '55%' }, { left: 44, right: isNarrow ? 88 : 104, top: isNarrow ? '66%' : '70%', bottom: isNarrow ? 34 : 62 }],
     xAxis: [
       { type: 'category', gridIndex: 0, data: dates, axisLabel: { show: false }, splitLine: { show: false } },
       { type: 'category', gridIndex: 1, data: dates, axisLabel: { color: GRID, margin: 12 }, splitLine: { show: false } }],
     yAxis: [
       { gridIndex: 0, min: Math.floor(loP - (hiP - loP) * 0.11), max: Math.ceil(hiP + (hiP - loP) * 0.11), axisLabel: { color: GRID }, splitLine: { lineStyle: { color: SPLIT } } },
-      { gridIndex: 1, scale: true, axisLabel: { color: GRID, fontSize: 10 }, splitLine: { lineStyle: { color: SPLIT } }, splitNumber: 3 }],
+      { gridIndex: 1, scale: true, name: 'MACD/DIF/DEA', nameTextStyle: { color: GRID, fontSize: 10, align: 'left' }, nameGap: 8, axisLabel: { color: GRID, fontSize: 10 }, splitLine: { lineStyle: { color: SPLIT } }, splitNumber: 3 }],
     dataZoom: [{ type: 'inside', xAxisIndex: [0, 1], start: 35, end: 100 },
     { type: 'slider', xAxisIndex: [0, 1], bottom: 2, height: 18, start: 35, end: 100, dataBackground: { lineStyle: { color: 'rgba(0,0,0,.15)' }, areaStyle: { color: 'rgba(0,0,0,.04)' } }, selectedDataBackground: { lineStyle: { color: '#0071e3' }, areaStyle: { color: 'rgba(0,113,227,.08)' } }, textStyle: { color: GRID, fontSize: 10 } }],
     series });
@@ -171,23 +175,51 @@ async function openDetail(code) {
       (oSeg ? `<div style="margin-top:2px;font-size:12.5px;font-weight:700;color:var(--warn)">🔥 过热降级触发：满仓降轻仓</div>` : '') +
       `<div style="margin-top:8px;font-size:15px;font-weight:600">→ 终评：${esc(ov?.level || '—')}${vw === '悲观' ? '（悲观否决覆盖）' : (full && ov?.level === '观望') ? '（满仓闸门已过，但过热/风控降档→观望）' : (full && ov?.level === '轻仓尝试') ? '（满仓路径→过热降为轻仓）' : full ? '（满仓路径）' : light ? '（轻仓路径）' : '（观望路径）'}${ov?.level === '满仓猛干' ? ' · 单票全仓（只买这一支）' : ov?.level === '轻仓尝试' ? ` · 单票半仓（${T.pos_light_pct ?? 50}%）` : (full && ov?.overheat ? ' · 0% 仓位：满足满仓闸门但短期过热，等回踩买区再看' : ' · 建议仓位 0%')}</div>`;
   } catch (e) { derHtml = ''; }
-  document.getElementById('mdetail').innerHTML = `
-    <div style="padding:4px 0 12px;border-bottom:1px solid rgba(0,0,0,.08);display:flex;align-items:baseline;gap:16px;flex-wrap:wrap">
-      <span style="font-size:24px;font-weight:600">${esc(ov?.level || '—')}</span>
+  /* 价量背离 7 因子只读诊断（不进评分/不改档位）。失败静默，不影响详情主体。 */
+  let divHtml = '';
+  try {
+    const dv = await api('/api/divergence?codes=' + encodeURIComponent(code));
+    const dr = ((dv.rows || []).find(x => x.code === code));
+    if (dr) {
+      const lvCls = dr.level === '强背离' ? 'bad' : (dr.level === '中等背离' ? 'warn' : 'neutral');
+      const facRows = Object.keys(dr.factors || {}).map(k => {
+        const raw = dr.factors[k], rk = dr.ranks[k];
+        return `<tr><th>${esc(k)}</th><td>${raw == null ? '—' : esc(raw)}</td><td>${rk == null ? '—' : fmt(rk, 0) + '分位'}</td></tr>`;
+      }).join('');
+      divHtml = `<div class="dsec-h">🔀 价量背离诊断 <span class="chip ${lvCls}" style="margin-left:6px">${esc(dr.level)} ${dr.score != null ? fmt(dr.score, 1) : '—'}</span></div>
+        <div class="hint" style="font-size:12px;line-height:1.6;margin-bottom:8px">基准 ${esc(dv.date || '')} · ${esc(dv.universe || 0)} 只标的集内相对分位（华泰价量背离 7 因子，VWAP 用真实成交额）。<b>只读诊断，不参与打分/档位；得分高=价量背离强，仅提示关注，不含买卖方向。</b>${Object.values(dr.ranks || {}).some(v => v == null) ? '<br><span style="color:var(--muted-2)">个别因子显示「—」：该股与集内其余票在对应窗口相关性不足（样本内 rank 退化），综合分按其余有效因子计算。</span>' : ''}</div>
+        <table class="dtable"><tr><th>因子</th><th>原始值</th><th>集内分位</th></tr>${facRows}</table>
+        <details class="disclose" style="margin-top:6px"><summary>因子口径（7 条）</summary><div style="font-size:11.5px;color:var(--muted-2);line-height:1.7;padding:0 12px 8px;word-break:break-word">${Object.entries((dv.factor_desc || {})).map(([k, v]) => '<div>' + esc(k) + ' ' + esc(v) + '</div>').join('')}</div></details>`;
+    }
+  } catch (e) { }
+  /* 决策信息前置到图表上方：打开弹窗第一屏就看到档位+关键价位，不必先滚过整张图 */
+  document.getElementById('mhead2').innerHTML = `
+    <div style="padding:4px 0 10px;border-bottom:1px solid rgba(0,0,0,.08);display:flex;align-items:baseline;gap:14px;flex-wrap:wrap">
+      <span style="font-size:22px;font-weight:600">${esc(ov?.level || '—')}</span>
       <span style="font-size:13px;color:var(--muted-2)">${(ov?.industry && ov.industry.ind && ov.industry.ind !== '未分类') ? '行业 ' + esc(ov.industry.ind) + ' · ' : ''}${(ov?.concepts && ov.concepts.length) ? '概念 ' + esc(ov.concepts.join('/')) + ' · ' : ''}原始分 <b style="font-size:16px">${fmt(ov?.score_raw, 1)}</b> · 综合 <b>${fmt(ov?.score_adj, 1)}</b>${itip('综合分', '综合分 = 原始分 + 大盘/行业/RS/反转因子，只用于排序与展示；满仓/轻仓/观望的定档只看原始分，不吃综合分。')}${ov?.eps_bonus ? ' <span class="hint">（含EPS软加分+1）</span>' : ''}${ov?.revised === 1 ? `<span style="color:var(--warn);font-weight:700"> ⚠已修订(前${fmt(ov.score_prev, 1)})</span>` : ''}${ov?.fallback === 1 ? `<span class="up" style="font-weight:700"> ⚠量化兜底</span>` : ''} · basalt <b>${esc(ov?.basalt_view || '—')}</b> 信心${Math.round(num(ov?.confidence))}% · 风险 ${fmt(ov?.risk)}</span>
     </div>
-    <div style="margin-top:8px;font-size:13px;color:var(--txt)">买区 <b>${fmt(ov?.buy_lo)} ~ ${fmt(ov?.buy_hi)}</b> · 止盈 <b class="up">${fmt(ov?.tp1)}</b> / ${fmt(ov?.tp2)} · 止损 <b class="dn">${fmt(ov?.sl)}</b>${ov?.pullback_floor && ov.pullback_floor.entry ? ` · 极限 <b style="color:var(--warn)">${fmt(ov.pullback_floor.entry)}</b>${ov.pullback_floor.cancel ? `（跌破 ${fmt(ov.pullback_floor.cancel)} 作废）` : ''}` : ''} · 现价 ${fmt(f.close)}</div>
+    <div style="margin-top:8px;font-size:13px;color:var(--txt)">买区 <b>${fmt(ov?.buy_lo)} ~ ${fmt(ov?.buy_hi)}</b> · 止盈 <b class="up">${fmt(ov?.tp1)}</b> / ${fmt(ov?.tp2)} · 止损 <b class="dn">${fmt(ov?.sl)}</b>${ov?.pullback_floor && ov.pullback_floor.entry ? ` · 极限 <b style="color:var(--warn)">${fmt(ov.pullback_floor.entry)}</b>${ov.pullback_floor.cancel ? `（跌破 ${fmt(ov.pullback_floor.cancel)} 作废）` : ''}` : ''} · 现价 ${fmt(f.close)}</div>`;
+  document.getElementById('mdetail').innerHTML = `
     <div class="dsec-h">🧠 BASALT 观点</div>
     <div style="font-size:13px;color:var(--txt);line-height:1.7">${esc(basaltTxt)}</div>
+    ${divHtml}
     <div class="dsec-h">📊 因子明细</div>
     ${facHtml}
     ${derHtml}
     <div class="dsec-h">📐 技术指标</div>
-    <table class="dtable">
-      <tr><th>MA 5/10/20/60</th><td>${fmt(f.ma5)} / ${fmt(f.ma10)} / ${fmt(f.ma20)} / ${fmt(f.ma60)}</td><th>MACD柱</th><td>${fmt(f.macd_hist, 3)}</td><th>RSI12</th><td>${fmt(f.rsi12, 1)}</td></tr>
-      <tr><th>量比</th><td>${fmt(f.vol_ratio)}</td><th>20日高低</th><td>${fmt(f.lo20)} ~ ${fmt(f.hi20)}</td><th>60日位置</th><td>${f.pos_in_60d != null ? Math.round(f.pos_in_60d * 100) + '%' : '—'}</td></tr>
-      <tr><th>ATR20(N)</th><td>${fmt(f.atr20, 2)}</td><th>52周位置</th><td>${f.pos_in_250d != null ? Math.round(f.pos_in_250d * 100) + '%' : '—'}</td><th>RS评级</th><td>${esc(f.rs ? f.rs.rs_rating : '—')}</td></tr>
-      <tr><th>ATR%</th><td>${f.atr_pct != null ? fmt(f.atr_pct, 2) + '%' : '—'}</td><th>量比(不含当日)</th><td>${fmt(f.vol_ratio_prev)}</td><th>MA20乖离</th><td>${f.ma20_dev != null ? (Number(f.ma20_dev) >= 0 ? '+' : '') + fmt(f.ma20_dev, 2) + '%' : '—'}</td></tr>
+    <table class="dtable dtable-1col">
+      <tr><th>MA 5/10/20/60</th><td>${fmt(f.ma5)} / ${fmt(f.ma10)} / ${fmt(f.ma20)} / ${fmt(f.ma60)}</td></tr>
+      <tr><th>MACD柱</th><td>${fmt(f.macd_hist, 3)}</td></tr>
+      <tr><th>RSI12 / RSI6</th><td>${fmt(f.rsi12, 1)} / ${fmt(f.rsi6, 1)}</td></tr>
+      <tr><th>量比</th><td>${fmt(f.vol_ratio)}</td></tr>
+      <tr><th>20日高低</th><td>${fmt(f.lo20)} ~ ${fmt(f.hi20)}</td></tr>
+      <tr><th>60日位置</th><td>${f.pos_in_60d != null ? Math.round(f.pos_in_60d * 100) + '%' : '—'}</td></tr>
+      <tr><th>ATR20(N)</th><td>${fmt(f.atr20, 2)}</td></tr>
+      <tr><th>52周位置</th><td>${f.pos_in_250d != null ? Math.round(f.pos_in_250d * 100) + '%' : '—'}</td></tr>
+      <tr><th>RS评级</th><td>${esc(f.rs ? f.rs.rs_rating : '—')}</td></tr>
+      <tr><th>ATR%</th><td>${f.atr_pct != null ? fmt(f.atr_pct, 2) + '%' : '—'}</td></tr>
+      <tr><th>量比(不含当日)</th><td>${fmt(f.vol_ratio_prev)}</td></tr>
+      <tr><th>MA20乖离</th><td>${f.ma20_dev != null ? (Number(f.ma20_dev) >= 0 ? '+' : '') + fmt(f.ma20_dev, 2) + '%' : '—'}</td></tr>
     </table>`;
 }
 function closeModal() { document.getElementById('modal').classList.remove('on'); if (chart) { chart.dispose(); chart = null; } }

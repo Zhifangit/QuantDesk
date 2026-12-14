@@ -271,3 +271,59 @@ v3.0.0 源码以 CRLF 提交，与仓库 `.gitattributes`（`eol=lf`）不符。
 - 根因：3000 服务此前用 `nohup ... &` 从工具会话启动，仍绑在 `pts/0`（TT 非 ?、SID 随会话），工具会话/终端断开时进程被一并回收。4917 因 PPID=1 脱离会话而一直稳定。
 - 修复：新增 `tools/keepalive.sh` 常驻守护——以 `setsid` 脱离会话运行（PPID=1、无 tty），每 15 秒探端口，掉了用 `setsid env ...` 拉起服务，使服务进程同样脱离会话。
 - 验证：故障演练杀掉 3000 后，守护在 2 秒内拉起新进程（PPID=守护、TT=?），线上首页/overview 恢复 200 且响应 <1s。
+
+---
+
+## 附录 B：全局样式改动的联动检查清单（工作流约定）
+
+**背景**：状态栏颜色改动时，先只改了浅色 `#f5f5f7`，导致用户逐步反馈"夜间模式没改""想要跟导航栏同色"——走一步推一步。根因是同类改动散落多处，未一次性排查。以下清单固化联动检查，避免再犯。
+
+### 触发条件
+凡是修改**主题色 / 状态栏 / 导航栏 / 深浅色模式**等全局视觉，必须逐项核对下表，全部同步后再交付，不要等用户逐个指出。
+
+### 状态栏色统一口径
+规则：**状态栏色 = 顶栏色（`--surface-card-white`）**，浅色 `#ffffff`、深色 `#171717`（不是纯黑 `#000000`，顶栏深色就是 `#171717`，用纯黑会有割裂）。
+
+| # | 文件 | 位置 | 浅色 | 深色 |
+|---|---|---|---|---|
+| 1 | `static/apple/boot.js` | `apply()` 里 theme-color meta | #ffffff | #171717 |
+| 2 | `static/apple/index.html` | 首屏内联脚本（最早执行，防冷启动闪色） | #ffffff | #171717 |
+| 3 | `static/apple/manifest.webmanifest` | theme_color / background_color | #ffffff | #171717 |
+| 4 | APK 壳 `MainActivity.java` | `BAR_LIGHT`/`BAR_DARK` 常量 + onCreate 初始色 + 桥接 setTheme | #ffffff | #171717 |
+| 5 | APK 壳 `styles.xml` | android:statusBarColor / navigationBarColor | 随 BAR_DARK 初始 | #171717 |
+
+### 关联检查项（改一处必查全部）
+- [ ] 浅色 **和** 深色两套值都改了（不能只改一套）
+- [ ] 首屏/冷启动初始值（index 内联脚本、manifest、APK onCreate）与运行时值一致，不闪色
+- [ ] 状态栏色与顶栏 `--surface-card-white` 实际计算值一致（用浏览器 `getComputedStyle` 实测，不靠猜）
+- [ ] iOS 的 `apple-mobile-web-app-status-bar-style`（default / black-translucent）与主题匹配
+- [ ] PWA（网页）与 APK 壳两条路径都覆盖；APK 改动需重打包并给出新版本号
+- [ ] 桥接函数（如 `QuantDeskBridge.setTheme`）网页端调用与原生端实现同名同参
+- [ ] 用浏览器实测两种主题的 `meta[name=theme-color]` 与顶栏计算色一致后再交付
+
+### 验证方法
+```bash
+# 用 Playwright 读两种主题下的顶栏计算色与 theme-color，确认相等
+python3.11 /tmp/qd_navcolor.py   # light: meta=#ffffff / card=#ffffff; dark: meta=#171717 / card=#171717
+```
+
+### 本次修正（v1.6）
+- 深色状态栏由 `#000000` 改为 `#171717`，与顶栏一致，夜间模式不再割裂
+- index.html / manifest / APK onCreate 初始值全部同步，消除冷启动闪色
+- APK 壳颜色收敛为 `BAR_LIGHT`/`BAR_DARK` 两个常量，单一口径
+
+### 详情页排版优化（同日追加）
+- 现象：详情弹窗打开后先看到整屏 K 线图（写死 620px），档位/买区等关键决策信息要滚动很久；图例单行塞 8 项（K/MA5/10/20/60 + MACD/DIF/DEA）在窄屏挤成两行重叠。
+- 修复：
+  - 图表高度响应式：手机 ≤820px 380px、桌面 560px（原固定 620px）。
+  - 图例精简为主图 5 项（K/MA5/10/20/60），副图 MACD/DIF/DEA 改用 yAxis name 文字标注，消除重叠。
+  - grid 右侧保留 88px 给 markLine 价位标注（买区/止盈/止损 position:end），避免文字被裁。
+  - 决策信息前置：新增 `#mhead2` 容器置于图表上方，档位+原始分/综合分+买区/止盈/止损/现价在打开第一屏即可见；mdetail 去掉重复档位行。
+- 验证：390px 实测 head2 底=图表顶（决策信息确在图上），图例单行不重叠，380px 图表一屏可见主图+副图，无 JS 错误。
+
+### 详情页诊断卡与技术指标表排版修复（同日追加）
+- 现象：诊断卡底部 7 条因子公式一长串直接铺开、窄屏溢出成一片；技术指标表每行塞 3 组 th/td，窄屏数值竖排错位。
+- 修复：
+  - 因子口径改为 `<details>` 折叠块（默认收起，每条公式独占一行、可换行），点开才看。
+  - 技术指标表从「每行3组」改为「每行1组」（12 行），加 `.dtable-1col` 类，窄屏零溢出；顺带 RSI12 行补上 RSI6。
+- 验证：390px 实测公式块默认折叠、技术表 12 行零溢出、无 JS 错误。

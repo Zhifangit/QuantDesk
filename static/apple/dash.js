@@ -9,7 +9,7 @@ function crocHub(ep) {
     } catch (e) { return '—'; }
   })();
   const pairs = [
-    ['数据日', croc.date || '—'], ['综合得分率', croc.rate != null ? fmt(num(croc.rate), 1) + '%' : '—'], ['总样本/满仓可用', `${num(croc.total)} / ${num(croc.full_avail)}`], ['状态', croc.state || '—'], ['风格', (() => { const s = croc.style || '', n = croc.style_note || ''; return (n && s && n.startsWith(s)) ? n : ((s + (n ? ' ' + n : '')) || '—'); })()], ['一票否决', croc.veto ? (croc.veto_reason || String(croc.veto)) : '无'], ['警告', arr(croc.warns).join('；') || '无'], ['主线行业', arr(croc.leader_inds).join('、') || '—'], ['领涨股', leadersFmt], ['大盘环境因子', ep && ep.mf_adj != null ? `${ep.mf_adj > 0 ? '+' : ''}${ep.mf_adj}（${(ep.mf_why || []).join('；')}）` : '—'], ['IM基差', (() => { const e = (ep && ep.emo) || {}, s = (((ep || {}).basis_rt || {}).syms || {}).IM || {}; return `${fmt(e.im_basis, 2)}（日度）· ${s.v_now != null ? `实时${fmt(s.v_now, 2)}` : '无实时'}${s.delta_day != null ? ` · 日内${s.delta_day > 0 ? '+' : ''}${fmt(s.delta_day, 2)}` : ''}${s.asof ? ` · ${s.asof}` : ''}`; })()], ['IF基差', (() => { const e = (ep && ep.emo) || {}, s = (((ep || {}).basis_rt || {}).syms || {}).IF || {}; return `${fmt(e.if_basis, 2)}（日度）· ${s.v_now != null ? `实时${fmt(s.v_now, 2)}` : '无实时'}${s.delta_day != null ? ` · 日内${s.delta_day > 0 ? '+' : ''}${fmt(s.delta_day, 2)}` : ''}${s.asof ? ` · ${s.asof}` : ''}`; })()]
+    ['数据日', croc.date || '—'], ['综合得分率', croc.rate != null ? fmt(num(croc.rate), 1) + '%' : '—'], ['总样本/满仓可用', `${num(croc.total)} / ${num(croc.full_avail)}`], ['状态', croc.state || '—'], ['风格', (() => { const s = croc.style || '', n = croc.style_note || ''; return (n && s && n.startsWith(s)) ? n : ((s + (n ? ' ' + n : '')) || '—'); })()], ['一票否决', croc.veto ? (croc.veto_reason || String(croc.veto)) : '无'], ['警告', arr(croc.warns).join('；') || '无'], ['主线行业', arr(croc.leader_inds).join('、') || '—'], ['领涨股', leadersFmt], ['大盘环境因子', ep && ep.mf_adj != null ? `${ep.mf_adj > 0 ? '+' : ''}${ep.mf_adj}（${(ep.mf_why || []).join('；')}）` : '—'], ['IM基差', (() => { const s = (((ep || {}).basis_rt || {}).syms || {}).IM || {}; return `${s.v_now != null ? `实时${fmt(s.v_now, 2)}` : '无实时'}${s.delta_day != null ? ` · 日内${s.delta_day > 0 ? '+' : ''}${fmt(s.delta_day, 2)}` : ''}${s.asof ? ` · ${s.asof}` : ''}`; })()], ['IF基差', (() => { const s = (((ep || {}).basis_rt || {}).syms || {}).IF || {}; return `${s.v_now != null ? `实时${fmt(s.v_now, 2)}` : '无实时'}${s.delta_day != null ? ` · 日内${s.delta_day > 0 ? '+' : ''}${fmt(s.delta_day, 2)}` : ''}${s.asof ? ` · ${s.asof}` : ''}`; })()]
   ];
   return '<div class="hub">' + pairs.map(([k, v]) => `<div class="hub-card"><div class="hub-k">${esc(k)}</div><div class="hub-v">${esc(v)}</div></div>`).join('') + '</div>';
 }
@@ -89,7 +89,7 @@ PAGES.dash = async function (app) {
     kpi('模拟盘总资产', fmt(sim ? sim.cash + mv : null, 0), `${open.length}/3只`, `浮盈 ${fmt(floatPnl, 0)} · 已实现 ${fmt(realized, 0)}`) +
     kpi('数据健康度', score != null ? `${Math.round(score)}/100` : '—', issues.length ? `${issues.length}项异常` : '全部正常', `台账T+1 ${num(st.n)}笔 · 胜率 ${fmt(num(st.win_rate), 1)}%`) +
     kpi('涨停 / 跌停', `${num(emo.zt)} / ${num(emo.dt)}`, '', `炸板率 ${fmt(num(emo.zbr), 1)}%`) +
-    kpi('连板 / 晋级率', `${num(emo.maxboard)} / ${fmt(num(emo.jinji), 1)}%`, '', 'IF基差日内 ' + (ep && ep.if_basis_chg != null ? (ep.if_basis_chg > 0 ? '+' : '') + fmt(ep.if_basis_chg, 1) : '—')) +
+    kpi('连板 / 晋级率', `${num(emo.maxboard)} / ${fmt(num(emo.jinji), 1)}%`, '', 'IF基差20日 ' + (ep && ep.if_basis_chg != null ? (ep.if_basis_chg > 0 ? '+' : '') + fmt(ep.if_basis_chg, 1) : '—')) +
     `</div>`;
 
 

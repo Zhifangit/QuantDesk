@@ -4,6 +4,18 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>QuantDesk</title>
+<script>
+/* 首屏状态栏主题色同步：必须最早执行，按已存主题设色，避免冷启动闪黑/割裂。
+   与 boot.js 的 apply() 保持同一口径：状态栏=顶栏(--surface-card-white)，浅色#ffffff/深色#171717。 */
+(function () {
+  var th = 'dark';
+  try { th = localStorage.getItem('qd_theme') || 'dark'; } catch (e) { }
+  var meta = document.querySelector('meta[name="theme-color"]');
+  if (!meta) { meta = document.createElement('meta'); meta.name = 'theme-color'; document.head.appendChild(meta); }
+  meta.content = th === 'light' ? '#ffffff' : '#171717';
+  document.documentElement.dataset.theme = th;
+})();
+</script>
 <link rel="manifest" href="/static/apple/manifest.webmanifest?v=__V__">
 <meta name="theme-color" content="#000000">
 <meta name="mobile-web-app-capable" content="yes">
@@ -28,6 +40,7 @@
 <div class="modal" id="modal" onclick="if(event.target===this)closeModal()">
   <div class="mbox">
     <div class="mhead"><div id="mtitle"></div><button class="x" onclick="closeModal()">✕</button></div>
+    <div id="mhead2"></div>
     <div id="chart"></div>
     <div id="mdetail"></div>
   </div>
