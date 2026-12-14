@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
@@ -16,6 +17,7 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.JavascriptInterface;
 import android.widget.EditText;
 import android.widget.ProgressBar;
 import android.widget.RelativeLayout;
@@ -48,7 +50,7 @@ public class MainActivity extends Activity {
         getWindow().setBackgroundDrawableResource(android.R.color.black);
         prefs = getSharedPreferences(PREF, Context.MODE_PRIVATE);
 
-        RelativeLayout root = new RelativeLayout(this);
+        final RelativeLayout root = new RelativeLayout(this);
         root.setBackgroundColor(Color.BLACK);
 
         web = new WebView(this);
@@ -68,6 +70,30 @@ public class MainActivity extends Activity {
 
         // Cookie 持久化：若后端在首次访问时用 query 参数鉴权并种 cookie，App 内导航需保留
         CookieManager.getInstance().setAcceptCookie(true);
+
+        // JS 桥接：网页切换主题时同步状态栏/导航栏颜色，实现沉浸式
+        web.addJavascriptInterface(new Object() {
+            @JavascriptInterface
+            public void setTheme(String theme) {
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        boolean light = "light".equals(theme);
+                        int bar = light ? Color.parseColor("#f5f5f7") : Color.BLACK;
+                        getWindow().setStatusBarColor(bar);
+                        getWindow().setNavigationBarColor(bar);
+                        // 浅色状态栏配深色图标（Android 6+）
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            android.view.View decor = getWindow().getDecorView();
+                            int flags = decor.getSystemUiVisibility();
+                            if (light) flags |= android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                            else flags &= ~android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                            decor.setSystemUiVisibility(flags);
+                        }
+                        root.setBackgroundColor(light ? Color.parseColor("#f5f5f7") : Color.BLACK);
+                    }
+                });
+            }
+        }, "QuantDeskBridge");
 
         web.setWebViewClient(new WebViewClient() {
             @Override
