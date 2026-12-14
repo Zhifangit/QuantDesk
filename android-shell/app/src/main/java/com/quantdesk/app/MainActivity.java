@@ -36,6 +36,9 @@ public class MainActivity extends Activity {
     private static final String PREF = "quantdesk_shell";
     private static final String KEY_URL = "backend_url";
     private static final String DEFAULT_HINT = "https://your-domain.example/?sharecode=YOUR_CODE";
+    // 状态栏/顶栏统一色：与网页 --surface-card-white 对齐（浅#ffffff/深#171717），避免割裂
+    private static final int BAR_LIGHT = Color.parseColor("#ffffff");
+    private static final int BAR_DARK = Color.parseColor("#171717");
 
     private WebView web;
     private SharedPreferences prefs;
@@ -45,13 +48,13 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         if (getActionBar() != null) getActionBar().hide();
-        getWindow().setStatusBarColor(Color.BLACK);
-        getWindow().setNavigationBarColor(Color.BLACK);
+        getWindow().setStatusBarColor(BAR_DARK);
+        getWindow().setNavigationBarColor(BAR_DARK);
         getWindow().setBackgroundDrawableResource(android.R.color.black);
         prefs = getSharedPreferences(PREF, Context.MODE_PRIVATE);
 
         final RelativeLayout root = new RelativeLayout(this);
-        root.setBackgroundColor(Color.BLACK);
+        root.setBackgroundColor(BAR_DARK);
 
         web = new WebView(this);
         WebSettings s = web.getSettings();
@@ -78,7 +81,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
                         boolean light = "light".equals(theme);
-                        int bar = light ? Color.parseColor("#f5f5f7") : Color.BLACK;
+                        int bar = light ? BAR_LIGHT : BAR_DARK;
                         getWindow().setStatusBarColor(bar);
                         getWindow().setNavigationBarColor(bar);
                         // 浅色状态栏配深色图标（Android 6+）
@@ -89,7 +92,7 @@ public class MainActivity extends Activity {
                             else flags &= ~android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
                             decor.setSystemUiVisibility(flags);
                         }
-                        root.setBackgroundColor(light ? Color.parseColor("#f5f5f7") : Color.BLACK);
+                        root.setBackgroundColor(light ? BAR_LIGHT : BAR_DARK);
                     }
                 });
             }
