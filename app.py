@@ -85,8 +85,12 @@ def _log(msg):
         pass
 
 
-# 首次启动种入的自选股。分发版留空：不预设任何个人标的，由使用者在设置页自行添加。
-DEFAULT_WATCH = []
+DEFAULT_WATCH = [
+    ('603893', '瑞芯微', 'stock'), ('603236', '移远通信', 'stock'),
+    ('603667', '五洲新春', 'stock'), ('603019', '中科曙光', 'stock'),
+    ('600036', '招商银行', 'stock'), ('000938', '紫光股份', 'stock'),
+    ('000977', '浪潮信息', 'stock'), ('588710', '科创半导体设备ETF', 'etf'),
+]
 
 
 # ---------------- 因子服务（实现见 factors.py，v2 抽出来供 app/screener 共用） ----------------
@@ -693,7 +697,7 @@ async def lifespan(app):
         if cnt == 0:
             for code, name, cat in DEFAULT_WATCH:
                 qdb.add_code(db, code, name, cat)
-            _log('首次启动：自选池为空，可在「设置 → 自选池」添加标的')
+            _log('首次启动：种入默认自选 8 只')
         _log(f'QuantDesk {engine.VERSION} 就绪：手动跑批（盘前/盘后各点一次，无自动调度）')
     finally:
         db.close()
@@ -721,6 +725,15 @@ def index():
     html = open(p, encoding='utf-8').read()
     html = html.replace('__V__', _asset_ver())
     return Response(html, media_type='text/html', headers={'Cache-Control': 'no-cache'})
+
+
+@app.get('/sw.js')
+def service_worker():
+    # Service Worker 必须托管在根作用域才能控制整站导航/API。
+    p = os.path.join(BASE, 'static', 'apple', 'sw.js')
+    js = open(p, encoding='utf-8').read()
+    return Response(js, media_type='application/javascript',
+                    headers={'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/'})
 
 
 def _asset_ver():
@@ -1077,8 +1090,10 @@ def auction_api(refresh: int = 0):
                    window_ok=auction_mod.in_window(), window_msg=auction_mod.window_msg(),
                    now=datetime.datetime.now().strftime('%H:%M'))
     if out.get('rows') and all(r.get('verdict') != '异常' for r in out['rows']):
-        if out.get('window_ok'):
-            _cache_put('auction', out)      # v3：非交易窗口不缓存，避免隔夜结果当盘中依据
+        # v7：拿到有效数据就缓存。_cache_get 按日期校验，隔夜自动失效，
+        # 不会把隔夜结果当盘中依据；但非竞价时段刷新后切走再回来仍能看到当天快照。
+        # window_ok / window_msg 在读取缓存时会按当前时刻重算，提示是否竞价时段。
+        _cache_put('auction', out)
     return JSONResponse(dict(out, cached=True))
 
 
@@ -1111,9 +1126,10 @@ def reassess_api(refresh: int = 0):
         _attach_stock_meta(db, rep.get('rows') or [])
     rep['window_ok'] = reassess_mod.in_window()
     rep['window_msg'] = reassess_mod.window_msg()
-    if rep.get('rows') and not rep.get('err'):      # v2.1：异常结果不落缓存，避免当天一直显示异常
-        if rep.get('window_ok'):
-            _cache_put('reassess', rep)     # v3：同上
+    if rep.get('rows') and not rep.get('err'):      # 异常结果不落缓存，避免当天一直显示异常
+        # v7：拿到有效评估就缓存。_cache_get 按日期校验，隔夜自动失效；
+        # window_ok / window_msg 读取时按当前时刻重算，非时段会提示仅供参考。
+        _cache_put('reassess', rep)
     return JSONResponse(dict(rep, cached=True))
 
 

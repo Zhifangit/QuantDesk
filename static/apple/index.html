@@ -4,6 +4,14 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>QuantDesk</title>
+<link rel="manifest" href="/static/apple/manifest.webmanifest?v=__V__">
+<meta name="theme-color" content="#000000">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="QuantDesk">
+<link rel="apple-touch-icon" href="/static/apple/icon-192.png?v=__V__">
+<link rel="icon" href="/static/apple/icon-192.png?v=__V__">
 <link rel="stylesheet" href="/static/apple/style.css?v=__V__">
 <script src="/static/echarts.min.js"></script>
 <script>if(!window.echarts)document.write('<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"><\/script>')</script>
@@ -29,6 +37,12 @@
   <button type="button" id="zoomlabel" onclick="qdZoom.reset()" aria-label="恢复 100%">100%</button>
   <button type="button" onclick="qdZoom.in()" aria-label="放大">＋</button>
 </div>
+<div class="installbar" id="installbar" hidden>
+  <img class="ib-ico" src="/static/apple/icon-192.png?v=__V__" alt="">
+  <div class="ib-txt">安装 QuantDesk 到主屏幕<small>全屏启动 · 像 App 一样用</small></div>
+  <button class="ib-go" type="button" id="ib-go">安装</button>
+  <button class="ib-x" type="button" id="ib-x" aria-label="关闭">✕</button>
+</div>
 <script src="/static/apple/core.js?v=__V__"></script>
 <script src="/static/apple/dash.js?v=__V__"></script>
 <script src="/static/apple/board.js?v=__V__"></script>
@@ -43,5 +57,40 @@
 <script src="/static/apple/detail.js?v=__V__"></script>
 <script src="/static/apple/boot.js?v=__V__"></script>
 <script src="/static/apple/zoom.js?v=__V__"></script>
+<script>
+/* PWA：注册 Service Worker。每 30 分钟检查更新；页面首次加载无需用户干预。 */
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('/sw.js').catch(function () { /* 网关/证书异常静默降级 */ });
+    setInterval(function () {
+      navigator.serviceWorker.getRegistration().then(function (r) { if (r) r.update(); });
+    }, 30 * 60 * 1000);
+  });
+}
+/* 安卓/Chrome 安装入口：捕获 beforeinstallprompt，显示自定义横幅；关闭后 7 天不再提示 */
+(function () {
+  var deferred = null, bar = document.getElementById('installbar');
+  if (!bar) return;
+  var dismissed = localStorage.getItem('qd_install_dismiss');
+  if (dismissed && (Date.now() - Number(dismissed)) < 7 * 864e5) return;
+  window.addEventListener('beforeinstallprompt', function (e) {
+    e.preventDefault(); deferred = e;
+    bar.hidden = false;
+    requestAnimationFrame(function () { bar.classList.add('on'); });
+  });
+  window.addEventListener('appinstalled', function () {
+    bar.classList.remove('on'); bar.hidden = true; deferred = null;
+  });
+  document.getElementById('ib-go').onclick = function () {
+    if (!deferred) return;
+    deferred.prompt();
+    deferred.userChoice.then(function () { bar.classList.remove('on'); bar.hidden = true; deferred = null; });
+  };
+  document.getElementById('ib-x').onclick = function () {
+    bar.classList.remove('on'); bar.hidden = true;
+    localStorage.setItem('qd_install_dismiss', String(Date.now()));
+  };
+})();
+</script>
 </body>
 </html>
