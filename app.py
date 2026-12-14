@@ -28,6 +28,7 @@ import ledger as ledger_mod
 import auction as auction_mod
 import reassess as reassess_mod
 import signals
+import divergence as divergence_mod
 
 # ---------------- 日志 ----------------
 os.makedirs(os.path.join(BASE, 'data'), exist_ok=True)
@@ -1029,6 +1030,24 @@ def overview():
             last_run=STATE['last_run'], log=STATE['log'][-30:],
             latest_trade_date=lt, data_quality=dq, risk_notice=notice,
             engine_version=engine.VERSION))
+
+
+@app.get('/api/divergence')
+def divergence_api(codes: str = ''):
+    """价量背离 7 因子只读诊断（不进评分/不改档位/不创设买点）。
+    codes: 逗号分隔的 6 位代码；留空则用默认标的集（自选∪筛选榜）。"""
+    want = [c.strip() for c in codes.split(',') if c.strip().isdigit() and len(c.strip()) == 6] if codes else []
+    try:
+        with qdb.db_ctx() as db:
+            # 始终用默认标的集算横截面分位（小样本 rank 会退化成 0），再按需过滤返回
+            res = divergence_mod.compute(db, codes=None)
+        if want:
+            wset = set(want)
+            res['rows'] = [r for r in res['rows'] if r['code'] in wset]
+            res['filtered'] = True
+        return JSONResponse(res)
+    except Exception as e:
+        return JSONResponse(dict(date='', universe=0, rows=[], err=str(e)[:200], version=divergence_mod.VERSION))
 
 
 @app.get('/api/kline/{code}')
