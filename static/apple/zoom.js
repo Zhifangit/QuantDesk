@@ -35,6 +35,7 @@
     var before = z;
     var next = clamp(v);
     if (Math.abs(next - before) < 0.001) return;
+    flashBar();
     if (anchor && window.scrollY > 0) {
       var cx = window.innerWidth / 2, cy = window.innerHeight / 2;
       var dx = (window.scrollX + cx) / before;
@@ -51,6 +52,16 @@
     if (typeof window.dispatchEvent === 'function') {
       try { window.dispatchEvent(new Event('resize')); } catch (e) {}
     }
+  }
+
+  /* 浮层默认隐藏：仅缩放动作时短暂浮现，避免常驻右下角影响观感 */
+  var barTimer = null;
+  function flashBar() {
+    var bar = document.getElementById('zoombar');
+    if (!bar) return;
+    bar.hidden = false;
+    if (barTimer) clearTimeout(barTimer);
+    barTimer = setTimeout(function () { bar.hidden = true; }, 1800);
   }
 
   var d0 = 0, z0 = 1;
@@ -93,10 +104,7 @@
 
   function boot() {
     paint();
-    /* 触屏设备才显示浮层按钮（桌面有 Ctrl+滚轮） */
-    var coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
-    var bar = document.getElementById('zoombar');
-    if (bar && coarse) bar.hidden = false;
+    /* 浮层默认隐藏（index.html 里 hidden），不再因触屏常驻；缩放时由 flashBar 短暂显示 */
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();
