@@ -63,22 +63,22 @@ def _build_features(c):
     return f
 
 
-def _gates_ok(c, thr_full_score, temp=None):
-    """盘后闸门：统一口径 engine.full_gates（分数/机器档位/大盘/过热）。
+def _gates_ok(c, thr_full_score, temp=None, zbr=None):
+    """盘后闸门：统一口径 engine.full_gates（分数/三共振档位/大盘/风险项/regime）。
     features 取不到时按空 dict 处理，缺项自然不达标（保守）。"""
-    return engine.full_gates(_build_features(c), thr_full_score, temp=temp)
+    return engine.full_gates(_build_features(c), thr_full_score, temp=temp, zbr=zbr)
 
 
 def _map_signals(r):
     """signals.price_verdict 结果 → 竞价词表：zone_full→出手；
-    zone_light / over_buy追强（轻仓尝试）→谨慎出手；chase_abort（超最高容忍价）→观望；
+    zone_light / zone_weak（轻仓尝试）→谨慎出手；chase_abort/over_buy（超价不追）→观望；
     其余→观望。"""
     tag = r['tag']
     if tag == 'zone_full':
         return '出手'
-    if tag == 'zone_light' or (tag == 'over_buy' and r['verdict'] == '轻仓尝试'):
+    if tag in ('zone_light', 'zone_weak'):
         return '谨慎出手'
-    if tag == 'chase_abort':
+    if tag in ('chase_abort', 'over_buy'):
         return '观望'
     return '观望'
 
@@ -86,18 +86,18 @@ def _map_signals(r):
 def auction_verdict(gap, in_zone, over_buy, vr, thr_lo, thr_hi, thr_vol):
     """竞价判定薄封装（旧签名兼容，便于测试）：内部走 signals.price_verdict。
 
-    用代表性买区 [100,101)、止损 90、止盈 110、满仓档合成价格场景，
+    v4.0 反转口径：用代表性买区 [100,101)、止损 90、止盈 110、满仓档合成价格场景，
     结果映射回旧词表/旧 tag：zone_full→出手(in_zone)；zone_light→谨慎出手(in_zone)；
-    over_buy追强→谨慎出手(over_buy_vol)，否则观望(over_buy_novol)；
-    gap>=thr_hi→观望(gap_hi)；区下/平开→观望(flat/low)。旧 gap_ok 分支不可达，已删除。
+    越买区上沿（反转不追高）→观望(over_buy_novol)；
+    gap>=thr_hi→观望(gap_hi)；区下/平开→观望(flat/low)。
     """
     if gap >= thr_hi:
         return '观望', 'gap_hi'
     lo, hi, sl, tp1 = 100.0, 101.0, 90.0, 110.0
     if in_zone:
-        px, pct = 100.5, 1.0            # 区内上半部+上涨 → strong，量能定 full/light
+        px, pct = 100.2, -0.5          # v4：区内下半部(zp<=0.5) → 赔率占优；量能决定 full/light
     elif over_buy:
-        px, pct = hi + 0.5, max(gap, 0.1)   # 越沿追强：只看 vr>=vr_strong(=thr_vol)
+        px, pct = hi + 0.5, max(gap, 0.1)   # 越沿：v4 不追高 → 观望
     else:
         px, pct = lo - 0.5, gap         # 区下/平开低开 → 观望
     r = signals.price_verdict('满仓猛干', px, lo, hi, sl, tp1,
@@ -105,9 +105,7 @@ def auction_verdict(gap, in_zone, over_buy, vr, thr_lo, thr_hi, thr_vol):
                               gates_ok=True, is_holding=False)
     tag = r['tag']
     verdict = _map_signals(r)      # 词表映射统一走 _map_signals，不再双写
-    if tag == 'zone_full':
-        return verdict, 'in_zone'
-    if tag == 'zone_light':
+    if tag in ('zone_full', 'zone_light', 'zone_weak'):
         return verdict, 'in_zone'
     if tag == 'over_buy':
         return verdict, ('over_buy_vol' if r['verdict'] == '轻仓尝试' else 'over_buy_novol')
@@ -140,13 +138,16 @@ def _tencent_open(codes):
 def check_auction(db):
     try:
         import market_temp as _mt
-        _temp = _mt.compute(db).get('score')
+        _mv = _mt.compute(db)
+        _temp = _mv.get('score')
+        _zbr = _mv.get('zbr')
     except Exception:
-        _temp = None
+        _temp, _zbr = None, None
     """对 自选(全档位)+最新筛选的满仓/轻仓标的做竞价检查。返回 (rows, sentiment)
 
     对象范围：自选池的票无论结论档位都进竞价检查；筛选榜标的只取满仓/轻仓。
     自选但无结论的票跳过。判定统一走 signals.price_verdict。
+    v4.0：温度闸改为 regime（temp≥55 且 zbr≥23.9）；不通过则盘中口径只降满仓（出手→谨慎出手）。
     """
     import engine as _engine
     conclusions = qdb.latest_conclusions(db, engine_version=_engine.VERSION)
@@ -183,6 +184,9 @@ def check_auction(db):
     thr_hi = qdb.get_number(db, 'auction_open_hi', 7.0)
     thr_vol = qdb.get_number(db, 'auction_vol_ratio', 1.0) / 100.0   # 竞价额/前日全天额 门槛
     thr_full_score = qdb.get_number(db, 'thr_full_score')
+    thr_full_rr = qdb.get_number(db, 'thr_full_rr')
+    _tmin = qdb.get_number(db, 'regime_temp_min', engine.REGIME_TEMP_MIN)
+    _zmin = qdb.get_number(db, 'regime_zbr_min', engine.REGIME_ZBR_MIN)
     results = []
     import ledger as _led
     for c in hot:
@@ -225,30 +229,48 @@ def check_auction(db):
             vol_note = '非竞价时段·量能不可用'
         key = '⭐' if c['level'] == '满仓猛干' else ''
         over_buy = bool(c['buy_hi'] and px >= c['buy_hi'])
-        gates_ok = _gates_ok(c, thr_full_score, temp=_temp)
-        # 过热统一口径（与盘中重估/重筛一致）：过热股不得给买入档
-        _over, _over_reasons = engine.is_overheat(_build_features(c))
+        _cfeat = _build_features(c)
+        # v4：把 regime 注入特征（旧结论的 features 里没有），is_overheat/full_gates 才能判环境项
+        if _temp is not None:
+            _cfeat.setdefault('market_temp', _temp)
+        if _zbr is not None:
+            _cfeat.setdefault('zbr', _zbr)
+        _cfeat['regime_temp_min'] = _tmin
+        _cfeat['regime_zbr_min'] = _zmin
+        gates_ok = engine.full_gates(_cfeat, thr_full_score, temp=_temp, zbr=_zbr,
+                                     temp_min=_tmin, zbr_min=_zmin)
+        # 风险/过热统一口径（与盘中重估/重筛一致）：风险项命中则不给买入档
+        _over, _over_reasons = engine.is_overheat(_cfeat)
         _over_down = False
+        _reg_down = False
         if not valid:
             verdict, tag, r = '非竞价时段', 'no_window', None
         elif gap >= thr_hi:
             verdict, tag, r = '观望', 'gap_hi', None
         else:
+            z_ = c.get('buy_lo'), c.get('buy_hi'), c.get('sl'), c.get('tp1')
+            rr_now = ((z_[3] - px) / (px - z_[2])) if (z_[3] and z_[2] and px > z_[2]) else None
             r = signals.price_verdict(c['level'], px, c['buy_lo'], c['buy_hi'],
                                       c['sl'], c.get('tp1'), pct=gap, vr=vr,
                                       vr_ok=thr_vol, vr_strong=thr_vol * 1.5,
                                       gates_ok=gates_ok, is_holding=False,
+                                      rr=rr_now, thr_full_rr=thr_full_rr, cur_level=c['level'],
                                       max_chase_px=engine.max_chase_px(c['buy_hi']),
-                                      cur_level=c['level'], overheat=_over)
+                                      overheat=_over)
             tag = r['tag']
             verdict = _map_signals(r)
-            # 过热降档：映射后仍是买入档 → 观望，原因保留进 note
+            # 风险项降档：映射后仍是买入档 → 观望，原因保留进 note
             if _over and verdict in ('出手', '谨慎出手'):
                 verdict = '观望'
                 _over_down = True
-            # 温度闸门（盘中口径）：情绪只到收盘才更新，昨日数据只用于“不给重仓”
-            if _temp is not None and _temp < 50 and verdict == '出手':
+            # v4 regime 闸（盘中口径）：temp<55 或 zbr<23.9 → 昨日情绪不支持，满仓档降为谨慎出手
+            _reg_bad = (_temp is None or _zbr is None
+                        or _temp < _tmin or _zbr < _zmin)
+            if _reg_bad and verdict == '出手':
                 verdict = '谨慎出手'
+                _reg_down = True
+            else:
+                _reg_down = False
             # 实时大盘修正：今天开盘就弱 → 不给重仓/不出手
             if _idx is not None:
                 if _idx <= -1.5 and verdict in ('出手', '谨慎出手'):
@@ -268,7 +290,10 @@ def check_auction(db):
                         if over_buy else '')
             note = (f'{head}{over_txt}；' + '；'.join(r['reasons']) + f' {vol_note}')
             if _over_down:
-                note += f'；过热降档（{"、".join(_over_reasons)}）'
+                note += f'；风险降档（{"、".join(_over_reasons)}）'
+            if _reg_down:
+                note += (f'；regime不通过（温度{_temp if _temp is not None else "?"}'
+                         f'/炸板率{_zbr if _zbr is not None else "?"}）→ 满仓降为谨慎')
         row['verdict'] = verdict
         row['note'] = note
         row.update(auction_px=px, gap_pct=round(gap, 2), over_buy=int(over_buy),

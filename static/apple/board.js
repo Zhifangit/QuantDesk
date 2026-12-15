@@ -51,6 +51,10 @@ PAGES.board = async function (app) {
   const pendingCnt = mine.filter(c => c._pending).length;
   html += sec('我的自选', `<span class="hint">${mine.length}只 · 按池顺序${pendingCnt ? ` · ${pendingCnt}只待分析` : ''}${dtOf(mine) ? ' · 结论日 ' + esc(dtOf(mine.filter(c => !c._pending))) : ''}</span>`, tbl(COLS, mine.map(c => rowOf(c, false))));
   html += sec('筛选标的', `<span class="hint">${picked.length}只 · 按原始分排序 · 结论日 ${esc(picked[0] && picked[0].date || '')}</span>`, tbl(COLS, picked.map(c => rowOf(c, true))));
+  // v4.1 审计补丁：当前引擎的其它结论（预备池/持仓）也要在看板可见，否则主榜为空时只看到自选，容易误以为“没跑出股”。
+  const pickedCodes = new Set(picked.map(c => c.code));
+  const restConcls = concls.filter(c => !wlSet.has(c.code) && !pickedCodes.has(c.code));
+  if (restConcls.length) html += sec('其它当前结论 · 预备池/持仓', `<span class="hint">${restConcls.length}只 · 当前引擎 v${esc(o.engine_version || '')} · 全部结论仍以“四色”为准</span>`, tbl(COLS, restConcls.map(c => rowOf(c, true))));
   if ((o.log || []).length || o.running) html += `<details class="disclose" ${o.running ? 'open' : ''}><summary>跑批日志${o.running ? ' · 实时刷新中' : ''}</summary><div class="logbox" id="runlog-box">${esc((o.log || []).join('\n'))}</div></details>`;
   app.innerHTML = html;
   if (o.running) startLogPoll(); else stopLogPoll();

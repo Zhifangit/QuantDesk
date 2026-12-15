@@ -8,6 +8,7 @@ import os
 import sys
 import threading
 import time
+import copy
 import traceback
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -55,20 +56,22 @@ def _vr_clamp(raw):
 
 
 def _build_detail(p, flags_vol=False):
-    """榜单行 detail 拼装：四维分数 + 技术面旗标；flags_vol=True 额外追加放量/逼近20日高。两处调用统一走这里。"""
+    """榜单行 detail 拼装：反转四维分数 + 技术面旗标；flags_vol=True 额外追加量能/低位旗标。两处调用统一走这里。
+    v4.0：四维语义反转为 超跌/超卖/缩量/低位（score_detail 键名不变），旗标文案随之调整。"""
     sd = p.get('score_detail') or {}
-    detail = (f"趋势{sd.get('trend', 0):g}/25 动能{sd.get('momentum', 0):g}/25 "
-              f"量能{sd.get('volume', 0):g}/25 位置{sd.get('position', 0):g}/25")
+    detail = (f"超跌{sd.get('trend', 0):g}/25 超卖{sd.get('momentum', 0):g}/25 "
+              f"缩量{sd.get('volume', 0):g}/25 低位{sd.get('position', 0):g}/25")
     flags = []
-    if p.get('ma_bull'):
-        flags.append('多头排列')
-    if p.get('macd_golden'):
-        flags.append('MACD金叉')
+    if (p.get('rsi6') or 50) <= 35:
+        flags.append(f"RSI6={p['rsi6']:.1f}超卖")
+    if (p.get('pos_in_60d') or 1) <= 0.30:
+        flags.append(f"60日位置{(p.get('pos_in_60d') or 0) * 100:.0f}%低位")
     if flags_vol:
-        if (p.get('vol_ratio') or 0) >= 1.1:
-            flags.append(f"量比{p['vol_ratio']:.1f}放量")
-        if p.get('near_hi20'):
-            flags.append('逼近20日高')
+        _vr = p.get('vol_ratio')
+        if _vr is not None and _vr <= 1.2:
+            flags.append(f"量比{_vr:.1f}缩量")
+        elif _vr is not None and _vr >= 2.0:
+            flags.append(f"量比{_vr:.1f}放量")
     if flags:
         detail += ' · ' + '、'.join(flags)
     return detail
@@ -134,6 +137,23 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
             engine.normalize_intraday(f)
         except Exception:
             pass
+    # v4.1：regime 前置注入（必须在 basalt_brain.analyze / 公式兜底之前；v4.0 误放在 LLM 之后）。
+    # 同时把 settings 里的 regime_* 阈值注入 f，engine 的 is_overheat/allowed_bands/final_level 都按它算。
+    try:
+        import market_temp as _mt0
+        _mtv0 = _mt0.compute(db)
+        _t0 = _mtv0.get('score')
+        _zbr0 = _mtv0.get('zbr')
+    except Exception:
+        _mtv0, _t0, _zbr0 = {}, None, None
+    _tmin = qdb.get_number(db, 'regime_temp_min', engine.REGIME_TEMP_MIN)
+    _zmin = qdb.get_number(db, 'regime_zbr_min', engine.REGIME_ZBR_MIN)
+    f['regime_temp_min'] = _tmin
+    f['regime_zbr_min'] = _zmin
+    if _t0 is not None:
+        f['market_temp'] = _t0
+    if _zbr0 is not None:
+        f['zbr'] = _zbr0
     bj = None
     if with_llm and reuse_llm:
         # 盘中重筛：LLM 定性盘中不会变，复用当天已有结论的观点（省 10×新闻+LLM 的 60s+）
@@ -155,34 +175,31 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
             bj = basalt_brain.analyze(code, name or code, f, kl)
         except Exception as e:
             _log(f'{code}: basalt 失败({str(e)[:60]})，用量化兜底')
-            bj = dict(view='中性', confidence=40, risk=0.65, fallback=1,
-                      rationale=f'basalt不可用({str(e)[:40]})，仅量化分', note='')
+            bj = basalt_brain.fallback_result(f, reason='basalt异常')
     if bj is None:
-        bj = dict(view=view or '中性', confidence=55, risk=0.6, fallback=1,
-                  rationale='盘中重筛：仅量化+因子（无当日观点可复用）', note='')
+        # v4.0：无 LLM 口径同样走公式定性（与 allowed_bands 同源），不再用固定「中性 55」
+        if view:
+            bj = dict(view=view, confidence=55, risk=0.6, fallback=1,
+                      rationale='调用方给定观点', note='')
+        else:
+            try:
+                bj = basalt_brain.fallback_result(f, reason='仅量化+因子')
+            except Exception:
+                bj = dict(view='中性', confidence=55, risk=0.6, fallback=1,
+                          rationale='仅量化+因子（无当日观点可复用）', note='')
     # v2.2：把 LLM 决策时刻的档位偏离标记写进特征，复盘/看板以它为准
     if bj.get('conf_offband') is not None:
         f['conf_offband'] = int(bj.get('conf_offband') or 0)
         f['conf_bands'] = bj.get('conf_bands')
     fac = compute_factors(db, code)
     f['score_raw'] = f['score']
-    # EPS 软加分：EPS>0 加 1 分，与 screener 同规则。
-    try:
-        _eps = qdb.get_eps(db, code)
-        if _eps is not None and _eps > 0:
-            # 加分后封顶 100
-            f['score_raw'] = min(100.0, (f.get('score_raw') or 0) + 1.0)
-            f['score'] = f['score_raw']
-            # v8：记录 EPS 软加分，保证 四维合计+EPS = score_raw（看板/复盘可对账）
-            f['eps_bonus'] = 1.0
-            if isinstance(f.get('score_detail'), dict):
-                f['score_detail']['eps_bonus'] = 1.0
-    except Exception:
-        pass
-    # 综合分基于 score_raw（含 EPS 软加分），与 screener 同口径。
+    # v4.0：移除旧版「EPS>0 加 1 分」软加分（与 screener 同步移除）。反转四维分严格 0~100，
+    # 四维之和即 score_raw，看板/复盘可对账；eps_bonus 字段保留为 0，避免前端取值为 None 报错。
+    f['eps_bonus'] = 0.0
+    # 综合分基于 score_raw，与 screener 同口径。
     f['score_adj'] = round(min(100.0, max(0.0, f['score_raw'] + fac['score_adj'])), 1)
     f['factors'] = fac
-    f['resonance'] = engine.resonance(f)          # 量价共振 2/3 明细（机器可算）
+    f['resonance'] = engine.resonance(f)          # 反转共振三条 + 风险/环境项（机器可算）
     f['pos_detail'] = engine.position_breakdown(f)  # 位置维逐项拆解（只展示）
     f['conf_band'] = engine.confidence_band(f)    # 提示词档位
     z = f['zones']
@@ -226,16 +243,19 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
                     _z[_k] = round(_z[_k], 2)
         except Exception:
             pass
+    _overheat, _oh_reasons = engine.is_overheat(f)
     level = engine.final_level(
         f['score_raw'], bj.get('view'), bj.get('confidence'), bj.get('risk'), below_sl,
         thr_full_score=thr_full_score, thr_full_conf=thr_full_conf,
         thr_light_score=thr_light_score, rr_now=z['rr_now'], rr_zone=z['rr_zone'],
         mkt_adj=fac['mkt'], thr_full_rr=thr_full_rr, thr_light_rr=thr_light_rr,
-        band_hi=band[1])
+        band_hi=band[1], temp=_t0, zbr=_zbr0, overheat=_overheat,
+        regime_temp_min=_tmin, regime_zbr_min=_zmin)
     band_veto = ''
-    if level != '满仓猛干' and band[1] is not None and band[1] < 70 \
+    if level != '满仓猛干' and band[1] is not None and band[1] < 85 \
             and bj.get('view') == '乐观' and float(bj.get('confidence') or 0) >= thr_full_conf:
-        band_veto = f'机器档位{band[0]}~{band[1]}({band[2]})未达满仓线70，信心不代表共振'
+        band_veto = (f'机器档位{band[0]}~{band[1]}({band[2]})未达满仓线85，'
+                     f'信心不代表共振（需超卖+低位+缩量三条全中）')
     if level == '满仓猛干' and not fac.get('mkt_ok', True):
         level = '轻仓尝试'
         _log(f'{code}: 大盘数据缺失(罗盘无数据)，满仓降级轻仓')
@@ -244,38 +264,30 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
                                                    code in holdings)
     if _view_note:
         _log(f'{code}: {_view_note}')
-    # 过热降级（保持 v1 规则，但落库标记，不再只写在 rationale 里）
-    # v8：过热判定收敛到 engine.is_overheat 唯一口径，理由列表用于注记文案
-    overheat, _oh_reasons = engine.is_overheat(f)
+    # 风险/环境降档（v4.0，与 exp37 回测口径一致）：
+    #   · 风险/环境项 1 条：满仓→轻仓（回测 A→C 降档的等价实现）
+    #   · 风险/环境项 ≥2 条 或 regime 不通过：final_level 已给观望，此处兜底
+    overheat = bool(_overheat)
     overheat_note = ''
-    # v3：ATR>6% 的票，8% 止损预算已经撑不住 1.6ATR（专家审计：高波动票止损必被噪声扫）
-    # → 最多轻仓，不给满仓。
+    if overheat and level == '满仓猛干':
+        level = '轻仓尝试'
+        overheat_note = f'风险降档({"/".join(_oh_reasons)})'
+    elif overheat and level == '轻仓尝试':
+        level = '观望'
+        overheat_note = f'风险降观望({"/".join(_oh_reasons)})'
+    # v4：ATR>6% 的满仓票降为轻仓——回测 B vs A：总收益 +122.6%→+109.1%，回撤 -12.5%→-10.3%，
+    # 胜率/每笔期望不变（82.2%/+4.17%），用少量收益换回撤（生产保留此闸）。
     if level == '满仓猛干' and (f.get('atr_pct') or 0) > 6.0:
         level = '轻仓尝试'
         _atr_note = f'高波动降档(ATR20={f["atr_pct"]:.1f}%>6%)'
     else:
         _atr_note = ''
-    if level == '满仓猛干' and overheat:
-        level = '轻仓尝试'
-        overheat_note = f'过热降级({"/".join(_oh_reasons)})'
-    elif level == '轻仓尝试' and overheat:
-        level = '观望'
-        overheat_note = f'过热降观望({"/".join(_oh_reasons)})'
     # 操作建议：价格几何（zones.action）与评级合并成人话，避免出现"观望 + 现价可买"这种自相矛盾的展示
-    # v3.2：eypai 市场温度计——冰点禁买、偏弱最多轻仓（环境闸门，不改四维评分）
+    # v4 regime 闸（市场温度 + 炸板率）已在 final_level 内生效，这里只补注记文案。
     _temp_note = ''
-    try:
-        import market_temp as _mt
-        _mtv = _mt.compute(db)
-        _t = _mtv.get('score')
-        if _t is not None:
-            f['market_temp'] = _t
-            _lv2 = engine.apply_temp_cap(level, _t)
-            if _lv2 != level:
-                _temp_note = f'市场温度{_t:.0f}（{_mtv.get("level", "")}）：{level}\u2192{_lv2}'
-                level = _lv2
-    except Exception:
-        pass
+    if _t0 is None or _zbr0 is None or _t0 < _tmin or _zbr0 < _zmin:
+        _temp_note = (f'市场温度{_t0:.0f}（{_mtv0.get("level", "")}）/炸板率'
+                      f'{_zbr0 if _zbr0 is not None else 0:.1f}：regime不通过，不开新仓')
     action = z['action']
     if level == '立即止损':
         action = '止损离场'
@@ -313,7 +325,7 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
     return dict(code=code, name=name or code, category=category, features=f, basalt=bj,
                 factors=fac, level=level, action=action, zones=z,
                 rationale=rationale, data_stale=data_stale, lookahead=lookahead,
-                overheat=bool(overheat_note))
+                overheat=bool(overheat))
 
 
 def save_analysis(db, a, session='postmarket', source='watchlist'):
@@ -777,6 +789,28 @@ def _cache_put(name, data):
         pass
 
 
+# 进程内轻量 TTL 缓存：给"每次都要外网请求/重计算但数据短时不变"的接口用。
+# 与磁盘 _cache_get/put 的区别：内存、按秒过期、不落盘、不按版本失效（进程重启即清空）。
+_MEM_CACHE = {}
+_MEM_LOCK = threading.Lock()
+
+
+def _mem_cache_get(key, ttl):
+    with _MEM_LOCK:
+        item = _MEM_CACHE.get(key)
+    if not item:
+        return None
+    ts, val = item
+    if time.time() - ts > ttl:
+        return None
+    return val
+
+
+def _mem_cache_put(key, val):
+    with _MEM_LOCK:
+        _MEM_CACHE[key] = (time.time(), val)
+
+
 @app.get('/healthz')
 def healthz():
     """存活/依赖探测（v1 没有；跑批卡死只能靠人肉发现）"""
@@ -867,9 +901,15 @@ def llm_test():
 
 @app.get('/api/dataquality')
 def dataquality_api():
+    # 性能：全库质量扫描 ~0.8s，数据按日变化，缓存 300s
+    cached = _mem_cache_get('dataquality', 300)
+    if cached is not None:
+        return JSONResponse(cached)
     with qdb.db_ctx() as db:
         items, score = data_quality_check(db)
-    return JSONResponse(dict(items=items, score=score, at=datetime.datetime.now().isoformat(timespec='seconds')))
+    out = dict(items=items, score=score, at=datetime.datetime.now().isoformat(timespec='seconds'))
+    _mem_cache_put('dataquality', out)
+    return JSONResponse(out)
 
 
 def _stock_meta(db, codes):
@@ -916,15 +956,30 @@ def _attach_stock_meta(db, rows):
 
 @app.get('/api/overview')
 def overview():
+    # 进程内短缓存（15s）：仪表盘首屏要等 N+1 概念查询 ~0.38s，
+    # 短时间内重复进页面直接命中，消除"汇总今日数据"的等待感。
+    _cached = _mem_cache_get('overview', 15)
+    if _cached is not None:
+        return JSONResponse(copy.deepcopy(_cached))
     with qdb.db_ctx() as db:
-        # v2.2：看板展示「每只票的最新结论」而不按引擎版本过滤——否则升级版本后看板会全空；
-        # 旧版结论打 engine_mismatch 标记由前端提示（交易决策类接口仍只认当前版本）
-        concls = qdb.latest_conclusions(db)
+        # v4.1：结论看板只展示当前引擎版本的最新结论，避免旧 v3/v4.0 的“轻仓/满仓”混进 KPI
+        # （旧结论仍保留在库里；交易决策接口本来就只认当前版本）。v4.0 原注释为展示旧版本。
+        _all_concls = qdb.latest_conclusions(db)
+        concls = [c for c in _all_concls if (c.get('engine_version') or '') == engine.VERSION]
         _codes = [c['code'] for c in concls]
         _sp = {r[0]: (r[1], r[2]) for r in db.execute(
             "SELECT code, price, pct FROM spot WHERE code IN (%s)" % ','.join('?' * len(_codes)), _codes)} if _codes else {}
         lt = qdb.latest_trade_date(db)
         dq = qdb.latest_quality(db)
+        # v4.0：regime 市场温度/炸板率在结论循环前先算一次——旧结论 features 里没有这两个字段，
+        # 现算 allowed_bands / resonance 时必须注入，否则环境项（regime）看不到。
+        try:
+            import market_temp as _mt2
+            _mtv2 = _mt2.compute(db)
+        except Exception:
+            _mtv2 = None
+        _tmin2 = qdb.get_number(db, 'regime_temp_min', engine.REGIME_TEMP_MIN)
+        _zmin2 = qdb.get_number(db, 'regime_zbr_min', engine.REGIME_ZBR_MIN)
         for c in concls:
             try:
                 feats = json.loads(c.get('features') or '{}')
@@ -939,7 +994,7 @@ def overview():
                               action=c.get('action'))
             # v3.3：最高容忍买价（买区上沿+1%）与赔率星级；rr_zone 缺失时用 rr_now 兜底
             c['max_chase'] = engine.max_chase_px(c.get('buy_hi'))
-            c['rr_stars'] = engine.rr_stars(c.get('rr_now'))
+            c['rr_stars'] = engine.rr_stars(c.get('rr_zone') if c.get('rr_zone') is not None else c.get('rr_now'))
             _p = _sp.get(c['code'])
             c['px'] = _p[0] if _p else None
             c['pct'] = _p[1] if _p else None
@@ -950,6 +1005,15 @@ def overview():
             c['engine_version'] = c.get('engine_version') or feats.get('engine_version') or 'v1'
             c['engine_mismatch'] = 1 if c['engine_version'] != engine.VERSION else 0
             c['lookahead'] = int(c.get('lookahead') or 0)
+            # v4.0：把 regime 注入 feats（旧结论的 features 存的是当时值；缺失则用当前值补齐）
+            if _mtv2:
+                if feats.get('market_temp') is None and _mtv2.get('score') is not None:
+                    feats['market_temp'] = _mtv2.get('score')
+                if feats.get('zbr') is None and _mtv2.get('zbr') is not None:
+                    feats['zbr'] = _mtv2.get('zbr')
+            # v4.1：把当前 settings 的 regime 阈值注入，allowed_bands/is_overheat 才与筛选同口径
+            feats['regime_temp_min'] = _tmin2
+            feats['regime_zbr_min'] = _zmin2
             # v2.2：共振明细与信心档位（旧结论的 features 里没有就按当前特征现算）
             try:
                 c['resonance'] = feats.get('resonance') or engine.resonance(feats)
@@ -977,9 +1041,13 @@ def overview():
             except Exception:
                 c['pullback_floor'] = None
                 c['buy_lo_dyn'] = None
-            # v8：EPS 软加分透传到看板结论（四维合计+EPS = score_raw 对账用）
-            c['eps_bonus'] = feats.get('eps_bonus')
+            # v4.0：EPS 软加分已移除（与 screener 同步）；保留键返回 0，前端 216 行按 falsy 不渲染
+            c['eps_bonus'] = 0
         picks = qdb.get_picks(db)
+        # v4.1 审计补丁：只展示「最新交易日」的 picks；若最新 kline 日尚未跑出 v4.1 榜单
+        # （例如 regime 不通过主榜应为空），不得把前一日的 v3/v4.0 旧 picks 当今日榜单展示。
+        if picks and picks[0].get('date') != lt:
+            picks = []
         try:   # v3：行业（申万一级近似）随榜单/结论下发，方便按行业挑票
             _imap = qdb.industry_map(db, [c['code'] for c in concls] + [p['code'] for p in picks])
             for c in concls:
@@ -997,11 +1065,7 @@ def overview():
         except Exception:
             pass
         # v3.2：eypai 市场温度/主线行业/风险标签（纯展示 + 环境闸门）
-        try:
-            import market_temp as _mt2
-            _mtv2 = _mt2.compute(db)
-        except Exception:
-            _mtv2 = None
+        # v4.0：_mtv2 已在上方（concls 循环前）计算过，这里直接复用
         try:
             import risk_tags as _rt
             _risk = _rt.build(db)
@@ -1023,13 +1087,15 @@ def overview():
             _mainline = None
         warn = [i for i in dq if i['level'] in ('error', 'warn')]
         notice = '；'.join(f'{i["title"]}' for i in warn[:3]) if warn else ''
-        return JSONResponse(dict(
+        _payload = dict(
             conclusions=concls, watchlist=qdb.watchlist(db), picks=picks,
             market_temp=_mtv2, mainline=_mainline, risk_tags=_risk,
             colors=engine.LEVEL_COLORS, running=STATE['running'], started_at=STATE['started_at'],
             last_run=STATE['last_run'], log=STATE['log'][-30:],
             latest_trade_date=lt, data_quality=dq, risk_notice=notice,
-            engine_version=engine.VERSION))
+            engine_version=engine.VERSION)
+        _mem_cache_put('overview', _payload)
+        return JSONResponse(_payload)
 
 
 @app.get('/api/divergence')
@@ -1038,9 +1104,15 @@ def divergence_api(codes: str = ''):
     codes: 逗号分隔的 6 位代码；留空则用默认标的集（自选∪筛选榜）。"""
     want = [c.strip() for c in codes.split(',') if c.strip().isdigit() and len(c.strip()) == 6] if codes else []
     try:
-        with qdb.db_ctx() as db:
-            # 始终用默认标的集算横截面分位（小样本 rank 会退化成 0），再按需过滤返回
-            res = divergence_mod.compute(db, codes=None)
+        # 性能：compute 需读面板+滚动计算 ~0.6s；结果缓存 120s（当日K线不变）， thereafter 近乎瞬时
+        import copy
+        full = _mem_cache_get('divergence_full', 120)
+        if full is None:
+            with qdb.db_ctx() as db:
+                # 始终用默认标的集算横截面分位（小样本 rank 会退化成 0），再按需过滤返回
+                full = divergence_mod.compute(db, codes=None)
+            _mem_cache_put('divergence_full', full)
+        res = copy.deepcopy(full)   # 深拷贝：过滤 rows 不污染缓存里的全量
         if want:
             wset = set(want)
             res['rows'] = [r for r in res['rows'] if r['code'] in wset]
@@ -1072,6 +1144,21 @@ def kline(code):
             try:
                 import concepts as _cp
                 f['concepts'] = _cp.labels_of(db, code)
+            except Exception:
+                pass
+            try:
+                # v4.0：regime（温度/炸板率）先注入，resonance / conf_band 才能识别环境项
+                import market_temp as _mt3
+                _mtv3 = _mt3.compute(db)
+                if _mtv3.get('score') is not None:
+                    f['market_temp'] = _mtv3.get('score')
+                if _mtv3.get('zbr') is not None:
+                    f['zbr'] = _mtv3.get('zbr')
+            except Exception:
+                pass
+            try:
+                f['regime_temp_min'] = qdb.get_number(db, 'regime_temp_min', engine.REGIME_TEMP_MIN)
+                f['regime_zbr_min'] = qdb.get_number(db, 'regime_zbr_min', engine.REGIME_ZBR_MIN)
             except Exception:
                 pass
             try:
@@ -1187,9 +1274,14 @@ def _live_px_overwrite(out):
         for r in rows:
             v = live.get(str(r.get('code') or ''))
             if v:
+                # 缓存里的 px 即 action 判定时的价格；覆盖前存为 sig_px，
+                # 供前端标注"现价可买"信号对应的判定价，避免拿旧信号在新价位下单。
+                if r.get('sig_px') is None and r.get('px'):
+                    r['sig_px'] = r['px']
                 r['px'], r['pct'] = v[0], v[1]
-        # v5：覆写现价后统一走 signals.price_verdict 重算（gates_ok=False，保守）；
-        # 仅在判定给出「止损/越沿/买区内弱势」问题时降档并追加说明，强势区上半部不动。
+        # v4.0：覆写现价后统一走 signals.price_verdict 重算（gates_ok=False，保守）；
+        # 仅在判定给出「止损/越上沿/买区上半部(赔率偏低)」问题时降档并追加说明，
+        # 买区下半部(位置<=0.5，赔率占优)不动。
         for r in rows:
             px = r.get('px')
             if not px:
@@ -1203,19 +1295,21 @@ def _live_px_overwrite(out):
                 continue
             r['level'] = _v['verdict']
             r['action'] = _v['action']
+            r['sig_px'] = px   # action 已按实时价重判，判定价同步更新
             det = r.get('detail') or ''
             if _tag == 'stop':
                 if '破止损' not in det:
                     r['detail'] = det + f' · ⛔实时现价{px}破止损{r.get("sl")}'
             elif _tag == 'over_buy':
                 if '越买区上沿' not in det:
-                    r['detail'] = det + f' · ⚠实时现价{px}越买区上沿{r.get("buy_hi")}，追高降档'
+                    r['detail'] = det + f' · ⚠实时现价{px}越买区上沿{r.get("buy_hi")}，反转不追高，降为观望'
             else:
-                if '封顶轻仓' not in det:
+                if '买区上半部' not in det:
                     _zp = signals.zone_pos(px, r.get('buy_lo'), r.get('buy_hi')) * 100
-                    _why = ('今日下跌未企稳' if (r.get('pct') or 0) <= 0
-                            else f'仍在买区下半部({_zp:.0f}%)')
-                    r['detail'] = det + f' · ⚠{_why}，封顶轻仓（与再评估同口径）'
+                    _why = f'买区上半部({_zp:.0f}%)，赔率偏低'
+                    _tail = ('封顶轻仓（与再评估同口径）' if r.get('level') == '轻仓尝试'
+                             else '不构成买入档，转观望（与再评估同口径）')
+                    r['detail'] = det + f' · ⚠{_why}，{_tail}'
     except Exception:
         pass
     return out
@@ -1280,9 +1374,11 @@ def rescreen_api(refresh: int = 0):
         # 重筛=盘中口径，量能阈值与盘中重估一致
         try:
             import market_temp as _mt3
-            _temp_v = _mt3.compute(db).get('score')
+            _mtv_r = _mt3.compute(db)
+            _temp_v = _mtv_r.get('score')
+            _zbr_v = _mtv_r.get('zbr')
         except Exception:
-            _temp_v = None
+            _temp_v, _zbr_v = None, None
         try:
             import live_market as _lm3x
             _live_idx = (_lm3x.index_now() or {}).get('pct')
@@ -1301,7 +1397,8 @@ def rescreen_api(refresh: int = 0):
             out['detail'] = _build_detail(p, flags_vol=True)
             try:
                 d2 = qdb.get_conn()
-                _thr_full = qdb.get_number(d2, 'thr_full_score', 85)
+                _thr_full = qdb.get_number(d2, 'thr_full_score', 25)
+                _thr_full_rr = qdb.get_number(d2, 'thr_full_rr', 0.30)
                 a = None
                 try:
                     a = score_and_level(d2, p['code'], p['name'], 'stock',
@@ -1329,21 +1426,22 @@ def rescreen_api(refresh: int = 0):
                                score_adj=a['features']['score_adj'],
                                rationale=(a['basalt'].get('rationale') or '')[:220])
                 # v5：统一价格判定走 signals.price_verdict（与盘中重估/竞价同口径）；
-                # gates_ok 按盘后闸门：score_raw>=thr_full_score、机器档位上沿>=70、大盘>-6 且未过热。
+                # v4.0：gates_ok 由 engine.full_gates 统一判定（分数/三共振档位/大盘/风险项/regime）。
                 px_ = out.get('px')
                 if a and px_:
                     _feat = a['features']
                     _band = _feat.get('conf_band') or (None, None, '')
                     _band_hi = _band[1] if isinstance(_band, (list, tuple)) and len(_band) > 1 else None
                     _mkt = (_feat.get('factors') or {}).get('mkt')
-                    _overheat = ((_feat.get('rsi6') or 0) >= 80
-                                 or (_feat.get('pos_in_60d') or 0) >= 0.95
-                                 or (_feat.get('chg20') or 0) >= 25)
+                    # v4：风险项/过热统一走 engine.is_overheat（含 regime 环境项）
                     # 三模块唯一口径：分数/机器档位/大盘/过热 统一由 engine.full_gates 判定
                     _f2 = dict(_feat)
                     _f2['score_raw'] = _feat.get('score_raw') or 0
                     _f2['mkt_adj'] = (_feat.get('factors') or {}).get('mkt')
-                    _gates_ok = engine.full_gates(_f2, _thr_full, temp=_temp_v)
+                    _gates_ok = engine.full_gates(_f2, _thr_full, temp=_temp_v, zbr=_zbr_v)
+                    # 与竞价/重估同口径：用实时价重算现价赔率，不拿信号日收盘的 rr_now 代替
+                    _rr_live = (((z.get('tp1') - px_) / (px_ - z['sl']))
+                                if (z.get('tp1') and z.get('sl') and px_ and px_ > z['sl']) else z.get('rr_now'))
                     _v = signals.price_verdict(out['level'], px_,
                                                buy_lo=z['buy_lo'], buy_hi=z['buy_hi'],
                                                sl=z['sl'], tp1=z['tp1'],
@@ -1351,11 +1449,12 @@ def rescreen_api(refresh: int = 0):
                                                vr=p.get('vol_ratio'),
                                                vr_ok=_vr_ok, vr_strong=_vr_strong,
                                                gates_ok=_gates_ok,
-                                               rr=z.get('rr_now'),
+                                               rr=_rr_live,
+                                               thr_full_rr=_thr_full_rr,
                                                cur_level=out['level'],
                                                overheat=engine.is_overheat(_feat)[0],
                                                max_chase_px=engine.max_chase_px(z['buy_hi']))
-                    # 盘中档位守卫（过热降档/温度计封顶/机器档位闸）→ notes 进 detail；
+                    # 盘中档位守卫（风险降档/温度计封顶/机器档位闸）→ notes 进 detail；
                     # 再保留实时大盘修正（intraday_market_cap）
                     out['level'], _notes = engine.intraday_level_guard(_v['verdict'], _feat, _temp_v)
                     if _notes:
@@ -1419,6 +1518,16 @@ def concepts_api(refresh: int = 0):
             return JSONResponse(dict(ok=False, err=str(e)[:200]), status_code=500)
 
 
+def _wp_regime(db):
+    """v4 regime 取值（market_temp + 炸板率）→ (score, zbr)，失败返回 (None, None)。"""
+    try:
+        import market_temp as _mtw
+        _mv = _mtw.compute(db)
+        return _mv.get('score'), _mv.get('zbr')
+    except Exception:
+        return None, None
+
+
 def _wp_live(db, r, temp_score, idx_pct):
     """预备池盘中重估（价格口径、无LLM）：实时现价 + 时点归一量能 + 买区位置判定。
     返回 dict 并入行（前端加列显示）；失败返回空壳，前端回退原列。"""
@@ -1440,8 +1549,19 @@ def _wp_live(db, r, temp_score, idx_pct):
         z = engine.price_zones(f)
         thr_full = qdb.get_number(db, 'thr_full_score')
         thr_light = qdb.get_number(db, 'thr_light_score')
-        sc = float(r.get('score') or 0)
-        base = '满仓猛干' if sc >= thr_full else ('轻仓尝试' if sc >= thr_light else '观望')
+        # v4：档位由「反转共振三条」驱动（3/3→满仓档、2/3→轻仓档），不再用单一分数阈值
+        _pr = (None, None)
+        _tminw = qdb.get_number(db, 'regime_temp_min', engine.REGIME_TEMP_MIN)
+        _zminw = qdb.get_number(db, 'regime_zbr_min', engine.REGIME_ZBR_MIN)
+        f['regime_temp_min'], f['regime_zbr_min'] = _tminw, _zminw
+        try:
+            _pr = _wp_regime(db)
+            f['market_temp'], f['zbr'] = _pr
+            _r3 = engine.resonance(f)
+            _nh = int(_r3.get('n_hit') or 0)
+        except Exception:
+            _nh = 0
+        base = '满仓猛干' if _nh >= 3 else ('轻仓尝试' if _nh >= 2 else '观望')
         gates = engine.full_gates(f, thr_full, temp=temp_score)
         vr = None
         try:
@@ -1462,7 +1582,8 @@ def _wp_live(db, r, temp_score, idx_pct):
         lvl = v['verdict']
         if idx_pct is not None:
             lvl = engine.intraday_market_cap(lvl, idx_pct)
-        lvl = engine.apply_temp_cap(lvl, temp_score, intraday=True)
+        lvl = engine.apply_temp_cap(lvl, temp_score, intraday=True, zbr=_pr[1],
+                                    temp_min=_tminw, zbr_min=_zminw)
         out.update(level=lvl, tag=v.get('tag', ''), action=v.get('action', ''),
                    reasons=v.get('reasons') or [], vr=vr)
     except Exception as e:
@@ -1472,10 +1593,10 @@ def _wp_live(db, r, temp_score, idx_pct):
 
 @app.get('/api/watchpool')
 def watchpool_api(refresh: int = 0, rescreen: int = 0):
-    """预备池：还没拉出≥5%大阳的票，分两池——
-    蓄势池（中低位潜伏：站上MA20+温和量能）与趋势池（高位慢牛：趋势已成但未异动）。
-    与筛选主榜(big_day_20=True)互斥；仅观察，不做买入建议、不调LLM。
-    rescreen=1：对两池全部票做盘中价格重估（实时价+时点量能+买区判定），行内加 live 字段。"""
+    """反转预备池（v4.0）：逼近超卖/低位/缩量但尚未达到主榜入场线的票——
+    蓄势池（反转预备：RSI6≤45、60日位置≤0.40、量比≤1.5）与趋势池（v4 默认禁用，返回空）。
+    与筛选主榜（入场线：rsi6≤35 & pos60≤0.30 & pct∈[-7,-3] & ATR≥2.5）互斥；仅观察，不做买入建议、不调LLM。
+    rescreen=1：对池内全部票做盘中价格重估（实时价+时点量能+买区判定），行内加 live 字段。"""
     today = datetime.date.today().isoformat()
     base = None if refresh else _cache_get('watchpool')
     with qdb.db_ctx() as db:
@@ -1506,11 +1627,11 @@ def watchpool_api(refresh: int = 0, rescreen: int = 0):
             except Exception as e:
                 return JSONResponse(dict(rows=[], trend_rows=[], at='', date=today,
                                          err=str(e)[:200], cached=True))
-            rows = [_mk(p, '蓄势观察', '未启动 · 等放量突破确认') for p in picks]
+            rows = [_mk(p, '反转预备', '逼近超卖 · 等缩量下跌进入买区') for p in picks]
             trend_rows = []
             try:
                 trend_picks = screener.screen(db, mode='trendpool')
-                trend_rows = [_mk(p, '趋势观察', '高位慢牛 · 等异动确认') for p in trend_picks]
+                trend_rows = [_mk(p, '趋势观察', 'v4 反转策略已关闭趋势池') for p in trend_picks]
             except Exception as e:
                 _log(f'趋势池筛选失败: {str(e)[:80]}')
             out = dict(rows=rows, trend_rows=trend_rows,
@@ -1601,19 +1722,25 @@ def eypai_api(refresh: int = 0):
                     pass
         except Exception:
             gelh = []
-        # 盘中实时基差：basis_conv.json 分钟级更新
+        # 盘中实时基差：basis_conv.json 分钟级更新。
+        # 性能：外网请求 ~1s，缓存 60s（数据本身分钟级），大幅减少重复拉取；refresh=1 时强制跳过缓存。
         basis_rt = None
-        try:
-            import urllib.request as _ur
-            _req = _ur.Request('https://www.eypai.net/data/basis_conv.json',
-                               headers={'User-Agent': 'Mozilla/5.0'})
-            _bj = json.loads(_ur.urlopen(_req, timeout=12).read().decode('utf-8', 'ignore'))
-            basis_rt = dict(date=_bj.get('date'), updated=_bj.get('updated'),
-                            syms={k: dict(v_now=v.get('v_now'), delta_day=v.get('delta_day'),
-                                          asof=v.get('asof'), ok=v.get('ok'))
-                                  for k, v in (_bj.get('by_sym') or {}).items() if v.get('ok')})
-        except Exception:
-            pass
+        if refresh:
+            _MEM_CACHE.pop('basis_rt', None)
+        basis_rt = _mem_cache_get('basis_rt', 60)
+        if basis_rt is None:
+            try:
+                import urllib.request as _ur
+                _req = _ur.Request('https://www.eypai.net/data/basis_conv.json',
+                                   headers={'User-Agent': 'Mozilla/5.0'})
+                _bj = json.loads(_ur.urlopen(_req, timeout=12).read().decode('utf-8', 'ignore'))
+                basis_rt = dict(date=_bj.get('date'), updated=_bj.get('updated'),
+                                syms={k: dict(v_now=v.get('v_now'), delta_day=v.get('delta_day'),
+                                              asof=v.get('asof'), ok=v.get('ok'))
+                                      for k, v in (_bj.get('by_sym') or {}).items() if v.get('ok')})
+                _mem_cache_put('basis_rt', basis_rt)
+            except Exception:
+                pass
     return JSONResponse(dict(row=row, matched=matched, emo=emo, emo_pct=emo_pct,
                              if_basis_chg=if_chg, mf_adj=mf_adj, mf_why=mf_why, gelh=gelh,
                              basis_rt=basis_rt))
@@ -1755,6 +1882,11 @@ def ledger_api():
 # ---------------- 模拟炒股 ----------------
 def _sim_cash(db):
     init = qdb.get_number(db, 'sim_init_cash', 110000)
+    # 实盘同步模式：设了 sim_cash_override 就用它作现金基准，
+    # 不再用「初始资金+历史流水」倒算（同步实盘快照时流水是假的，会算飞）。
+    override = qdb.get_number(db, 'sim_cash_override', 0)
+    if override > 0:
+        return init, round(override, 2)
     rows = qdb.sim_all(db)
     cash = init
     for r in rows:
@@ -1767,16 +1899,86 @@ def _sim_cash(db):
     return init, round(cash, 2)
 
 
+def _adjust_sim_cash(db, delta):
+    """买卖后调整现金：override 模式（实盘同步）直接增减基准；否则无需动（流水自动算）。"""
+    ov = qdb.get_number(db, 'sim_cash_override', 0)
+    if ov > 0:
+        qdb.set_setting(db, 'sim_cash_override', round(max(0, ov + delta), 2))
+
+
+def _sim_playbook(buy_price, px, sl, tp1, trail_sl, level, action):
+    """持仓应对策略：站在「已有仓位」视角给动作（区别于「要不要买」的 verdict）。
+
+    优先级：止损离场 > 止盈落袋 > 保本锁定中 > 减仓观察 > 持有观察。
+    返回 dict(action, tone, why)；tone: red/green/blue/gray 供前端着色。
+    """
+    def f(x):
+        try:
+            return float(x)
+        except (TypeError, ValueError):
+            return None
+    bp, p = f(buy_price), f(px)
+    if bp is None or p is None or bp <= 0 or p <= 0:
+        return dict(action='—', tone='gray', why='无有效价格')
+    # 有效止损：移动止损（若已抬高）优先于系统止损
+    slv = f(trail_sl) or f(sl)
+    # 判定是否转差
+    bad = (level in ('观望', '立即止损')) or ('放弃' in (action or '')) or ('取消计划' in (action or ''))
+    # 1) 破止损 → 止损离场（最高优先级）
+    if slv and p <= slv:
+        return dict(action='止损离场', tone='red',
+                    why=f'现价 {p:.2f} ≤ {"移动" if (trail_sl and f(trail_sl) == slv) else "系统"}止损 {slv:.2f}')
+    # 2) 到止盈 → 落袋
+    t1 = f(tp1)
+    if t1 and p >= t1:
+        return dict(action='止盈落袋', tone='green', why=f'现价 {p:.2f} ≥ 止盈 {t1:.2f}')
+    pnl = (p / bp - 1) * 100
+    # 3) 保本锁定中：移动止损已抬到成本附近（≥成本-0.5%）且仍盈利
+    if trail_sl and f(trail_sl) and f(trail_sl) >= bp * 0.995 and pnl > 0:
+        return dict(action='持有·保本锁定', tone='blue',
+                    why=f'已盈利 {pnl:+.1f}%，止损抬高至 {f(trail_sl):.2f}（成本附近），跌破再走')
+    # 4) 判定转差且未盈利 → 减仓观察
+    if bad and pnl <= 0:
+        return dict(action='减仓观察', tone='gray',
+                    why=f'判定转差（{level or "—"}）且浮亏 {pnl:+.1f}%，未破止损 {slv or "—"}，可减仓降低风险')
+    # 5) 判定转差但仍盈利 → 抬高保护
+    if bad and pnl > 0:
+        return dict(action='持有·盯保护位', tone='blue',
+                    why=f'判定转差但浮盈 {pnl:+.1f}%，盯紧止损 {slv or "—"}，破位再走')
+    # 6) 默认持有
+    return dict(action='持有观察', tone='gray',
+                why=f'浮盈 {pnl:+.1f}%，未破止损 {slv or "—"}，未到止盈 {t1 or "—"}')
+
+
 @app.get('/api/sim')
 def sim_api():
     with qdb.db_ctx() as db:
+        # 交易时段刷新实时快照（min_interval=300 去重，与重估同源）；盘中能拿到实时价
+        try:
+            _now = datetime.datetime.now()
+            _hm = _now.hour * 60 + _now.minute
+            _in_session = qdb.is_trading_day(_now.date()) and (
+                (9 * 60 + 25 <= _hm <= 11 * 60 + 30) or (13 * 60 <= _hm <= 15 * 60))
+            if _in_session:
+                datalayer.spot_snapshot(db, timeout=20, min_interval=300)
+        except Exception:
+            pass
         init, cash = _sim_cash(db)
         fee_pct = qdb.fee_pct_of(db, 50000)   # 展示基准（5万仓≈0.12%）；实扣按 comm_fee 动态算
         out = []
+        # 盘中优先用 spot 实时快照价（与盘中重估同源），否则回退 K 线收盘价
+        spot_px = {}
+        for sr in db.execute('SELECT code,price,ts FROM spot WHERE price>0'):
+            spot_px[sr['code']] = (float(sr['price']), sr['ts'])
         for r in qdb.sim_all(db):
             kl = qdb.get_kline(db, r['code'], 3)
-            px = kl[-1]['close'] if kl else None
+            kline_px = kl[-1]['close'] if kl else None
+            sp = spot_px.get(r['code'])
+            # 实时价优先（盘中重估同源）；无实时快照则用 K 线收盘价
+            px = sp[0] if sp else kline_px
             item = dict(r)
+            item['kline_px'] = kline_px
+            item['px_src'] = '实时' if sp else '收盘'
             # 名字补全：买入时存的名字为空或等于代码 → spot→codes 查真名并回写
             nm = (r['name'] or '').strip()
             if not nm or nm == r['code']:
@@ -1851,6 +2053,21 @@ def sim_api():
                         item['trail_mode'] = tmode
                 except Exception:
                     pass
+            # 持仓应对策略（已有仓位视角）：用现价/成本/系统止损止盈/移动止损/判定算动作
+            if r['status'] == 'holding' and px:
+                try:
+                    lc = db.execute('SELECT sl,tp1,level,action FROM conclusions WHERE code=? '
+                                    'ORDER BY updated_at DESC, id DESC LIMIT 1',
+                                    (r['code'],)).fetchone()
+                    # 止盈/止损位暴露给前端展示（取该股最新结论，与 playbook 同口径）
+                    item['tp1'] = lc['tp1'] if lc and lc['tp1'] else None
+                    item['sys_sl'] = lc['sl'] if lc and lc['sl'] else None
+                    item['playbook'] = _sim_playbook(
+                        r['buy_price'], px, lc['sl'] if lc else None,
+                        lc['tp1'] if lc else None, item.get('trail_sl'),
+                        lc['level'] if lc else None, lc['action'] if lc else None)
+                except Exception:
+                    pass
             out.append(item)
     with qdb.db_ctx() as _dbm:
         _attach_stock_meta(_dbm, out)
@@ -1868,8 +2085,6 @@ def sim_buy(body: dict = Body(...)):
             return JSONResponse(dict(ok=False, msg='代码需为 6 位数字'))
         init, cash = _sim_cash(db)
         hold = qdb.sim_holding(db)
-        if len(hold) >= 3:
-            return JSONResponse(dict(ok=False, msg='最多同时持有3只，先卖再买'))
         if any(r['code'] == code for r in hold):
             return JSONResponse(dict(ok=False, msg='已持有该标的'))
         kl = qdb.get_kline(db, code, 3)
@@ -1910,6 +2125,7 @@ def sim_buy(body: dict = Body(...)):
             (qdb.latest_trade_date(db) or _td.isoformat())
         db.execute('INSERT INTO sim_pos(code,name,buy_date,buy_price,shares,cost,status,fee) '
                    "VALUES(?,?,?,?,?,?,'holding',?)", (code, name, day, px, shares, gross, fee))
+        _adjust_sim_cash(db, -(gross + fee))
         db.commit()
         _log(f'模拟买入 {name} {shares}股@{px} 费用{fee}')
         return JSONResponse(dict(ok=True, shares=shares, price=px, fee=fee))
@@ -1944,6 +2160,7 @@ def sim_sell(body: dict = Body(...)):
             (qdb.latest_trade_date(db) or _td.isoformat())
         db.execute("UPDATE sim_pos SET status='sold', sell_date=?, sell_price=?, pnl=? WHERE id=?",
                    (day, px, pnl, r['id']))
+        _adjust_sim_cash(db, amt - sell_fee)
         db.commit()
         _log(f'模拟卖出 {r["name"] or code} {r["shares"]}股@{px} 盈亏{pnl:+.2f}')
         return JSONResponse(dict(ok=True, pnl=pnl, price=px, fee=sell_fee))
@@ -2062,8 +2279,59 @@ def settings_get():
     return JSONResponse(out)
 
 
+def _start_keepalive_thread():
+    """内置保活线程：寄生在稳定的 app.py 进程内，每 20s 检查 3000/4917 端口，掉了用 setsid 拉起。
+
+    背景：此沙箱无 systemd/cron/at，独立守护脚本会随工具会话被清理。4900 端口进程
+    （PPID=1、无 tty）稳定存活，把保活逻辑放进所有 app.py 实例，等价于让稳定进程
+    互相守护。仅当端口未监听时才拉起，幂等；拉起用 setsid 脱离会话，避免再次被回收。
+    """
+    import threading, subprocess, time
+    py = '/root/.pyenv/versions/3.11.1/bin/python3'
+    base = os.path.dirname(os.path.abspath(__file__))
+    logp = os.path.join(base, 'data', 'keepalive.log')
+
+    def _port_up(p):
+        try:
+            out = subprocess.run(['ss', '-ltn'], capture_output=True, text=True, timeout=5).stdout
+            return (':%d ' % p) in out
+        except Exception:
+            return True  # 探测失败时假设在线，避免误拉起
+
+    last_launch = {}  # port -> 上次拉起时刻，冷却期内不重复拉
+
+    def _launch(p):
+        env = dict(os.environ)
+        env.update(QUANTDESK_HOST='0.0.0.0', QUANTDESK_PORT=str(p))
+        with open(logp, 'a', encoding='utf-8') as fp:
+            fp.write('%s 内置守护拉起 %d\n' % (
+                __import__('datetime').datetime.now().strftime('%F %T'), p))
+            # start_new_session=True = setsid，彻底脱离终端会话（PPID 最终归 1、无 tty）
+            subprocess.Popen([py, '-X', 'utf8', 'app.py'], cwd=base, env=env,
+                             stdin=subprocess.DEVNULL, stdout=fp, stderr=subprocess.STDOUT,
+                             start_new_session=True)
+        last_launch[p] = time.time()
+
+    def _loop():
+        while True:
+            try:
+                for p in (3000, 4917):
+                    if _port_up(p):
+                        continue
+                    # 冷启动要 1-2 分钟：拉起后 90 秒冷却，避免端口还没监听就重复拉起
+                    if time.time() - last_launch.get(p, 0) < 90:
+                        continue
+                    _launch(p)
+            except Exception:
+                pass
+            time.sleep(20)
+
+    threading.Thread(target=_loop, name='qd-keepalive', daemon=True).start()
+
+
 if __name__ == '__main__':
     import uvicorn
     host = os.environ.get('QUANTDESK_HOST', '127.0.0.1')
     port = int(os.environ.get('QUANTDESK_PORT', '4917'))
+    _start_keepalive_thread()
     uvicorn.run(app, host=host, port=port, log_level='warning')

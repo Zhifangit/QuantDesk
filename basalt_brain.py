@@ -10,7 +10,7 @@ import urllib.request
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.environ.get('QUANTDESK_LLM_CONFIG') or os.path.join(BASE_DIR, 'llm_config.json')
 
-PROMPT_VERSION = 'v8'
+PROMPT_VERSION = 'v9'   # v4.0：反转共振三条（超卖/低位/缩量）+ 风险/环境项 + 档位
 FORMULA_MODEL = 'formula-v1'
 
 # 默认留空：没配置任何通道时直接走本地公式算法（不发请求、不撞端口、不等待）
@@ -26,7 +26,7 @@ DEFAULTS = dict(
     retry=2,
     min_interval=0,             # 两次调用之间的最小间隔（秒），用于避开免费档 RPM 限流
     fallback='formula',         # formula | neutral
-    fallback_conf_cap=65,       # 公式兜底时信心上限（压到满仓门槛 70 之下）
+    fallback_conf_cap=100,      # v4.0：公式档位即主口径（与 allowed_bands 同源），不再压信心
 )
 
 LLM_MAX_CONCURRENCY = 3      # v2.2：全局并发上限，避免重筛 4 线程把本地大脑压垮
@@ -434,26 +434,28 @@ def probe(timeout=5, ttl=60):
     return ok
 
 
-SYSTEM = """你是资深A股量化分析师。用户给你一只标的的量价事实与近期K线。
-你只做两件事：
-1. 定性判断：乐观 / 中性 / 悲观（结合量价结构、位置、资金线索；数据缺口要如实降权重）
+SYSTEM = """你是资深A股量化分析师。本系统 v4.0 采用「超跌反转共振」策略（不是追涨策略）。
+用户给你一只标的的量价事实与近期K线。你只做两件事：
+1. 定性判断：乐观 / 中性 / 悲观（结合超跌深度、缩量止跌、位置、资金线索；数据缺口要如实降权重）
 2. 给置信度(0~100整数)。
-   量价共振三条（按下面机器口径判定，你据此校准信心；不要自己改口径）：
-   - 放量上涨：量比≥1.2 且 当日涨跌>0
-   - 多头排列：MA5>MA10>MA20>MA60
-   - MACD红柱放大：柱体>0 且 柱体较前一日放大
+   反转共振三条（按下面机器口径判定，你据此校准信心；不要自己改口径）：
+   - 超卖：RSI6 ≤ 35
+   - 低位：60日位置 ≤ 30%
+   - 缩量：量比 ≤ 1.2
    置信度严格档位（扎堆 70~78 视为失败）：
-   - 85~100：三条全中 且 60日位置<70% 且无超买
-   - 70~84：成立两条；或三条全中但 60日位置≥70% 或 RSI6≥80（不得给 85~100）
-   - 40~69：只成立一条，或信号互相矛盾
-     （「信号互相矛盾」= 至少成立一条共振，但同时命中至少一条过热项；除此之外不得自行降档）
-   - 0~39：RSI6≥80 / 缩量上涨 / 20日涨幅>30% / 60日位置≥95% 中任意两条同时出现
+   - 85~100：三条全中（超卖+低位+缩量），且未命中下面任一风险项
+   - 70~84：成立两条；或三条全中但命中一条风险项（不得给 85~100）
+   - 40~69：只成立一条
+   - 0~39：一条都不成立；或命中 ≥2 条风险项
+   风险/环境项（命中即压低档位，不得无视）：
+   - 放量下跌（量比≥2.5 且 当日跌）/ 20日跌幅>30% / MA60乖离≤-35% / ATR20>10% / RSI6≤5
+   - 市场温度<55 或 炸板率<23.9（regime 不通过 → 最多 0~39 档，不开新仓）
    若未三条全中：rationale 必须明确写出「缺：xxx」点名缺哪一条，禁止只写"缺一条"这类含糊说法
 
 定性时必查三件事：
-- 量价持续性：放量上涨=资金真进；缩量上涨=动能衰减；放量滞涨=出货嫌疑
-- 超买与乖离：RSI≥80、或收盘/MA60 乖离>25% → 追高风险，压低置信度
-- 位置：现价/年内低点已超2倍、或20日内涨幅>30% → 主升段可能结束，降仓位建议
+- 超跌是否真实：急跌+缩量=抛压衰减；放量杀跌=下跌未止（不接）
+- 位置与乖离：60日位置越低、偏离MA60越深，修复空间越大；但乖离≤-35%或20日跌>30%属自由落体，回避
+- 风险项：ATR>10%波动失控、RSI6≤5跌停级超卖、市场温度/炸板率不达标 → 压低置信度或直接悲观
 
 严格输出 JSON，不要其他文字：
 {"view":"乐观|中性|悲观","confidence":0-100,"rationale":"80字内核心依据（含缺项点名）","note":"一句话操作提示"}"""
@@ -474,16 +476,20 @@ def _fmt_features(code, name, f, recent):
         f"距52周高{f.get('dist_52w_hi', 0):+.1f}%  20日涨幅{f.get('chg20', 0):+.1f}%",
         f"年内倍数(现价/年内低): {f.get('ytd_ratio') or '?'}x  "
         f"20日内≥5%大阳: {'有' if f.get('big_day_20') else '无'}",
+        f"超跌深度: (MA60-close)/close={((f.get('ma60', 0) - f.get('close', 0)) / f['close'] * 100 if f.get('close') else 0):+.1f}%  "
+        f"距MA60={((f.get('close', 0) / f['ma60'] - 1) * 100 if f.get('ma60') else 0):+.1f}%",
         "近10日K线(日期:开/高/低/收/量):",
     ]
-    # v2.2：把系统口径的共振三条逐条结论直接给模型，避免它自己按别的阈值算
+    # v4.0：把系统口径的反转共振三条逐条结论直接给模型，避免它自己按别的阈值算
     try:
         import engine as _en
         _r = _en.resonance(f)
-        lines.insert(-1, f"量价共振(系统口径): {_r['n_hit']}/3 成立"
+        lines.insert(-1, f"反转共振(系统口径): {_r['n_hit']}/3 成立"
                                 f"（成立: {'、'.join(_r['hits']) or '无'}；"
                                 f"缺: {'、'.join(_r['missing']) or '无'}；"
-                                f"过热项: {'、'.join(_r['over']) or '无'}）")
+                                f"风险/环境项: {'、'.join(_r['over']) or '无'}）")
+        _ab = _en.allowed_bands(f)
+        lines.insert(-1, f"机器档位: {_ab['lo']}~{_ab['hi']}（{_ab['reason']}）")
     except Exception:
         pass
     for r in recent:
@@ -580,32 +586,32 @@ def _clean(j, raw_text, f=None):
 
 
 def formula_risk(f):
-    """风险分 v3.1：事实联动连续公式，替代 LLM 离散锚定值（实测总重复 0.42/0.45/0.55/0.62，
-    v3.0 离散加减分又锚定到基础值 0.30 → 改连续项线性计分，每票不同值）"""
-    r = 0.30
-    rsi6 = f.get('rsi6') or 50
-    # v3：提示词「60日位置≥95%」与 resonance 的过热项都用 60 日，这里原用 250 日会导致
-    # 「LLM 说位置92%偏高」但风险分给低值放行满仓；取两者较大值。
-    # 位置字段缺失时默认 0.5（中性），与其他字段同口径。
-    pos = max(_f(f.get('pos_in_60d'), 0.5) if f.get('pos_in_60d') is not None else 0.5,
-              _f(f.get('pos_in_250d'), 0.5) if f.get('pos_in_250d') is not None else 0.5)
-    vr = f.get('vol_ratio') or 1.0
-    pct = f.get('pct_chg') or 0.0
-    dev = f.get('ma20_dev') or 0
-    r += (rsi6 - 50) * 0.004            # 连续超买项 ±0.12
-    r += (pos - 0.5) * 0.30             # 连续高位项 ±0.15
-    r += max(0.0, dev) * 0.004          # 乖离项
-    r += (1.0 - min(vr, 2.0)) * 0.08    # 缩量项（量比<1 加分）
-    if vr < 0.8 and pct > 0: r += 0.10  # 缩量上涨=动能衰减
-    if f.get('ma_bull') and vr >= 1.2 and pct > 0: r -= 0.10  # 放量多头=资金真进
+    """风险分 v4.0（反转口径连续公式，0.10~0.95，与 exp36 统计同源）：
+
+      risk = 0.10 + 0.30*(rsi6/100) + 0.25*max(0, pos60-0.30)/0.70
+           + 0.20*max(0, vr-1.2)/1.8 + 0.15*max(0, -chg20-30)/30
+
+    三共振（rsi6≤35、pos60≤0.30、vr≤1.2）典型风险分 ≈ 0.18~0.23（≤0.55 满仓门槛）；
+    RSI6 接近 0 时上限 0.10；放量下跌 / 深跌 / 高位 均线性抬高。
+    """
+    rsi6 = _f(f.get('rsi6'), 50.0)
+    pos60 = _f(f.get('pos_in_60d'), 0.5)
+    vr = _f(f.get('vol_ratio'), 1.0)
+    chg20 = _f(f.get('chg20'), 0.0)
+    r = 0.10
+    r += 0.30 * (rsi6 / 100.0)
+    r += 0.25 * max(0.0, pos60 - 0.30) / 0.70
+    r += 0.20 * max(0.0, vr - 1.2) / 1.8
+    r += 0.15 * max(0.0, -chg20 - 30.0) / 30.0
     return round(max(0.10, min(0.95, r)), 2)
 
 
 def formula_view(f):
-    """无 LLM 时的等价替代：把 SYSTEM 提示词里的档位规则逐条翻成公式。
+    """无 LLM 时的等价替代（v4.0）：把 SYSTEM 提示词里的档位规则逐条翻成公式。
 
-    档位与 engine.allowed_bands（=提示词）同源；档内用连续量（风险分）插值，
-    避免像 LLM 那样扎堆同一个值。返回 (view, confidence, why)。
+    档位与 engine.allowed_bands 同源（三共振 3/3→乐观档 85~100；2/3→70~84；1/3→40~69；
+    0 或风险≥2 或 regime 不通过→0~39）。档内用连续量（风险分）插值，避免扎堆。
+    返回 (view, confidence, why)。
     """
     import engine as _e
     ab = _e.allowed_bands(f)
@@ -615,30 +621,27 @@ def formula_view(f):
     risk = formula_risk(f)
     q = 1.0 - max(0.0, min(1.0, (risk - 0.10) / 0.85))
     conf = round(lo + q * (hi - lo), 1)
-    if over >= 2:
+    reg_bad = bool(_e._regime_bad(f))
+    if over >= 2 or reg_bad or hits == 0:
         view = '悲观'
-    elif hits >= 2 and over <= 1:
-        view = '乐观'
+    elif hits >= 3 and over == 0:
+        view = '乐观'          # 仅三共振全中且无风险项 → 乐观（满仓档 85~100）
     else:
         view = '中性'
-    why = f'共振{hits}/3({("、".join(r["hits"]) or "无")})，超买项{over}({("、".join(r["over"]) or "无")})，风险{risk:.2f}'
+    why = (f'反转共振{hits}/3({("、".join(r["hits"]) or "无")})，'
+           f'风险/环境项{over}({("、".join(r["over"]) or "无")})，风险{risk:.2f}')
     return view, conf, why
 
 
 def fallback_result(f, reason='', parse_error=0, raw_text=''):
-    """LLM 不可用 / 解析失败时的替代结论（默认公式档位，不再锁死"满仓猛干"）"""
+    """LLM 不可用 / 解析失败时的替代结论（v4.0：公式档位即主口径，与 allowed_bands 同源）"""
     if (CFG.get('fallback') or 'formula') == 'neutral':
         bj = dict(view='中性', confidence=40.0, risk=0.65,
                   rationale=f'basalt不可用({str(reason)[:40]})，仅量化分', note='',
                   model='none', prompt_version=PROMPT_VERSION)
     else:
+        # v4.0：公式定性是主口径（三共振→乐观可给满仓档），不再强制中性/压信心上限
         view, conf, why = formula_view(f)
-        # 兜底口径必须保守：乐观降为中性、信心压到满仓门槛下，
-        # 确保 LLM 不可用只会降档/不变、绝不升级。
-        if view == '乐观':
-            why += '（兜底强制中性：LLM不可用不升级档位）'
-            view = '中性'
-            conf = min(conf, float(CFG.get('fallback_conf_cap', 65)))
         head = f'公式兜底({str(reason)[:36]})：' if reason else '公式定性：'
         bj = dict(view=view, confidence=conf, risk=formula_risk(f),
                   rationale=(head + why)[:200], note='',

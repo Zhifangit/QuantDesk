@@ -1,17 +1,48 @@
 # -*- coding: utf-8 -*-
-"""量化引擎：指标计算、四维评分、结构性价位、四色终评"""
+"""量化引擎 v4.1：指标计算、反转共振四维评分、结构性价位、四色终评
+
+v4.0 改造要点（2026-12 研究报告集结论落地）：
+  - 策略方向由「追涨（趋势/动能/量能/位置正向）」改为「反转共振（超卖/低位/缩量）」
+  - regime 闸：市场温度 temp≥55 且 炸板率 zbr≥23.9（日级，来自 market_temp.compute）
+  - 入场特征：RSI6≤35、60日位置≤0.30、当日跌幅 3%~7%、ATR20≥2.5%
+  - 排序评分：反转四维（超跌趋势/超卖动能/缩量量能/低位位置），每维 0~25，合计 0~100
+  - 共振三条：超卖 / 低位 / 缩量；3/3 → 满仓档，2/3 → 轻仓档
+  - 出场（v4.1 候选 B）：N=max(ATR20, close*1.5%)；止损=close-3.5N；止盈=close+6N（不封顶）
+  - 价位语义为「触价」（盘中 low/high 触及即成交），非收盘确认
+"""
 import math
 from quantdb import DEFAULT_SETTINGS as _DS
 
 import pandas as pd
 
-VERSION = 'v3.0'
+VERSION = 'v4.1'
 
-# 赔率口径常量（v2.2：action 与 final_level 共用同一组数字，避免多处硬编码漂移）
-RR_ACTION = 2.0        # v3：现价入场赔率 ≥2.0 才说'现价可买'（旧 1.4 因止损口径几乎恒真）
-RR_ZONE_ACTION = 2.0   # v3：回踩赔率 ≥2.0 才说'等回踩 x 再买'，否则'不参与'
-MIN_BARS = 60          # 少于 60 根无法算 MA60，v1 用 30 导致 ma60=NaN 使 /api/kline 500
-CHASE_TOL = 0.01       # 最高容忍价：买区上沿再上浮 1%，超过即放弃（不追）
+# v4.1 赔率口径常量（审计后重定，研究候选 B / 3.5N-6N）：止损 3.5N、止盈 close+6N（去掉 15% 封顶）。
+# 改动理由：v4.0 的 2N 止盈 / 5N 止损让胜率 81.7% 却只有盈亏比 0.44（负偏），
+# 回测（real 现金顺序）下不满足用户「胜率 50–60% + 盈亏比≥1.5 + PF≥1.3」的收益形态。
+# 注意：这是 2015-2026 全样本研究候选，严格 walk-forward 年化仅约 4.6%，不应视为已稳健验证的 10%。
+SL_MULT = 3.5             # 初始止损 = close - 3.5*N
+TP_MULT = 6.0             # 止盈 = close + 6N（v4.1 不再用 close*1.15 封顶；无 BE/trail/时间止损）
+TP_CAP = None             # None = 不封顶；若改回小数如 0.15 则 tp=min(close+6N, close*(1+cap))
+RR_ACTION = 0.35          # 现价入场赔率 ≥0.35 才说「现价可买」（v4.1 rr_now≈1.71）
+RR_ZONE_ACTION = 0.35     # 回踩赔率 ≥0.35 才说「等回踩 x 再买」，否则「不参与」
+RR_ZONE_LIGHT = 0.60      # 轻仓档回踩赔率兜底线（rr_zone≥该值也视为赔率过闸，前端未用）
+MIN_BARS = 60             # 少于 60 根无法算 MA60
+CHASE_TOL = 0.01          # 最高容忍价：买区上沿再上浮 1%，超过即放弃（不追）
+
+# v4 regime 闸常量（默认值；可通过 settings regime_temp_min / regime_zbr_min 覆盖）
+REGIME_TEMP_MIN = 55.0    # 市场温度下限（expanding 全历史分位口径）
+REGIME_ZBR_MIN = 23.9     # 炸板率下限（%）
+# v4 入场特征常量（与回测研究口径一致；screener 使用）
+ENTRY_RSI6_MAX = 35.0
+ENTRY_POS60_MAX = 0.30
+ENTRY_PCT_MAX = -3.0
+ENTRY_PCT_MIN = -7.0
+ENTRY_ATR_MIN = 2.5
+# v4 共振三条阈值
+RES_RSI6 = 35.0
+RES_POS60 = 0.30
+RES_VR = 1.2
 
 
 def _f(x, default=0.0):
@@ -36,8 +67,23 @@ def _safe_num(x):
     return v if math.isfinite(v) else None
 
 
+def _regime_limits(f=None):
+    """v4.1：取 regime 阈值。优先 f 上由调用方从 settings 注入的 regime_temp_min/zbr_min，
+    其次模块常量。score_and_level/overview/kline/reassess/auction/_wp_live 都会注入，
+    这样设置页改 regime_* 后筛选、终评、竞价、重估不会各说各话。"""
+    tmin, zmin = REGIME_TEMP_MIN, REGIME_ZBR_MIN
+    if isinstance(f, dict):
+        tv = _safe_num(f.get('regime_temp_min'))
+        zv = _safe_num(f.get('regime_zbr_min'))
+        if tv is not None:
+            tmin = tv
+        if zv is not None:
+            zmin = zv
+    return tmin, zmin
+
+
 def _ma3_bull(f):
-    """MA5>MA10>MA20 三元组多头判定。多处调用统一走这里。"""
+    """MA5>MA10>MA20 三元组多头判定（v4 保留兼容；反转策略不使用）。"""
     return bool(_f(f.get('ma5')) > _f(f.get('ma10')) > _f(f.get('ma20')))
 
 
@@ -94,7 +140,7 @@ def compute_features(kline, min_bars=MIN_BARS):
     hi250 = _f(df['high'].tail(250).max())
     lo250 = _f(df['low'].tail(250).min())
     close = _f(last['close'])
-    # 「新鲜压力位」= 近3根内刚创的20日高且当日冲高回落；不作止盈突破目标。
+    # 「新鲜压力位」= 近3根内刚创的20日高且当日冲高回落；反转策略下止盈仍尊重（上限 15% 已内置）
     hi20_fresh = False
     try:
         tail20 = df.tail(20)
@@ -108,7 +154,6 @@ def compute_features(kline, min_bars=MIN_BARS):
         pass
     vol_prev5 = _f(last['vol_ma5_prev'], 0.0)
     vol_ratio = _f(_f(last['volume']) / vol_prev5, 1.0) if vol_prev5 > 0 else 1.0
-    # 前一交易日的量比（v2.1 误把当日 vol_ratio 复制过来，前端详情「量比(不含当日)」会显示错值）
     if len(df) >= 7:
         _pm = _f(df['volume'].iloc[-7:-2].mean())
         vol_ratio_prev = _f(_f(df['volume'].iloc[-2]) / _pm, 1.0) if _pm > 0 else 1.0
@@ -116,7 +161,7 @@ def compute_features(kline, min_bars=MIN_BARS):
         vol_ratio_prev = 1.0
     chg20 = ((close / _f(df['close'].iloc[-21], close) - 1) * 100) if len(df) > 21 else 0.0
     _dl, _dh = _f(last['low']), _f(last['high'])
-    day_close_pos = _f((close - _dl) / max(1e-9, _dh - _dl), 0.5)   # 收盘在当日振幅中的位置
+    day_close_pos = _f((close - _dl) / max(1e-9, _dh - _dl), 0.5)
     f = dict(
         date=str(last['date'])[:10], close=close,
         ma5=_r(last['ma5']), ma10=_r(last['ma10']),
@@ -133,7 +178,6 @@ def compute_features(kline, min_bars=MIN_BARS):
         pct_chg=_r((close / _f(prev['close'], close) - 1) * 100, 2),
         chg20=_r(chg20, 2),
     )
-    # v3.0：趋势维需要 MA20 斜率（5 个交易日），与「完全多头排列」分开计分
     try:
         _ma20_prev5 = _f(df['ma20'].iloc[-6]) if len(df) >= 6 else 0.0
         f['ma20_prev5'] = _r(_ma20_prev5, 3)
@@ -142,7 +186,6 @@ def compute_features(kline, min_bars=MIN_BARS):
         f['ma20_prev5'] = 0.0
         f['ma20_slope5'] = 0.0
     f['atr_pct'] = _r(f['atr20'] / close * 100, 2) if close else 0.0
-    # 动态回踩线/极限位：上一根 MA10、前 9 日收盘均值、10 日前收盘
     try:
         f['ma10_prev'] = _f(df['ma10'].iloc[-2]) if len(df) >= 2 else 0.0
         f['mean9_prev'] = _f(df['close'].iloc[-9:].mean()) if len(df) >= 9 else 0.0
@@ -168,6 +211,8 @@ def compute_features(kline, min_bars=MIN_BARS):
     f['ytd_low'] = _r(ytd_low)
     f['ytd_ratio'] = _r(close / ytd_low, 2) if ytd_low else None
     f['big_day_20'] = bool((df['close'].pct_change().tail(20) >= 0.05).any())
+    # v4：先把 regime 相关字段挂上（market_temp 由调用方注入 market_temp / zbr），
+    # 这样 quant_score / resonance / price_zones 在 compute_features 内部也能拿到同一口径。
     f['score_raw'], f['score_detail'] = quant_score(f)
     f['score'] = f['score_raw']            # 兼容旧调用；加因子后的综合分由调用方算 score_adj
     f['zones'] = price_zones(f)
@@ -175,127 +220,214 @@ def compute_features(kline, min_bars=MIN_BARS):
     return f
 
 
-def quant_score(f):
-    """四维原始分 0~100：趋势 25 + 动能 25 + 量能 25 + 位置 25（v3.0）
+# ---------------- v4.0 反转共振评分 ----------------
 
-    设计原则：一个事实只给一次分；每维内部不再出现「A 成立必然导致 B 成立」的重复计分。
+def _rev_q(f):
+    """超卖强度 0~1：q = clip((35 - rsi6)/35, 0, 1)。rsi6≤0 → 1，≥35 → 0。"""
+    return max(0.0, min(1.0, (RES_RSI6 - _f(f.get('rsi6'), 50.0)) / RES_RSI6))
+
+
+def quant_score(f):
+    """反转四维原始分 0~100（v4.0）：超跌趋势 25 + 超卖动能 25 + 缩量量能 25 + 低位位置 25
+
+    设计原则（与回测研究 exp32 build() 逐项同口径）：
+      ① 超跌趋势 d_trend = round(25*sqrt(q)*0.6, 1)          —— 超跌越深、趋势修复空间越大（0~15）
+      ② 超卖动能 d_mom   = round(25*q, 1)                       —— RSI6 越低越超卖（0~25）
+      ③ 缩量量能 d_vol   = clip(12*clip((3.0-vr)/2.7,0,1)+12.5*q, 0, 25).round(1) —— 缩量止跌（0~25）
+      ④ 低位位置 d_pos   = clip((p_hi+p_dev+p_250)*(1+clip(q-0.5,0,1)*0.6), 0, 25).round(1)
+         p_hi  = 15*clip(dev60/12, 0, 1)   dev60=(ma60-close)/close*100（深度超跌）
+         p_dev = 5*clip(((ma20-close)/close*100)/6, 0, 1)（MA20 下方乖离）
+         p_250 = 5*clip((0.85-pos60)/0.55, 0, 1)（60日位置越低越好）
+    说明：v3.0 的趋势/动能/量能/位置是追涨方向；v4.0 方向整体反转为超跌反转，
+    分位 [5,10,25,50,75,90,95] ≈ [29.7,33.9,40.4,48.7,58.1,66.1,69.4]。
     """
-    d, s = {}, 0.0
-    # ---- 趋势 25：完全多头 12 + MA20 斜率 7 + 收盘在 MA20 上方 6（完全多头时降为 2）----
-    t = 0.0
-    bull_all = bool(f.get('ma_bull', f['ma5'] > f['ma10'] > f['ma20'] > f['ma60']))
-    if bull_all:
-        t += 12
-    if _f(f.get('ma20_slope5'), 0.0) > 0:
-        t += 7
-    if f['close'] > f['ma20']:
-        t += 6
-    t = min(25.0, t)
-    d['trend'] = round(t, 1)
-    s += t
-    # ---- 动能 25：DIF>DEA 10 + 柱体放大 7（仅正柱 3）+ RSI12 健康 8，红柱衰减扣分 ----
-    m = 0.0
-    if f['dif'] > f['dea']:
-        m += 10
-    hh, hp = _f(f.get('macd_hist')), _f(f.get('hist_prev'))
-    if f.get('hist_expand') and hh > 0:
-        m += 7
-    elif hh > 0:
-        m += 3
-    pen = 0.0
-    if hh > 0 and hp > 0 and not f.get('hist_expand'):
-        shrink = 1 - hh / hp
-        if shrink >= 0.30:
-            pen = 5.0
-        elif shrink >= 0.10:
-            pen = 2.0
-    r12 = f['rsi12']
-    if 50 < r12 < 75:
-        m += 8
-    elif 45 <= r12 <= 50 or 75 <= r12 <= 82:
-        m += 4
-    m = max(0.0, min(25.0, m - pen))
-    d['momentum'] = round(m, 1)
-    d['momentum_decay_pen'] = pen
-    s += m
-    # ---- 量能 25：量比档 12/10/7/4 + 放量上涨 8 + 收盘强势 5 - 放量下跌 4 + 缩量回踩 3/4 ----
-    v = 0.0
-    vr, pct = f['vol_ratio'], f['pct_chg']
-    if vr >= 1.5:
-        v += 12
-    elif vr >= 1.2:
-        v += 10
-    elif vr >= 1.0:
-        v += 7
-    elif vr >= 0.85:
-        v += 4
-    if pct > 0 and vr >= 1.2:
-        v += 8            # 放量上涨：资金真进
-    if pct > 0 and f.get('day_close_pos', 0.5) >= 0.6:
-        v += 5            # 收盘收在当日振幅上半部
-    if pct < 0 and vr >= 1.5:
-        v -= 4            # 放量下跌：出货嫌疑
-    if 0.6 <= vr < 0.9 and f['close'] >= f['ma20'] and not _ma3_bull(f):
-        v += 3            # 温和缩量回踩 MA20 未破
-    if vr < 0.85 and _ma3_bull(f):
-        v += 4            # 多头缩量回调：洗盘
-    v = max(0.0, min(25.0, v))
-    d['volume'] = round(v, 1)
-    s += v
-    # ---- 位置 25：贴近关键位 15（取近者）+ MA20 乖离健康 5（仅①用距20日高时）+ 52周位置 5 ----
-    pd_ = position_breakdown(f)
-    p = pd_['total']
-    d['position'] = round(p, 1)
-    s += p
-    return round(min(100.0, s), 1), d
+    q = _rev_q(f)
+    close = _f(f.get('close'))
+    ma60 = _f(f.get('ma60'))
+    ma20 = _f(f.get('ma20'))
+    pos60 = _f(f.get('pos_in_60d'), 0.5)
+    vr = _f(f.get('vol_ratio'), 1.0)
+
+    d_trend = round(25.0 * math.sqrt(q) * 0.6, 1)
+    d_mom = round(25.0 * q, 1)
+    d_vol = round(max(0.0, min(25.0, 12.0 * max(0.0, min(1.0, (3.0 - vr) / 2.7)) + 12.5 * q)), 1)
+    dev60 = max(0.0, min(45.0, ((ma60 - close) / close * 100.0) if close > 0 else 0.0))
+    p_hi = 15.0 * max(0.0, min(1.0, dev60 / 12.0))
+    p_dev = 5.0 * max(0.0, min(1.0, (((ma20 - close) / close * 100.0) / 6.0) if close > 0 else 0.0))
+    p_250 = 5.0 * max(0.0, min(1.0, (0.85 - pos60) / 0.55))
+    d_pos = round(max(0.0, min(25.0, (p_hi + p_dev + p_250) * (1.0 + max(0.0, min(1.0, q - 0.5)) * 0.6))), 1)
+
+    d = {'trend': d_trend, 'momentum': d_mom, 'volume': d_vol, 'position': d_pos}
+    return round(min(100.0, d_trend + d_mom + d_vol + d_pos), 1), d
+
+
+def position_breakdown(f):
+    """位置维 25 分的逐项拆解（v4.0：低位/超跌位置语义，与 quant_score 的 d_pos 同源）
+
+    返回键保持不变（前端详情面板读取 total/p_hi/p_dev/p_250/dist_hi_pct/ma20_dev/pos250/pos60）：
+      p_hi  /15：深度超跌 dev60=(MA60−close)/close*100，12% 封顶（原「距20日高」的 15 分位）
+      p_dev /5 ：MA20 下方乖离 ((MA20−close)/close*100)/6 线性到 1（原「MA20 乖离健康」的 5 分位）
+      p_250 /5 ：60日位置越低越好 (0.85−pos60)/0.55 线性到 1（与 d_pos 的 p_250 同式）
+      total  = min(25, (p_hi+p_dev+p_250) * (1 + clip(q−0.5,0,1)*0.6))，与 d_pos 完全一致
+    dist_hi_pct 仍回传「距20日高%」（面板按该键展示，仅数值语义参考），ma20_dev 回传 MA20 乖离。
+    """
+    close = _f(f.get('close'))
+    ma20 = _f(f.get('ma20'))
+    ma60 = _f(f.get('ma60'))
+    hi20 = _f(f.get('hi20'), 0)
+    dev = _f(f.get('ma20_dev'), 99)
+    pos250 = _f(f.get('pos_in_250d'), -1)
+    pos60 = _f(f.get('pos_in_60d'), 0.0)
+    q = _rev_q(f)
+    dev60 = ((ma60 - close) / close * 100.0) if (close > 0 and ma60 > 0) else 0.0
+    dev60_ = max(0.0, min(45.0, dev60))
+    below_ma20 = (((ma20 - close) / close * 100.0) if (close > 0 and ma20 > 0) else 0.0)
+    p_hi = 15.0 * max(0.0, min(1.0, dev60_ / 12.0))
+    p_dev = 5.0 * max(0.0, min(1.0, below_ma20 / 6.0))
+    p_250 = 5.0 * max(0.0, min(1.0, (0.85 - pos60) / 0.55))
+    total = max(0.0, min(25.0, (p_hi + p_dev + p_250) * (1.0 + max(0.0, min(1.0, q - 0.5)) * 0.6)))
+    dist_hi = ((hi20 - close) / hi20) if hi20 > 0 else 9.9
+    dist_hi = max(0.0, dist_hi)
+    return dict(total=round(total, 1),
+                p_hi=round(p_hi, 1), p_dev=round(p_dev, 1), p_250=round(p_250, 1),
+                prox_src='低位',
+                dist_hi_pct=round(dist_hi * 100, 2) if hi20 > 0 else None,
+                ma20_dev=round(dev, 2) if dev != 99 else None,
+                pos250=round(pos250, 3) if pos250 >= 0 else None,
+                pos60=round(pos60, 3))
+
+
+def is_overheat(f):
+    """v4 风险/过热项（唯一口径）→ (bool, reasons[])
+
+    反转策略下「过热」= 追涨风险 + 环境不利，按回测口径的 over 列表：
+      - 放量下跌：vol_ratio≥2.5 且 pct_chg<0（杀跌未止）
+      - 20日跌幅>30%：chg20≤−30（自由落体，超跌陷阱）
+      - MA60 乖离>35%：close/ma60−1 ≤ −0.35（远离长期均线，修复极慢）
+      - ATR20>10%（波动失控）
+      - RSI6≤5（跌停级超卖，情绪失控）
+      - 市场温度<55（market_temp 注入；regime 闸）
+      - 炸板率<23.9（zbr 注入；regime 闸）
+    """
+    reasons = []
+    vr = _f(f.get('vol_ratio'), 1.0)
+    pct = _f(f.get('pct_chg'), 0.0)
+    chg20 = _f(f.get('chg20'), 0.0)
+    close = _f(f.get('close'), 0.0)
+    ma60 = _f(f.get('ma60'), 0.0)
+    atr_pct = _f(f.get('atr_pct'), 0.0)
+    rsi6 = _f(f.get('rsi6'), 50.0)
+    if vr >= 2.5 and pct < 0:
+        reasons.append(f'放量下跌(量比{vr:.1f})')
+    if chg20 <= -30:
+        reasons.append(f'20日跌幅{chg20:.0f}%')
+    if close > 0 and ma60 > 0 and (close / ma60 - 1) <= -0.35:
+        reasons.append(f'MA60乖离{(close / ma60 - 1) * 100:.0f}%')
+    if atr_pct > 10.0:
+        reasons.append(f'ATR{atr_pct:.1f}%')
+    if rsi6 <= 5:
+        reasons.append(f'RSI6={rsi6:.1f}跌停级超卖')
+    tmin, zmin = _regime_limits(f)
+    mt = _safe_num(f.get('market_temp'))
+    if mt is None:
+        reasons.append('市场温度缺失')
+    elif mt < tmin:
+        reasons.append(f'市场温度{mt:.0f}<{tmin:.0f}')
+    zb = _safe_num(f.get('zbr'))
+    if zb is None:
+        reasons.append('炸板率缺失')
+    elif zb < zmin:
+        reasons.append(f'炸板率{zb:.1f}<{zmin:g}')
+    return bool(reasons), reasons
 
 
 def resonance(f):
-    """量价共振三条（与 basalt 提示词的信心档位同源，机器可算）
+    """反转共振三条（与 basalt 提示词/档位同源，机器可算）→ dict(n_hit,total,hits,missing,over)
 
-    ① 放量上涨：量比≥1.2 且 当日涨跌>0
-    ② 多头排列：MA5>MA10>MA20>MA60
-    ③ MACD 红柱放大：柱体>0 且较前一日放大
-    另算"过热/矛盾"四条（RSI6≥80、缩量上涨、20日涨>30%、60日位置≥95%）
+    ① 超卖：RSI6 ≤ 35
+    ② 低位：60日位置 ≤ 0.30
+    ③ 缩量：量比 ≤ 1.2
+    over = 风险/环境项（见 is_overheat），含 regime（v4.1：market_temp / zbr 缺失按不通过，fail-closed）
     """
+    rsi6 = _f(f.get('rsi6'), 50.0)
+    pos60 = _f(f.get('pos_in_60d'), 0.5)
+    vr = _f(f.get('vol_ratio'), 1.0)
     conds = (
-        ('放量上涨', (_f(f.get('vol_ratio'), 0) >= 1.2 and _f(f.get('pct_chg'), 0) > 0)),
-        ('多头排列', bool(f.get('ma_bull'))),
-        ('红柱放大', bool(f.get('hist_expand')) and _f(f.get('macd_hist'), 0) > 0),
+        ('超卖', rsi6 <= RES_RSI6),
+        ('低位', pos60 <= RES_POS60),
+        ('缩量', vr <= RES_VR),
     )
-    over = is_overheat(f)[1]     # 过热判定唯一口径：is_overheat（RSI6/60日位置/20日涨幅）
+    r = is_overheat(f)
+    over = r[1]
     hits = [n for n, ok in conds if ok]
     return dict(n_hit=len(hits), total=3, hits=hits,
                 missing=[n for n, ok in conds if not ok], over=over)
 
 
 def allowed_bands(f):
-    """提示词信心档位的**允许区间集合**（与 SYSTEM 逐条对应）
+    """提示词信心档位的允许区间（与 SYSTEM 逐条对应）→ dict(lo,hi,bands,reason,over)
 
-    关键：提示词 40~69 写的是「只成立一条，**或信号互相矛盾**」，所以「成立两条但存在
-    过热项」时 LLM 降到 40~69 是**允许**的（600570：共振2/3、RSI6=85.7、信心62 不算偏离）。
-    返回 dict(lo, hi, bands=[[lo,hi],...], reason, over)；lo/hi 是主档（供满仓闸用）。
+    v4 档位：
+      风险/环境项 ≥2 条 → 0~39（观望）
+      regime 不通过（market_temp<55 或 zbr<23.9，已含在 over 中）→ 最低档
+      三共振 3/3 → 85~100（乐观，满仓档）
+      二共振 2/3 → 70~84（中性，轻仓档）
+      一共振 1/3 → 40~69（中性）
+      0 共振     → 0~39（悲观）
     """
     r = resonance(f)
     hit, over = r['n_hit'], len(r['over'])
-    rsi6 = _f(f.get('rsi6'), 0)
-    pos60 = _f(f.get('pos_in_60d'), 0)
+    reg_bad = _regime_bad(f)
     if over >= 2:
         bands = [[0, 39]]
-        reason = '过热/矛盾≥2：' + '、'.join(r['over'])
-    elif hit >= 3 and pos60 < 0.70 and rsi6 < 80:
+        reason = '风险/环境项≥2：' + '、'.join(r['over'])
+    elif reg_bad:
+        bands = [[0, 39]]
+        reason = 'regime不通过：' + '、'.join(reg_bad)
+    elif hit >= 3:
         bands = [[85, 100]]
-        reason = '三条共振全中且位置/超买达标'
-    elif hit >= 2:
+        reason = '三条共振全中（超卖+低位+缩量）'
+    elif hit == 2:
         bands = [[70, 84]]
         reason = '共振两条'
-        if over >= 1:      # 提示词允许的「信号互相矛盾」档
-            bands.append([40, 69])
-            reason += '（有%s → 亦允许40~69）' % '、'.join(r['over'])
-    else:
+    elif hit == 1:
         bands = [[40, 69]]
-        reason = ('只成立一条' if hit == 1 else '无共振')
+        reason = '只成立一条'
+    else:
+        bands = [[0, 39]]
+        reason = '无共振'
     return dict(lo=bands[0][0], hi=bands[0][1], bands=bands, reason=reason, over=r['over'])
+
+
+def _regime_bad(f):
+    """regime 不通过原因列表；v4.1 起字段缺失也视为不通过（fail-closed，不再放行）。"""
+    out = []
+    tmin, zmin = _regime_limits(f)
+    mt = _safe_num(f.get('market_temp'))
+    if mt is None:
+        out.append('市场温度缺失')
+    elif mt < tmin:
+        out.append(f'市场温度{mt:.0f}<{tmin:.0f}')
+    zb = _safe_num(f.get('zbr'))
+    if zb is None:
+        out.append('炸板率缺失')
+    elif zb < zmin:
+        out.append(f'炸板率{zb:.1f}<{zmin:g}')
+    return out
+
+
+def regime_ok(temp=None, zbr=None, temp_min=None, zbr_min=None):
+    """v4 regime 闸（日级）：temp≥阈值 且 zbr≥阈值。任一为 None 视为不通过。
+    v4.1：阈值可由调用方传入（默认模块常量）。"""
+    t = _safe_num(temp)
+    z = _safe_num(zbr)
+    if t is None or z is None:
+        return False
+    tmin = _safe_num(temp_min)
+    zmin = _safe_num(zbr_min)
+    tmin = REGIME_TEMP_MIN if tmin is None else tmin
+    zmin = REGIME_ZBR_MIN if zmin is None else zmin
+    return bool(t >= tmin and z >= zmin)
 
 
 def confidence_band(f):
@@ -316,63 +448,30 @@ def conf_offband(f, conf, tol=5.0):
         return 0
 
 
-def position_breakdown(f):
-    """位置维 25 分的逐项拆解（v3.0：与 quant_score 同一口径，避免重复计分）
+def full_gates(f, thr_full_score=None, temp=None, zbr=None, temp_min=None, zbr_min=None):
+    """盘后满仓闸门（唯一口径）：分数达标 + 机器档位上限≥85 + 大盘>-6 + 未过热 + regime 通过。
 
-    ① 贴近关键位 15 分：dist = min(距20日高, 距MA20且价在MA20上方)，5% 窗口线性到 0
-    ② MA20 乖离健康 5 分：仅当 ① 用的是「距20日高」时给（0~15%），否则与①同源、不给分
-    ③ 52 周位置 5 分：30%~95% 给满；<30%（深跌）与 >95%（追高）都不给
+    v4.0：
+      - 档位上限≥85 = 三条共振全中（超卖+低位+缩量）
+      - regime 闸：temp≥55 且 zbr≥23.9（temp/zbr 优先用入参，其次 f 内 market_temp/zbr）
+      - 过热/风险项：is_overheat 为 True 直接不给满仓
     """
-    close = _f(f.get('close'))
-    hi20 = _f(f.get('hi20'), 0)
-    ma20 = _f(f.get('ma20'), 0)
-    dev = _f(f.get('ma20_dev'), 99)
-    pos250 = _f(f.get('pos_in_250d'), -1)
-    dist_hi = ((hi20 - close) / hi20) if hi20 > 0 else 9.9
-    dist_hi = max(0.0, dist_hi)
-    dist_ma = ((close - ma20) / ma20) if (ma20 > 0 and close >= ma20) else 9.9
-    if dist_ma < dist_hi:
-        prox_src, dist = 'MA20', dist_ma
-    else:
-        prox_src, dist = '20日高', dist_hi
-    prox = 1 - max(0.0, min(1.0, dist / 0.05))
-    p_hi = 15 * prox
-    p_dev = 5.0 if (prox_src == '20日高' and 0.0 <= dev <= 15.0) else 0.0
-    # v3.1：60日位置≥95%（贴顶追高）时不给 52 周位置分，与过热口径对齐
-    p_250 = 5.0 if (0.30 <= pos250 <= 0.95 and _f(f.get('pos_in_60d'), 0) < 0.95) else 0.0
-    return dict(total=round(min(25.0, p_hi + p_dev + p_250), 1),
-                p_hi=round(p_hi, 1), p_dev=round(p_dev, 1), p_250=round(p_250, 1),
-                prox_src=prox_src,
-                dist_hi_pct=round(dist_hi * 100, 2) if hi20 > 0 else None,
-                ma20_dev=round(dev, 2) if dev != 99 else None,
-                pos250=round(pos250, 3) if pos250 >= 0 else None,
-                pos60=round(_f(f.get('pos_in_60d'), 0), 3))
-
-
-def is_overheat(f):
-    """过热判定（唯一口径）：RSI6>=80 或 60日位置>=95% 或 20日涨幅>=25%。返回 (bool, reasons[])"""
-    rsi6 = _f(f.get('rsi6'), 0.0)
-    pos60 = _f(f.get('pos_in_60d'), 0.0)
-    chg20 = _f(f.get('chg20'), 0.0)
-    reasons = []
-    if rsi6 >= 80:      # 与 resonance 的过热项(RSI6>=80)同口径
-        reasons.append(f'RSI6={rsi6:.1f}')
-    if pos60 >= 0.95:
-        reasons.append(f'60日位置{pos60:.0%}')
-    if chg20 >= 25:
-        reasons.append(f'20日涨幅{chg20:.0f}%')
-    return bool(reasons), reasons
-
-
-def full_gates(f, thr_full_score=None, temp=None):
-    """盘后满仓闸门（唯一口径）：分数达标 + 机器档位上限>=85 + 大盘>-6 + 未过热。
-
-    v3.1：档位上限≥85 = 三条共振全中且 60日位置<70%、RSI6<80；
-    「成立两条」的 70~84 档最多轻仓，不再给满仓（12-11 定）。
-    v3.2（任务 B）：市场温度计 temp 非 None 且 <50 → 不给满仓（直接 False）。
-    """
-    thr_full_score = _f(thr_full_score, float(_DS['thr_full_score']))
-    if temp is not None and _f(temp, 100.0) < 50:
+    from quantdb import DEFAULT_SETTINGS as _DS2
+    thr_full_score = _f(thr_full_score, float(_DS2['thr_full_score']))
+    mt = _safe_num(temp if temp is not None else f.get('market_temp'))
+    zb = _safe_num(zbr if zbr is not None else f.get('zbr'))
+    # v4.1：显式入参 > f 上注入的 settings 值 > DEFAULT_SETTINGS > 常量
+    tmin = _safe_num(temp_min)
+    zmin = _safe_num(zbr_min)
+    if tmin is None:
+        tmin = _safe_num(f.get('regime_temp_min'))
+    if zmin is None:
+        zmin = _safe_num(f.get('regime_zbr_min'))
+    if tmin is None:
+        tmin = _f(_DS2.get('regime_temp_min'), REGIME_TEMP_MIN)
+    if zmin is None:
+        zmin = _f(_DS2.get('regime_zbr_min'), REGIME_ZBR_MIN)
+    if mt is None or zb is None or mt < tmin or zb < zmin:
         return False
     band_hi = _band_hi(f)
     over, _ = is_overheat(f)
@@ -402,33 +501,59 @@ def intraday_market_cap(level, idx_pct):
     return level
 
 
-def apply_temp_cap(level, temp, intraday=False):
-    """市场温度计对买入档位的封顶（任务 B，12-11）：
+def _temp_floor(f=None, temp=None):
+    """读取 temp/zbr 下限：f 上注入的 settings 值 > DEFAULT_SETTINGS > 常量（v4.1）"""
+    try:
+        from quantdb import DEFAULT_SETTINGS as _DS2
+        tmin = _f(_DS2.get('regime_temp_min'), REGIME_TEMP_MIN)
+        zmin = _f(_DS2.get('regime_zbr_min'), REGIME_ZBR_MIN)
+    except Exception:
+        tmin, zmin = REGIME_TEMP_MIN, REGIME_ZBR_MIN
+    if isinstance(f, dict):
+        tv = _safe_num(f.get('regime_temp_min'))
+        zv = _safe_num(f.get('regime_zbr_min'))
+        if tv is not None:
+            tmin = tv
+        if zv is not None:
+            zmin = zv
+    return tmin, zmin
 
-    - 收盘口径（intraday=False）：temp<30 → 买入档全部 '观望'；30<=temp<50 → 满仓降轻仓
-    - 盘中口径（intraday=True）：情绪数据是上一交易日收盘值，只做「不给满仓」
-      （temp<50 时满仓→轻仓），不拿昨日冰点去禁今天的新开仓
-    - 其余原样返回；temp 为 None/非数值视为无温度计，不封顶。
+
+def apply_temp_cap(level, temp, intraday=False, zbr=None, temp_min=None, zbr_min=None):
+    """regime 闸对买入档位的封顶（v4.0）：
+
+    - 收盘口径（intraday=False）：temp<55 或 zbr<23.9 → 买入档全部 '观望'
+      （regime 不通过 = 环境不支持反转抄底，回测口径直接空仓）
+    - 盘中口径（intraday=True）：情绪是上一交易日收盘值，只做「不给满仓」
+      （满仓→轻仓），不拿昨日数据去禁今天的新开仓
+    - v4.1：temp/zbr 缺失（None）视为 regime 不通过（fail-closed），不再放行满仓。
+    - 其余原样返回。
     """
-    if temp is None:
-        return level
     t = _safe_num(temp)
-    if t is None:
-        return level
-    if not intraday and t < 30 and level in ('满仓猛干', '轻仓尝试'):
+    zb = _safe_num(zbr)
+    tmin, zmin = _temp_floor()
+    _tm = _safe_num(temp_min)
+    _zm = _safe_num(zbr_min)
+    if _tm is not None:
+        tmin = _tm
+    if _zm is not None:
+        zmin = _zm
+    bad = (t is None) or (zb is None) or (t < tmin) or (zb < zmin)
+    if not intraday and bad and level in ('满仓猛干', '轻仓尝试'):
         return '观望'
-    if t < 50 and level == '满仓猛干':
+    if bad and level == '满仓猛干':
         return '轻仓尝试'
     return level
 
 
-def _intraday_frac(now=None):
-    """当前时点的交易时段进度 frac（线性口径，与 screener 归一同源）。
+def apply_regime_cap(level, temp=None, zbr=None, intraday=False, temp_min=None, zbr_min=None):
+    """别名（语义更清晰）：regime 封顶 = apply_temp_cap。"""
+    return apply_temp_cap(level, temp, intraday=intraday, zbr=zbr,
+                          temp_min=temp_min, zbr_min=zbr_min)
 
-    两段：9:30–11:30 + 13:00–15:00，共 240 分钟；午休按 11:30 计（frac=0.5）。
-    非交易时段 / 周末 / 开盘 15 分钟内（量未稳定）→ None（不归一）。
-    now 可显式传入（datetime），便于测试不依赖真实时间。
-    """
+
+def _intraday_frac(now=None):
+    """当前时点的交易时段进度 frac（线性口径，与 screener 归一同源）。"""
     import datetime as _dt
     now = now or _dt.datetime.now()
     if now.weekday() >= 5:
@@ -436,24 +561,29 @@ def _intraday_frac(now=None):
     hm = now.hour * 60 + now.minute
     if hm < 9 * 60 + 30 or hm >= 15 * 60:
         return None
-    if hm < 9 * 60 + 45:                       # 开盘 15 分钟内不归一
+    if hm < 9 * 60 + 45:
         return None
     if hm <= 11 * 60 + 30:
         elapsed = hm - (9 * 60 + 30)
     elif hm < 13 * 60:
-        elapsed = 120                          # 午休按 11:30 计
+        elapsed = 120
     else:
         elapsed = 120 + (hm - 13 * 60)
     return round(elapsed / 240.0, 4)
 
 
 def normalize_intraday(f, now=None):
-    """盘中 vol_ratio 归一到全天口径并重算分（与 screener 同口径，修分数口径不一致）。
+    """盘中 vol_ratio 归一到全天口径并重算分。
 
-    - frac = _intraday_frac(now)；非交易时段/开盘15分钟内/frac<0.15 → f 原样返回
-    - 否则 vol_ratio = clamp(vr/frac, 0.02, 6.0)，再 quant_score 重算 score_raw/score_detail/score
+    v4.1：改用 reassess._elapsed_frac 的 U 型时段进度（与 screener.screen 完全同源）；
+    之前这里用 _intraday_frac 线性曲线，重筛深析与候选筛选的 score_raw 可能不一致。
     """
-    frac = _intraday_frac(now)
+    frac = None
+    try:
+        import reassess as _rs
+        frac = _rs._elapsed_frac(now)
+    except Exception:
+        frac = _intraday_frac(now)
     if frac is None or not (0.15 <= frac <= 1.0):
         return f
     vr = _f(f.get('vol_ratio'), 1.0)
@@ -464,27 +594,28 @@ def normalize_intraday(f, now=None):
 
 
 def intraday_level_guard(level, f, temp=None):
-    """盘中档位守卫 → (level2, notes[])：过热降档 → 温度计封顶 → 机器档位闸。
+    """盘中档位守卫 → (level2, notes[])：过热/风险降档 → regime 封顶 → 机器档位闸。
 
-    ① is_overheat 且买入档 → '观望'（过热不追，盘中口径）
-    ② apply_temp_cap(intraday=True)：情绪为上一交易日收盘值，只做「不给满仓」
-    ③ 机器档位 conf_band[1]：<40 → '观望'；<70 且满仓 → '轻仓尝试'
+    ① is_overheat 且买入档 → '观望'（风险项/环境不通过，盘中口径）
+    ② apply_temp_cap(intraday=True)：只做「不给满仓」
+    ③ 机器档位 conf_band[1]：<40 → '观望'；<85 且满仓 → '轻仓尝试'
     """
     notes = []
     over, _ = is_overheat(f)
     if over and level in ('满仓猛干', '轻仓尝试'):
         return '观望', ['过热降档']
-    level2 = apply_temp_cap(level, temp, intraday=True)
+    level2 = apply_temp_cap(level, temp, intraday=True, zbr=f.get('zbr'),
+                            temp_min=f.get('regime_temp_min'), zbr_min=f.get('regime_zbr_min'))
     if level2 != level:
         notes.append(f'温度计降档：{level}→{level2}')
     band_hi = _band_hi(f)
     if band_hi is not None:
         if _f(band_hi, 100) < 40:
             level2 = '观望'
-            notes.append(f'机器档位{band_hi}<40：过热封顶，观望')
-        elif _f(band_hi, 100) < 70 and level2 == '满仓猛干':
+            notes.append(f'机器档位{band_hi}<40：风险封顶，观望')
+        elif _f(band_hi, 100) < 85 and level2 == '满仓猛干':
             level2 = '轻仓尝试'
-            notes.append(f'机器档位{band_hi}<70：满仓降轻仓')
+            notes.append(f'机器档位{band_hi}<85：满仓降轻仓')
     return level2, notes
 
 
@@ -495,66 +626,67 @@ def max_chase_px(buy_hi):
 
 
 def rr_stars(rr_zone):
-    """赔率星级（1~5 星，按回踩赔率 rr_zone）：>=3.0→5，>=2.5→4，>=2.0→3，>=1.5→2，其余 1；
-    None/异常 → 0。"""
+    """赔率星级（1~5 星，按回踩赔率 rr_zone，v4.1 重标定到 3.5N/6N 口径）：
+    >=2.5→5，>=2.0→4，>=1.5→3，>=1.0→2，其余 1；None/异常 → 0。
+
+    注：v4.1 rr_zone 典型 1.5~3.0（回踩越深越接近止损、赔率越高）。
+    """
     v = _safe_num(rr_zone)
     if v is None:
         return 0
-    if v >= 3.0:
-        return 5
     if v >= 2.5:
-        return 4
+        return 5
     if v >= 2.0:
-        return 3
+        return 4
     if v >= 1.5:
+        return 3
+    if v >= 1.0:
         return 2
     return 1
 
 
 def dynamic_buy_lo(f, px):
-    """盘中价 px 时的动态买区下沿（明日 MA10 口径）。
-
-    明日 MA10 = (前9日收盘和 + px) / 10；买线下沿含 MA10，所以股价下跌时它也会下移（滞后）。
-    """
-    m9 = _f(f.get('mean9_prev'))
+    """盘中价 px 时的动态买区下沿（v4.1：以 3.5N 止损与现价几何为准，MA10 仅作约束上限）。"""
+    N = max(_f(f.get('atr20'), 0.0), _f(px) * 0.015)
     sl = _f(f.get('sl') or 0)
     p = _f(px)
     if p <= 0:
         return 0.0
-    ma10_dyn = (m9 * 9 + p) / 10 if m9 > 0 else p
-    lo = max(ma10_dyn, p * 0.96)
+    lo = max(p - 1.5 * N, p * 0.961)
     if sl > 0:
         lo = max(lo, sl * 1.005)
-    return round(lo, 3)
+    return round(min(lo, p * 0.985), 3)
 
 
 def pullback_floor(f):
-    """回踩极限位：价格与 MA10 的收敛点 = 前 9 日均价；不得低于止损锚，跌破 MA20 作废。"""
-    m9 = _f(f.get('mean9_prev'))
+    """回踩极限位（v4.1：反向推导——跌到这里就接近 3.5N 止损，跌破即作废）。"""
+    N = max(_f(f.get('atr20'), 0.0), _f(f.get('close'), 0.0) * 0.015)
+    close = _f(f.get('close'), 0.0)
     sl = _f(f.get('sl') or 0)
-    ma20 = _f(f.get('ma20') or 0)
     entry, parts = None, []
-    if m9 > 0:
-        entry = round(m9, 3)
-        parts.append(f'MA10收敛{m9:.2f}')
-    if sl > 0:
-        s_ = round(sl * 1.005, 3)
-        parts.append(f'止损锚{s_:.2f}')
-        entry = s_ if entry is None else max(entry, s_)
-    cancel = round(ma20, 3) if ma20 > 0 else None
+    if close > 0:
+        base = max(sl * 1.005 if sl > 0 else 0.0, close - 1.5 * N)
+        entry = round(base, 3)
+        parts.append(f'低吸{base:.2f}')
+    cancel = round(sl, 3) if sl > 0 else None
     if cancel:
-        parts.append(f'跌破{cancel:.2f}作废')
+        parts.append(f'跌破{cancel:.2f}止损')
     return dict(entry=entry, cancel=cancel, parts=parts)
 
 
 def price_zones(f):
-    """结构性价位 + 诚实赔率（v2）
+    """结构性价位 + 诚实赔率（v4.1 审计后研究候选 B）
 
-    设计口径（短线波段，持有 1~5 个交易日）：
-    - 止损 = 1.6×ATR20，且不宽于 −8%、不窄于 −3%
-    - 止盈 = max(现价+2.4×ATR20, 现价×1.06, 20日高×1.01)，不高于 +30%
-      即「1.5 倍止损距离」为基准，同时尊重 20 日高这一真实阻力位
-    - 赔率分别按「现价入场」与「回踩买区入场」计算
+    口径：
+    - N = max(ATR20, close*1.5%)
+    - 止损 sl = close − 3.5*N（不设 8% 上限；仓位 30%/15%）
+    - 止盈 tp1 = close + 6.0*N（v4.1 取消 15% 封顶；入场 ATR≥2.5% 时相当于至少 +15%）
+    - tp2 = min(max(tp1*1.15, close + 8.0*N), close*1.45)（延伸目标，仅展示）
+    - 买区 buy_hi = close*1.02（允许 +2% 跳空开盘），buy_lo = close*0.985（回踩 1.5%）
+    - rr_now = (tp1-close)/(close-sl) ≈ 1.71；rr_zone = (tp1-buy_lo)/(buy_lo-sl)，展示上限 3.0
+    出场语义：止损用 low 触价、止盈用 high 触价（盘中触及即成交）；无 BE/移动止损/时间止损。
+    回测（real 现金顺序、30/15 fixed）胜率 56.6% / 盈亏比 1.94 / PF 2.49 / CAGR 10.39%（样本内）；
+    严格 walk-forward 年化仅约 4.6%，属于研究候选，不能当作已稳健验证。
     """
     close = _f(f['close'])
     if close <= 0:
@@ -563,34 +695,19 @@ def price_zones(f):
                     risk_pct=0.0, target_pct=0.0,
                     max_chase=max_chase_px(0.0), rr_stars=rr_stars(0.0),
                     pullback_floor=None, buy_lo_dyn=0.0)
-    N = max(_f(f.get('atr20'), 0.0), close * 0.015)      # ATR 下限 1.5%，防退化
-    # 止损距离由 ATR 决定：至少 1.6ATR 或 3%，最多 8%。
-    risk = max(1.6 * N, close * 0.03)
-    risk = min(risk, close * 0.08)
-    sl = close - risk
-    # 止盈：1.5 倍止损距离（≈2.4N）+ 至少 +6% + 20 日高上方 1%；上限同时受 ATR 与 +30% 约束
-    tp1 = max(close + 2.4 * N, close * 1.06, _f(f.get('hi20'), 0.0) * 1.01)
-    # 新鲜压力位不作止盈锚点：止盈改用现价 +8%（且不超过该高点）。
-    if f.get('hi20_fresh') and _f(f.get('hi20'), 0.0) > close:
-        tp1 = min(tp1, close * 1.08, _f(f.get('hi20'), 0.0) * 0.995)
-    tp1 = min(tp1, close + 6.0 * N, close * 1.30)
-    hi60 = _f(f.get('hi60'), 0.0)
-    tp2 = max(close + 4.0 * N, tp1 * 1.10, hi60 if hi60 > tp1 * 1.02 else 0.0)
-    tp2 = min(tp2, close * 1.60)
-    # 买区：可小幅追（+0.5%），回踩不深于 −4%；且必须高于止损（否则赔率分母为负）
-    buy_hi = close * 1.005
-    buy_lo = max(_f(f.get('ma10'), 0.0), close - 1.2 * N, close * 0.96, sl * 1.005)
-    # v3：MA10 高于现价时 buy_lo 会被顶到现价上方（13/302 只），「等回踩」实际是追高
-    buy_lo = min(buy_lo, close * 0.995)
-    # v4/B5：买区下沿距止损 ≥1×ATR，否则 rr_zone 虚高（止损贴脸、回踩即扫）
-    if buy_lo - sl < N:
-        buy_lo = sl + N
-    if buy_lo >= buy_hi:
-        buy_lo = close * 0.985
+    N = max(_f(f.get('atr20'), 0.0), close * 0.015)
+    sl = close - SL_MULT * N
+    tp1 = close + TP_MULT * N
+    if TP_CAP is not None:
+        tp1 = min(tp1, close * (1.0 + TP_CAP))
+    tp2 = min(max(tp1 * 1.15, close + 8.0 * N), close * 1.45)
+    buy_hi = close * 1.02
+    buy_lo = max(close - 1.5 * N, sl * 1.005, close * 0.961)
+    buy_lo = min(buy_lo, close * 0.985)
     risk = max(close - sl, 0.01)
     rr_now = _f((tp1 - close) / risk, 0.0)
     rr_zone = _f((tp1 - buy_lo) / max(buy_lo - sl, 0.01), 0.0)
-    rr_zone = min(rr_zone, 20.0)          # 回踩越接近止损，赔率越极端，封顶避免输出 579 这种噪声值
+    rr_zone = min(rr_zone, 3.0)
     if rr_now >= RR_ACTION:
         action = '现价可买'
     elif rr_zone >= RR_ZONE_ACTION:
@@ -604,7 +721,7 @@ def price_zones(f):
                 risk_pct=round((1 - sl / close) * 100, 2),
                 target_pct=round((tp1 / close - 1) * 100, 2),
                 max_chase=max_chase_px(buy_hi),
-                rr_stars=rr_stars(round(rr_zone, 2)),   # 星级与下发的 rr_zone 同口径（避免舍入边界错位）
+                rr_stars=rr_stars(round(rr_zone, 2)),
                 pullback_floor=pullback_floor({**f, 'sl': sl}),
                 buy_lo_dyn=dynamic_buy_lo({**f, 'sl': sl}, close))
 
@@ -637,7 +754,6 @@ def trailing_stop(entry_px, base_sl, high_since, cur_px, atr_N,
         info = (f'ATR跟踪：最高 {high_since:.2f} − {atr_mult}×ATR → 止损 {eff:.2f}'
                 if raised else '')
         return eff, raised, info
-    # breakeven 模式（默认）：触发线 = 成本 × (1 + trigger_pct%)
     trigger_px = entry_px * (1.0 + trigger_pct / 100.0)
     try:
         hs = float(high_since) if high_since else float(cur_px)
@@ -663,7 +779,6 @@ def apply_view_override(level, view, below_sl, in_holdings):
 
     - 跌破止损（价格事实）→ 立即止损，任何观点都不能翻案
     - 观点悲观但没破止损：持仓票只降为「观望」并提示减仓，**不再直接给「立即止损」**
-      （历史教训：v2 曾用 LLM 悲观把未破止损的持仓票判止损，次日 +4.55%）
     """
     if below_sl:
         return level, ''
@@ -674,23 +789,28 @@ def apply_view_override(level, view, below_sl, in_holdings):
     if not in_holdings and level in ('满仓猛干', '轻仓尝试'):
         return '观望', 'LLM悲观: 降为观望'
     return level, ''
+
+
 ACTION_COLORS = {'现价可买': '#2563eb', '不参与': '#6b7280'}
 
 
 def final_level(quant_score_v, basalt_view, confidence, risk, below_sl,
                 thr_full_score=None, thr_full_conf=None, thr_light_score=None,
                 rr_now=9.0, rr_zone=9.0, mkt_adj=0,
-                thr_full_rr=None, thr_light_rr=None, band_hi=None):
-    """四色终评 v2.2：四道闸
+                thr_full_rr=None, thr_light_rr=None, band_hi=None,
+                temp=None, zbr=None, overheat=False,
+                regime_temp_min=None, regime_zbr_min=None):
+    """四色终评 v4.0：与前端 detail.js 本地推导同形（保证前端可复现）
 
-    ① 赔率闸：满仓要求现价赔率 ≥ thr_full_rr；轻仓要求「现价赔率 ≥ thr_light_rr 或 回踩赔率 ≥ RR_ZONE_ACTION(2.0)」
-    ② 大盘否决：mkt_adj ≤ -6（大盘极弱）时不给满仓
-    ③ 机器档位闸：band_hi < 70（共振不足两条 / 过热≥2 条）时不给满仓
-       （LLM 信心在过热票上会给出 62~72，单靠 conf≥70 会被绕过）
-    ④ 过热封顶：band_hi < 40（过热/矛盾≥2 条）时最多「观望」，不给任何买入档
-    quant_score_v 传 score_raw（四维原始分），不传加因子后的分数，避免阈值随大盘平移
+    满仓猛干：band_hi≥85 且 raw≥thr_full_score 且 观点乐观 且 conf≥thr_full_conf
+              且 risk≤0.55 且 rr_now≥thr_full_rr 且 mkt>-6 且 未过热 且 regime 通过
+    轻仓尝试：raw≥thr_light_score 且 (rr_now≥thr_light_rr 或 rr_zone≥RR_ZONE_ACTION)
+              且 band_hi≥40 且 观点非悲观 且 regime 通过
+    否则观望；below_sl → 立即止损。
+
+    参数说明：temp/zbr 为 v4 regime 闸（None 时若 f 内也无该字段则不触发 regime 否决，
+    由调用方保证注入；full_gates/apply_temp_cap 在调用方另做兜底）。
     """
-    # C1：门槛单一来源——未传值时一律回退 quantdb.DEFAULT_SETTINGS，不再各自硬编码
     thr_full_score = _f(thr_full_score, float(_DS['thr_full_score']))
     thr_full_conf = _f(thr_full_conf, float(_DS['thr_full_conf']))
     thr_light_score = _f(thr_light_score, float(_DS['thr_light_score']))
@@ -698,21 +818,27 @@ def final_level(quant_score_v, basalt_view, confidence, risk, below_sl,
     thr_light_rr = _f(thr_light_rr, float(_DS['thr_light_rr']))
     if below_sl:
         return '立即止损'
-    # v2.2：机器档位 0~39（过热/矛盾 ≥2 条）→ 最多观望，不给任何买入档
+    # 机器档位 0~39（风险/环境项≥2 或 regime 不通过）→ 最多观望
     if band_hi is not None and _f(band_hi, 100) < 40:
+        return '观望'
+    # regime 闸（v4.1）：阈值可由调用方传入；temp/zbr 任一缺失按不通过处理（fail-closed）。
+    t = _safe_num(temp)
+    z = _safe_num(zbr)
+    tmin = _safe_num(regime_temp_min)
+    zmin = _safe_num(regime_zbr_min)
+    tmin = REGIME_TEMP_MIN if tmin is None else tmin
+    zmin = REGIME_ZBR_MIN if zmin is None else zmin
+    if t is None or z is None or t < tmin or z < zmin:
         return '观望'
     view = basalt_view or '中性'
     conf = _f(confidence, 0)
     rk = _f(risk, 0.6)
-    # 机器档位闸（v3.1）：档位上限 < 85 不给满仓——只有「三条共振全中且 60日位置<70%、
-    # RSI6<80」的干净形态才配满仓；「成立两条」（70~84）最多轻仓。
-    if band_hi is not None and _f(band_hi, 100) < 85:
-        pass
-    elif (quant_score_v >= thr_full_score and view == '乐观' and conf >= thr_full_conf
-            and rk <= 0.55 and rr_now >= thr_full_rr and _f(mkt_adj, 0) > -6):
+    if (band_hi is not None and _f(band_hi, 100) >= 85
+            and quant_score_v >= thr_full_score and view == '乐观' and conf >= thr_full_conf
+            and rk <= 0.55 and rr_now >= thr_full_rr and _f(mkt_adj, 0) > -6 and not overheat):
         return '满仓猛干'
-    # v4/B2：轻仓不再被 LLM 单点乐观打开——必须 score_raw≥轻仓线 + 赔率闸
-    if quant_score_v >= thr_light_score and \
-            (rr_now >= thr_light_rr or rr_zone >= RR_ZONE_ACTION):
+    if (quant_score_v >= thr_light_score
+            and (rr_now >= thr_light_rr or rr_zone >= RR_ZONE_ACTION)
+            and (band_hi is None or _f(band_hi, 100) >= 40) and view != '悲观'):
         return '轻仓尝试'
     return '观望'

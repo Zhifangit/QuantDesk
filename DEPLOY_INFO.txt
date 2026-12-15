@@ -1,38 +1,36 @@
 QuantDesk distribution package
-Version: v3.0 + 2026-12-13 patchset
-Built: 2026-12-13
+Version: v4.1.0 (second-audit revision; engine.VERSION = v4.1)
+Built: 2026-12-16
 License/usage: personal quantitative dashboard, no auth - bind to 127.0.0.1 only
 
-LLM: OPTIONAL. This package ships with an EMPTY llm_config.json.
-  Out of the box it runs entirely on the built-in formula engine (no API key needed,
-  no external request, fastest mode). To enable AI commentary, open the web UI
-  Settings -> LLM Settings and fill in API URL + API key + model name, or copy
-  llm_config.example.json to llm_config.json and edit it.
+Start here: docs/RELEASE_NOTES_V4_1_20261216.md
+Full audit: docs/AUDIT_ROUND2_20261216.md; sub-reports: docs/audit_round2/01..06
+
+What changed in v4.1 (details in docs/RELEASE_NOTES_V4_1_20261216.md):
+  1. v4.0 backtest +106% was cash/slot look-ahead; realistic order = 211 trades / +75.1% / CAGR 4.81% / MDD -15.66% / win 79.6% / payoff 0.44 / PF 1.70.
+  2. Fixed blocking v4.0 migration SQL syntax error (legacy big_day filter survived), one-time migration tag.
+  3. Default screen_top_n=5; default positions 30%/15%; exit geometry: stop close-3.5N / take-profit close+6N (no 15% cap), no BE/trail.
+  4. Regime thresholds now flow through engine; regime injected before LLM; missing market_temp/zbr fail-closed.
+  5. Intraday paths unified: U-shaped volume normalization, effective pct, live RR and thr_full_rr in auction/reassess/rescreen.
+  6. K-line detail now shows v4.1 four-dimension scoring and corrected texts; conclusion board only shows current engine version + watchpool/holdings section; stale picks fixed.
+  7. Added run_paper_batch.py (standalone process) to avoid py_mini_racer V8 crash in Windows server thread.
+
+Research candidate B (in-sample 2015-2026, real cash order, fixed 30/15):
+  122 trades / win 56.6% / avg win +30.6% / avg loss -15.8% / payoff 1.94 / PF 2.49 / total +225.0% / CAGR 10.39% / MDD -10.1%.
+  CAVEAT: strict walk-forward CAGR only 4.64%; bootstrap CAGR CI 3.8-19.5%; 2024-26 win 47.6% / MDD -28.3%. Not a robust 10% proof; shadow-trade first.
+
+LLM: OPTIONAL. This package ships with an EMPTY llm_config.example.json; llm_config.json is excluded.
+  Empty/absent config = built-in formula engine, no API key needed. Configure via web Settings -> LLM.
 
 Package contents
-  - Code: app.py engine.py screener.py datalayer.py quantdb.py watchdog.py and the rest
+  - Code: app.py engine.py screener.py datalayer.py quantdb.py auction.py reassess.py and the rest
   - Frontend: static/apple/*.js, style.css
-  - Launchers: start_quantdesk.vbs (silent) / start_quantdesk.bat / start_quantdesk.ps1,
-               stop_quantdesk.vbs, run.sh (Linux/macOS)
-  - Docs: README.md, DEPLOY.md, docs/CHANGELOG_20261213.md (full change log)
-  - Config: llm_config.json (EMPTY template, no keys), llm_config.example.json
-  - EXCLUDED: data/ (runtime DB + logs), __pycache__/, exports/, any private notes
+  - Launchers: start_quantdesk.vbs / start_quantdesk.bat / start_quantdesk.ps1, stop_quantdesk.vbs, run.sh
+  - Tests: test_v4.py (15 cases), test_smoke.py; run_paper_batch.py
+  - Docs: README.md, DEPLOY.md, docs/RELEASE_NOTES_V4_1_20261216.md, docs/AUDIT_ROUND2_20261216.md, docs/audit_round2/*
+  - Config: llm_config.example.json, rs_baseline.json, rs_universe.txt
+  - EXCLUDED: data/, exports/, .git/, llm_config.json, __pycache__/, _audit/, personal notes
 
-What changed in this patchset (details in docs/CHANGELOG_20261213.md)
-  1. LLM made fully optional: empty config = built-in formula engine (no network, <0.01s per stock)
-  2. Settings UI: new "LLM Settings" card (API URL / key / model) with connect test and
-     one-click revert to formula mode; saving applies instantly, no restart
-  3. screener.py: dropped amount-ordering candidate pool; quant score decides (300 -> 643 candidates)
-  4. board.js: added missing runNow(); watchlist shown even without conclusions; log auto-refresh
-  5. sim.js: manual buy price input
-  6. datalayer.py: weekend backfill fixed (was returning 0 on non-trading days)
-  7. watchdog.py: no more console popups (psutil + socket probe + hidden window)
-  8. start/stop_quantdesk.vbs: silent launchers (pure ASCII)
-  9. dash.js: eypai refresh now passes refresh=1
- 10. dq.js / style.css: health badge color fixed (was red-on-green)
-
-Notes
-  - Backend .py changes need a service restart to take effect; frontend .js/.css only need a page reload.
-  - Start the service via start_quantdesk.vbs so the watchdog keeps it alive (survives terminal exit).
-  - Keep .vbs / .bat pure ASCII: cmd parses GBK, wscript parses ANSI, UTF-8 Chinese breaks both.
-  - First run builds an empty DB and syncs the whole market (about 5-8 minutes).
+Data/runtime state after installing this package on the original C:\QuantDesk:
+  - data/quant.db migrated to v4.1, latest bar 2026-12-15; 14 v4.1 conclusions on 2026-12-15 all "观望" (regime 34.1<55, main picks 0).
+  - Original v3 live backup: C:\AI\qd_audit\backup_QuantDesk_v3_20261216

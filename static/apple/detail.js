@@ -1,6 +1,24 @@
 /* QuantDesk apple detail — K线详情弹窗（MACD/九转/四色推导） */
 var _thrCache = null;
 async function openDetail(code) {
+  // 数据准备阶段：先隐藏弹窗并清掉上一只的残留，等所有内容 ready 后一次性显示，杜绝"半窗→全窗"跳变
+  var _m = document.getElementById('modal');
+  if (_m) _m.classList.remove('on');
+  var _t = document.getElementById('mtitle'), _h2 = document.getElementById('mhead2'), _md = document.getElementById('mdetail');
+  if (_h2) _h2.innerHTML = '';
+  if (_md) _md.innerHTML = '';
+  if (chart) { chart.dispose(); chart = null; }
+  var _ch = document.getElementById('chart');
+  if (_ch) {
+    _ch.style.height = (window.innerWidth <= 820 ? '380px' : '560px');
+    _ch.innerHTML = '';
+  }
+  // 并发发起慢请求：与 kline 同时开始，避免正文最后才等它们导致"半窗→全窗"
+  const divergencePromise = api('/api/divergence?codes=' + encodeURIComponent(code)).catch(() => null);
+  if (!_thrCache) {
+    const settingsPromise = api('/api/settings').catch(() => ({}));
+    _thrCache = await settingsPromise;   // 提前等，确保后续渲染块内无 await
+  }
   const d = await api('/api/kline/' + code);
   let ov = ((OVERVIEW || {}).conclusions || []).find(x => x.code === code);
   const pick = ((OVERVIEW || {}).picks || []).find(p => p.code === code);
@@ -17,8 +35,8 @@ async function openDetail(code) {
     ov = { name: wpName || code, level: '', score_raw: f.score_raw, score_detail: f.score_detail, score_adj: f.score_raw, _fb: true, buy_lo: f.zones && f.zones.buy_lo, buy_hi: f.zones && f.zones.buy_hi, tp1: f.zones && f.zones.tp1, sl: f.zones && f.zones.sl, rr_now: f.zones && f.zones.rr_now, rr_zone: f.zones && f.zones.rr_zone, action: f.zones && f.zones.action };
     try {
       const T2 = await api('/api/settings') || {};
-      const tLS = num(T2.thr_light_score ?? 65), tLR = num(T2.thr_light_rr ?? 0.9);
-      ov.level = (num(f.score_raw) >= tLS && ((f.zones && num(f.zones.rr_now)) >= tLR || (f.zones && num(f.zones.rr_zone)) >= 2.0)) ? '轻仓尝试' : '观望';
+      const tLS = num(T2.thr_light_score ?? 15), tLR = num(T2.thr_light_rr ?? 0.25);
+      ov.level = (num(f.score_raw) >= tLS && ((f.zones && num(f.zones.rr_now)) >= tLR || (f.zones && num(f.zones.rr_zone)) >= 0.35)) ? '轻仓尝试' : '观望';
     } catch (e) { ov.level = '观望'; }
   }
   const nm = (ov?.name && ov.name.trim()) ? ov.name : ((pick?.name && pick.name.trim()) ? pick.name : code);
@@ -63,7 +81,7 @@ async function openDetail(code) {
   const tdLblS = { show: true, position: 'inside', fontSize: 10, color: '#fff', fontWeight: 700, formatter: () => 'S9' };
   series.push({ name: '九转买', type: 'scatter', xAxisIndex: 0, yAxisIndex: 0, data: tdB, z: 5, symbol: 'rect', symbolSize: 20, itemStyle: { color: UP, borderRadius: 4 }, label: tdLblB });
   series.push({ name: '九转卖', type: 'scatter', xAxisIndex: 0, yAxisIndex: 0, data: tdS, z: 5, symbol: 'rect', symbolSize: 20, itemStyle: { color: DN, borderRadius: 4 }, label: tdLblS });
-  document.getElementById('modal').classList.add('on');
+  // 弹窗在所有内容填充完毕后（函数末尾）才显示，避免图表先出、正文后出的半窗跳变
   if (chart) chart.dispose();
   // 图表高度响应式：手机别占满屏，决策信息才能尽快进入视野
   var isNarrow = window.innerWidth <= 820;
@@ -119,67 +137,88 @@ async function openDetail(code) {
   const rSeg = rat.match(/\[RS评级(\d+)(?:\(([^)]*)\))?\s*([+-]?\d+)\]/) || rat.match(/RS评级(\d+)\(([^)]*)\)\s*([+-]?\d+)/);
   const oSeg = rat.match(/\[过热降级:?([^\]]+)\]/) || rat.match(/\[过热降级:([^\]]+)\]/);
   const adjChip = v => v > 0 ? `<b class="up">+${v}</b>` : v < 0 ? `<b class="dn">${v}</b>` : `<b style="color:var(--muted)">0</b>`;
-  const facRow = (nm, adj, why) => `<tr><th style="width:110px;color:var(--txt);font-weight:500">${esc(nm)}</th><td style="width:48px">${adjChip(adj)}</td><td style="color:var(--muted-2)">${esc(why || '无')}</td></tr>`;
+  const facRow = (nm, adj, why) => `<tr><th style="width:110px;color:var(--txt);font-weight:500">${esc(nm)}</th><td style="width:48px">${adjChip(adj)}</td><td style="color:var(--muted-2)">${esc(why || "无")}</td></tr>`;
   let facHtml = `<table class="dtable">
-    ${facRow('大盘因子', mSeg ? +mSeg[1] : 0, mSeg ? mSeg[2] : '')}
-    ${facRow('行业因子', iSeg ? +iSeg[1] : 0, iSeg ? iSeg[2] : '')}
-    ${facRow('RS相对强度', rSeg ? +rSeg[3] : (f.rs_adj || 0), rSeg ? (`评级${rSeg[1]}，超额(20/50/120日) ${rSeg[2] || '—'}`) : (f.rs ? `评级${f.rs.rs_rating}（超额 ${f.rs.rs20}/${f.rs.rs50}/${f.rs.rs120}%）` : ''))}
-    ${oSeg ? facRow('过热降级', 0, oSeg[1]) : ''}
-  </table>
-  <div class="info-banner" style="margin-top:12px">⚖️ 赔率/操作：现价赔率 <b>${fmt(ov?.rr_now)}</b> · 回踩赔率 <b>${fmt(ov?.rr_zone)}</b> · 建议 <b style="color:var(--blue)">${esc(ov?.action || '—')}</b></div>
+    ${facRow("大盘因子", mSeg ? +mSeg[1] : 0, mSeg ? mSeg[2] : "")}
+    ${facRow("行业因子", iSeg ? +iSeg[1] : 0, iSeg ? iSeg[2] : "")}
+    ${facRow("RS相对强度", rSeg ? +rSeg[3] : (f.rs_adj || 0), rSeg ? (`评级${rSeg[1]}，超额(20/50/120日) ${rSeg[2] || "—"}`) : (f.rs ? `评级${f.rs.rs_rating}（超额 ${f.rs.rs20}/${f.rs.rs50}/${f.rs.rs120}%）` : ""))}
+  </table>`;
+  // v4.1：反转四维评分（v4.0 前端未改，只显示旧“辅助因子”；这里把当前引擎的评分明细补回）
+  let dimHtml = "";
+  {
+    const sd = ov?.score_detail || (f && f.score_detail) || null;
+    if (sd) {
+      const r6 = num(f.rsi6 ?? 50), vr = num(f.vol_ratio ?? 1), pos = num(f.pos_in_60d ?? 0.5);
+      const q = Math.max(0, Math.min(1, (35 - r6) / 35));
+      const dev60 = (f.close && f.ma60) ? ((f.ma60 - f.close) / f.close * 100) : null;
+      dimHtml = `<div class="dsec-h">🧭 反转四维评分 <span class="hint" style="font-weight:400">（引擎 v4.1；合计 score_raw）</span></div>
+        <table class="dtable">
+          <tr><th style="width:110px">超跌趋势</th><td style="width:70px"><b>${fmt(sd.trend, 1)}</b> / 15</td><td>25×√q×0.6；q=(35−RSI6)/35=${fmt(q, 2)}；RSI6=${fmt(r6, 1)}，越超卖越高</td></tr>
+          <tr><th>超卖动能</th><td><b>${fmt(sd.momentum, 1)}</b> / 25</td><td>25×q；RSI6 越低越高（当前 ${fmt(r6, 1)}）</td></tr>
+          <tr><th>缩量量能</th><td><b>${fmt(sd.volume, 1)}</b> / 25</td><td>12×clip((3−量比)/2.7,0,1)+12.5×q；量比=${fmt(vr, 2)}，缩量/超卖越高</td></tr>
+          <tr><th>低位位置</th><td><b>${fmt(sd.position, 1)}</b> / 25</td><td>深度超跌 p_hi/15（MA60−close=${dev60 == null ? "—" : fmt(dev60, 1) + "%"}）+ MA20下方乖离 p_dev/5 + 60日位置低位 p_250/5（pos60=${fmt(pos * 100, 0)}%）；仓位与乖离按 q 放大</td></tr>
+        </table>
+        <div class="hint" style="font-size:11.5px;margin:4px 0 8px">四维满分 100；v4.1 只改出场/仓位（止损 3.5N、止盈 close+6N），评分口径与 v4.0 相同。综合分 = 原始分 + 大盘/行业/RS 等辅助因子，只用于排序展示，不定档。</div>`;
+    }
+  }
+  const resHtml = `<div class="info-banner" style="margin-top:12px">⚖️ 赔率/操作：现价赔率 <b>${fmt(ov?.rr_now)}</b> · 回踩赔率 <b>${fmt(ov?.rr_zone)}</b> · 建议 <b style="color:var(--blue)">${esc(ov?.action || "—")}</b></div>
   ${(() => {
     const rs = ov?.resonance || (f && f.resonance) || null;
-    if (!rs) return '';
-    const miss = (rs.missing || []).map(esc).join('、');
-    const over = (rs.over || []).map(esc).join('、');
+    if (!rs) return "";
+    const miss = (rs.missing || []).map(esc).join("、");
+    const over = (rs.over || []).map(esc).join("、");
     const band = ov?.conf_band || (f && f.conf_band) || null;
     const off = ov?.conf_offband === 1;
     return `<div style="margin-top:10px;font-size:13px;color:var(--txt)">
-      🎯 量价共振 <b>${num(rs.n_hit)}/${num(rs.total)}</b>${miss ? ` · 缺 <b class="up">${miss}</b>` : ' · 三条全中'}
-      ${over ? ` · ⚠ 过热/矛盾：${over}` : ''}
-      ${band ? ` · 规则信心档 <b>${num(band[0])}~${num(band[1])}</b>${(ov?.conf_bands || []).length > 1 ? `（或 ${ov.conf_bands.slice(1).map(b => num(b[0]) + '~' + num(b[1])).join('、')}，信号矛盾）` : ''}` : ''}
+      🎯 反转共振 <b>${num(rs.n_hit)}/${num(rs.total)}</b>${miss ? ` · 缺 <b class="up">${miss}</b>` : " · 三条全中"}
+      ${over ? ` · ⚠ 风险/环境项：${over}` : ""}
+      ${band ? ` · 规则信心档 <b>${num(band[0])}~${num(band[1])}</b>${(ov?.conf_bands || []).length > 1 ? `（或 ${ov.conf_bands.slice(1).map(b => num(b[0]) + "~" + num(b[1])).join("、")}，信号矛盾）` : ""}` : ""}
       ${(() => {
-      const pd = ov?.pos_detail || (f && f.pos_detail) || null;
-      if (!pd) return '';
-      return `<div style="margin-top:4px;font-size:12.5px;color:var(--muted-2)">
-          📐 位置维 <b>${fmt(pd.total, 1)}</b>/25 = 距20日高 <b>${fmt(pd.p_hi, 1)}</b>/15（${pd.dist_hi_pct == null ? '—' : fmt(pd.dist_hi_pct, 2) + '%'}）
-          + MA20乖离 <b>${fmt(pd.p_dev, 1)}</b>/5（${pd.ma20_dev == null ? '—' : fmt(pd.ma20_dev, 2) + '%'}）
-          + 52周位置 <b>${fmt(pd.p_250, 1)}</b>/5（${pd.pos250 == null ? '—' : fmt(pd.pos250 * 100, 0) + '%'}）${(pd.pos60 != null && pd.pos60 >= 0.95 && pd.p_250 === 0) ? ' <span style="color:var(--warn)">（60日位置≥95%，高位不追）</span>' : ''}
-          ${pd.p_hi === 0 ? ' · <span style="color:var(--warn)">距20日高已超5%，该项为0</span>' : ''}
-          ${pd.p_250 === 0 && pd.pos250 != null && pd.pos250 < 0.30 ? ' · <span style="color:var(--warn)">52周位置<30%（深跌起步）不得分</span>' : ''}
+        const pd = ov?.pos_detail || (f && f.pos_detail) || null;
+        if (!pd) return "";
+        const dev60 = (f.close && f.ma60) ? ((f.ma60 - f.close) / f.close * 100) : null;
+        return `<div style="margin-top:4px;font-size:12.5px;color:var(--muted-2)">
+          📐 低位位置维 <b>${fmt(pd.total, 1)}</b>/25 = 深度超跌 <b>${fmt(pd.p_hi, 1)}</b>/15（MA60−close ${dev60 == null ? "—" : fmt(dev60, 2) + "%"}）
+          + MA20下方乖离 <b>${fmt(pd.p_dev, 1)}</b>/5（${pd.ma20_dev == null ? "—" : fmt(pd.ma20_dev, 2) + "%"}）
+          + 60日位置低位 <b>${fmt(pd.p_250, 1)}</b>/5（pos60 ${pd.pos60 == null ? "—" : fmt(pd.pos60 * 100, 1) + "%"}）
+          ${pd.p_hi === 0 ? " · ⚠ MA60 未高于现价，深度超跌项为 0" : ""}
+          ${pd.p_250 === 0 && pd.pos60 != null ? " · ⚠ 60日位置≥85%，低位项为 0" : ""}
         </div>`;
-    })()}
-      ${off ? `<b style="color:var(--warn)"> ⚠ 实际信心偏离档位</b>` : ''}
+      })()}
+      ${off ? `<b style="color:var(--warn)"> ⚠ 实际信心偏离档位</b>` : ""}
     </div>`;
   })()}`;
-  let derHtml = '';
+  let derHtml = "";
   try {
-    if (!_thrCache) { try { _thrCache = await api('/api/settings') || {}; } catch (e) { _thrCache = {}; } }
-    const T = _thrCache;
-    const tFS = num(T.thr_full_score ?? 85), tFC = num(T.thr_full_conf ?? 70), tLS = num(T.thr_light_score ?? 65), tFR = num(T.thr_full_rr ?? 1.4), tLR = num(T.thr_light_rr ?? 0.9);
-    const raw = num(ov?.score_raw), conf = num(ov?.confidence), rk = num(ov?.risk), rrn = num(ov?.rr_now), rrz = num(ov?.rr_zone), vw = ov?.basalt_view || '—', mkt = num(ov?.factors?.mkt ?? 0);
-    const g = (ok, txt) => `<div class="derow"><span class="mk" style="color:${ok ? 'var(--dn)' : 'var(--up)'}">${ok ? '✓' : '✗'}</span><span>${txt}</span></div>`;
+    const T = _thrCache || {};
+    const tFS = num(T.thr_full_score ?? 25), tFC = num(T.thr_full_conf ?? 70), tLS = num(T.thr_light_score ?? 15), tFR = num(T.thr_full_rr ?? 0.30), tLR = num(T.thr_light_rr ?? 0.25);
+    const tT = num(T.regime_temp_min ?? 55), tZ = num(T.regime_zbr_min ?? 23.9);
+    const raw = num(ov?.score_raw), conf = num(ov?.confidence), rk = num(ov?.risk), rrn = num(ov?.rr_now), rrz = num(ov?.rr_zone), vw = ov?.basalt_view || "—", mkt = num(ov?.factors?.mkt ?? 0);
+    const mt = (f.market_temp != null ? num(f.market_temp) : null), zb = (f.zbr != null ? num(f.zbr) : null);
+    const regimeOk = mt != null && zb != null && mt >= tT && zb >= tZ;
+    const riskOver = (ov?.resonance?.over || []).length;
+    const overheat = ov?.overheat === 1 || riskOver > 0;
     const _bandHi = (ov?.conf_band && ov.conf_band[1] != null) ? num(ov.conf_band[1]) : null;
-    const full = raw >= tFS && vw === '乐观' && conf >= tFC && rk <= 0.55 && rrn >= tFR && mkt > -6 && !(_bandHi != null && _bandHi < 70);
-    const light = raw >= tLS && (rrn >= tLR || rrz >= 2.0) && !(_bandHi != null && _bandHi < 40);
-    derHtml = `<div class="dsec-h">🎨 四色推导</div>` +
-      g(raw >= tLS, `分数闸：原始分 <b>${fmt(raw, 1)}</b> · 轻仓线${tLS} ${raw >= tLS ? '过' : '不过'} / 满仓线${tFS} ${raw >= tFS ? '过' : '不过'}`) +
-      g(vw === '乐观', `观点闸：basalt=<b>${esc(vw)}</b>（仅满仓需乐观；轻仓吃分数+赔率）`) +
+    const g = (ok, txt) => `<div class="derow"><span class="mk" style="color:${ok ? "var(--dn)" : "var(--up)"}">${ok ? "✓" : "✗"}</span><span>${txt}</span></div>`;
+    const full = raw >= tFS && vw === "乐观" && conf >= tFC && rk <= 0.55 && rrn >= tFR && mkt > -6 && (_bandHi == null || _bandHi >= 85) && !overheat && regimeOk;
+    const light = raw >= tLS && (rrn >= tLR || rrz >= 0.35) && (_bandHi == null || _bandHi >= 40) && vw !== "悲观" && !overheat && regimeOk;
+    derHtml = `<div class="dsec-h">🎨 四色推导（v4.1 口径）</div>` +
+      g(raw >= tLS, `分数闸：原始分 <b>${fmt(raw, 1)}</b> · 轻仓线${tLS} ${raw >= tLS ? "过" : "不过"} / 满仓线${tFS} ${raw >= tFS ? "过" : "不过"}`) +
+      g(vw === "乐观" || (vw !== "悲观" && raw >= tLS), `观点闸：basalt=<b>${esc(vw)}</b>（满仓需乐观；轻仓不吃悲观）`) +
       g(conf >= tFC, `信心闸：<b>${Math.round(conf)}%</b> ≥${tFC}（仅满仓看）`) +
       g(rk <= 0.55, `风险闸：风险分 <b>${fmt(rk)}</b> ≤0.55（仅满仓看）`) +
-      g(rrn >= tFR || rrz >= 2.0, `赔率闸：现价赔率 <b>${fmt(rrn)}</b> ≥${tFR}满仓 / ≥${tLR}轻仓（回踩${fmt(rrz)}≥2.0 也算）`) +
+      g(rrn >= tFR || rrz >= 0.35, `赔率闸：现价赔率 <b>${fmt(rrn)}</b> ≥${tFR}满仓 / ≥${tLR}轻仓（回踩${fmt(rrz)}≥0.35 也算）`) +
       g(mkt > -6, `大盘闸：大盘因子 <b>${fmt(mkt, 1)}</b> > -6（≤-6 时不给满仓）`) +
-      (vw === '悲观' ? `<div style="margin-top:2px;font-size:12.5px;font-weight:700;color:var(--up)">⛔ 悲观覆盖：basalt悲观 → 降为观望（持仓只提示减仓，止损以价格为准）</div>` : '') +
-      (ov?.conf_band && num(ov.conf_band[1]) < 70 ? `<div style="margin-top:2px;font-size:12.5px;font-weight:700;color:var(--warn)">🚦 机器档位闸：档位上限 ${num(ov.conf_band[1])} &lt;70 → 不给满仓</div>` : '') +
-      (ov?.conf_band && num(ov.conf_band[1]) < 40 ? `<div style="margin-top:2px;font-size:12.5px;font-weight:700;color:var(--up)">🚦 过热/矛盾≥2条 → 最多观望</div>` : '') +
-      (oSeg ? `<div style="margin-top:2px;font-size:12.5px;font-weight:700;color:var(--warn)">🔥 过热降级触发：满仓降轻仓</div>` : '') +
-      `<div style="margin-top:8px;font-size:15px;font-weight:600">→ 终评：${esc(ov?.level || '—')}${vw === '悲观' ? '（悲观否决覆盖）' : (full && ov?.level === '观望') ? '（满仓闸门已过，但过热/风控降档→观望）' : (full && ov?.level === '轻仓尝试') ? '（满仓路径→过热降为轻仓）' : full ? '（满仓路径）' : light ? '（轻仓路径）' : '（观望路径）'}${ov?.level === '满仓猛干' ? ' · 单票全仓（只买这一支）' : ov?.level === '轻仓尝试' ? ` · 单票半仓（${T.pos_light_pct ?? 50}%）` : (full && ov?.overheat ? ' · 0% 仓位：满足满仓闸门但短期过热，等回踩买区再看' : ' · 建议仓位 0%')}</div>`;
-  } catch (e) { derHtml = ''; }
+      g(regimeOk, `regime闸：温度 <b>${mt == null ? "—" : fmt(mt, 1)}</b> ≥${tT} 且 炸板率 <b>${zb == null ? "—" : fmt(zb, 2)}</b> ≥${tZ}`) +
+      g(!overheat, `风险/环境项：<b>${overheat ? (ov?.resonance?.over || []).map(esc).join("、") : "无"}</b>（命中任一 → 不给满仓/轻仓）`) +
+      g(_bandHi == null || _bandHi >= 85, `机器档位：<b>${ov?.conf_band ? num(ov.conf_band[0]) + "~" + num(ov.conf_band[1]) : "—"}</b>（满仓需上限≥85；轻仓需下限≥40）`) +
+      `<div style="margin-top:8px;font-size:15px;font-weight:600">→ 终评：${esc(ov?.level || "—")}${full && ov?.level === "观望" ? "（满仓闸门已过，但被风控/环境降档→观望）" : full ? "（满仓档路径）" : light ? "（轻仓档路径）" : "（观望路径）"}${ov?.level === "满仓猛干" ? ` · 单票 ${T.pos_full_pct ?? 30}% 仓位` : ov?.level === "轻仓尝试" ? ` · 单票 ${T.pos_light_pct ?? 15}% 仓位` : " · 建议仓位 0%"}</div>`;
+  } catch (e) { derHtml = ""; }
   /* 价量背离 7 因子只读诊断（不进评分/不改档位）。失败静默，不影响详情主体。 */
   let divHtml = '';
   try {
-    const dv = await api('/api/divergence?codes=' + encodeURIComponent(code));
-    const dr = ((dv.rows || []).find(x => x.code === code));
+    const dv = await divergencePromise;
+    const dr = dv && ((dv.rows || []).find(x => x.code === code));
     if (dr) {
       const lvCls = dr.level === '强背离' ? 'bad' : (dr.level === '中等背离' ? 'warn' : 'neutral');
       const facRows = Object.keys(dr.factors || {}).map(k => {
@@ -202,9 +241,11 @@ async function openDetail(code) {
   document.getElementById('mdetail').innerHTML = `
     <div class="dsec-h">🧠 BASALT 观点</div>
     <div style="font-size:13px;color:var(--txt);line-height:1.7">${esc(basaltTxt)}</div>
+    ${resHtml}
     ${divHtml}
-    <div class="dsec-h">📊 因子明细</div>
+    <div class="dsec-h">🔧 辅助因子（大盘/行业/RS · 仅排序展示）</div>
     ${facHtml}
+    ${dimHtml}
     ${derHtml}
     <div class="dsec-h">📐 技术指标</div>
     <table class="dtable dtable-1col">
@@ -221,5 +262,9 @@ async function openDetail(code) {
       <tr><th>量比(不含当日)</th><td>${fmt(f.vol_ratio_prev)}</td></tr>
       <tr><th>MA20乖离</th><td>${f.ma20_dev != null ? (Number(f.ma20_dev) >= 0 ? '+' : '') + fmt(f.ma20_dev, 2) + '%' : '—'}</td></tr>
     </table>`;
+  // 所有内容（图表+决策信息+正文）已就位，此刻才显示弹窗——一次成型，零半窗跳变
+  if (_m) _m.classList.add('on');
+  // 弹窗显示后再 resize 一次，确保 echarts 在可见容器里按最终尺寸重绘
+  try { if (chart) chart.resize(); } catch (e) { }
 }
 function closeModal() { document.getElementById('modal').classList.remove('on'); if (chart) { chart.dispose(); chart = null; } }

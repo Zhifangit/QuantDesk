@@ -202,19 +202,30 @@ def reassess_all(db, progress=None):
             _feat = _json.loads(c.get('features') or '{}')
         except Exception:
             _feat = {}
-        # 盘后闸门：统一口径 engine.full_gates（分数/机器档位/大盘/过热）；数据缺失按不满足处理
+        # v4.0：regime（市场温度 + 炸板率）注入特征，供 is_overheat/full_gates/allowed_bands 判环境项
+        _tmin4, _zmin4 = engine.REGIME_TEMP_MIN, engine.REGIME_ZBR_MIN
         try:
             import market_temp as _mt4
             _db4 = qdb.get_conn()
             try:
-                _temp = _mt4.compute(_db4).get('score')
+                _mv4 = _mt4.compute(_db4)
+                _tmin4 = qdb.get_number(_db4, 'regime_temp_min', engine.REGIME_TEMP_MIN)
+                _zmin4 = qdb.get_number(_db4, 'regime_zbr_min', engine.REGIME_ZBR_MIN)
             finally:
                 _db4.close()
+            _temp = _mv4.get('score')
+            _zbr = _mv4.get('zbr')
         except Exception:
-            _temp = None
+            _temp, _zbr = None, None
+        if _temp is not None:
+            _feat.setdefault('market_temp', _temp)
+        if _zbr is not None:
+            _feat.setdefault('zbr', _zbr)
+        _feat['regime_temp_min'] = _tmin4
+        _feat['regime_zbr_min'] = _zmin4
         gates_ok = engine.full_gates({**_feat, 'score_raw': c.get('score_raw'),
                                       'mkt_adj': c.get('mkt_adj')}, thr_full_score,
-                                     temp=_temp)
+                                     temp=_temp, zbr=_zbr)
         res = signals.price_verdict(
             lv, cur, buy_lo=blo, buy_hi=bhi, sl=sl, tp1=tp1,
             pct=pct, vr=vr, vr_ok=vr_ok, vr_strong=vr_strong,

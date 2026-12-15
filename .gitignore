@@ -2,6 +2,7 @@
 # Runtime data: database, K-line cache, logs, snapshots. Never commit.
 data/
 exports/
+releases/
 .backup_*/
 _audit/
 

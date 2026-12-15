@@ -56,7 +56,7 @@ PAGES.settings = async function (app) {
   const wl = (OVERVIEW?.watchlist) || [];
   html += `<div class="card" style="padding:24px 28px;margin-bottom:20px"><div style="font-size:14px;font-weight:600;margin-bottom:12px">自选池（${wl.length} 只）</div>
     <table class="tbl"><tr><th>代码</th><th>名称</th><th>类型</th><th></th></tr>${wl.map(c => `<tr><td>${esc(c.code)}</td><td>${esc(c.name || '')}</td><td>${esc(c.category || '')}</td><td><button class="btn sm ghost" onclick="delCode('${esc(jsq(c.code))}')">移除</button></td></tr>`).join('') || '<tr><td colspan="4" class="hint">空</td></tr>'}</table>
-    <div style="margin-top:12px;display:flex;gap:8px"><input id="newcode" class="sm input" placeholder="代码或名称（如 600000 / 浦发银行）" style="flex:1"><button class="btn sm" onclick="addCode()">添加</button></div></div>`;
+    <div style="margin-top:12px;display:flex;gap:8px"><input id="newcode" class="sm input" placeholder="代码或名称（如 603893 / 片仔癀）" style="flex:1"><button class="btn sm" onclick="addCode()">添加</button></div></div>`;
 
   html += `<div class="card" style="padding:24px 28px;margin-bottom:20px"><div style="font-size:14px;font-weight:600;margin-bottom:12px">LLM 设置</div>
     <div class="hint" style="margin-bottom:12px">填写 OpenAI 兼容接口（如 DeepSeek / 通义 / 本地 Ollama）。三项留空 = 不调用任何大模型，全部结论改用本地公式算法快速产出。</div>

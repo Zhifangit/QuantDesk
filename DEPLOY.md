@@ -1,6 +1,8 @@
 # QuantDesk 部署指南
 
-**v3.0.0** · 适用于 Windows / Linux / macOS 单机部署
+**v4.1.0** · 适用于 Windows / Linux / macOS 单机部署
+
+> v4.1 第二次审计修订：请先读 `docs/RELEASE_NOTES_V4_1_20261216.md` 与 `docs/AUDIT_ROUND2_20261216.md`。v4.0 的 +106% 回测含前视，v4.1 现实口径见发布说明；本指南的通用部署命令仍适用。
 
 本包为完整可运行版本，包含全部源码、前端资源与跨平台启动脚本。**无需任何 API Key 即可运行**——LLM 仅为可选增强，配置方式见第 4 节。
 
