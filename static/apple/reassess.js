@@ -56,6 +56,7 @@ function decisionCard(r) {
     </div>
     <div class="rs-mid">
       <span class="kv">现价 ${fmt(r.px)} ${chg}</span>
+      ${sigChip(r)}
       ${posChip(r)}${lvChip(r.level)}
       ${aux ? `<span class="chip neutral">${esc(aux)}</span>` : ''}
     </div>
@@ -68,6 +69,17 @@ function decisionCard(r) {
     </div>
     <details class="disclose"><summary>${r.detail ? '依据 · ' + esc(r.detail) : '依据 · 盘后档位 ' + esc(r.level || '—')}</summary><div class="hint" style="padding:0 12px 8px">${esc(r.rationale || '')}</div></details>
   </div>`;
+}
+
+/* 信号判定价标注：现价可买等动作是基于缓存时点价判定的；现价漂移≥1%时醒目提示过时 */
+function sigChip(r) {
+  const sig = r.sig_px != null ? num(r.sig_px) : null;
+  const px = r.px != null ? num(r.px) : null;
+  if (!sig || !px || !isFinite(sig) || !isFinite(px)) return '';
+  const drift = (px - sig) / sig * 100;
+  if (Math.abs(drift) < 1) return `<span class="chip neutral" title="决策信号基于该价判定">判定价 ${fmt(sig, 2)}</span>`;
+  const dir = drift > 0 ? '+' : '';
+  return `<span class="chip warn" title="信号基于判定价，现价已明显偏离——勿直接用旧信号下单">⚠ 判定价 ${fmt(sig, 2)}（现价${dir}${fmt(drift, 1)}% 已偏离）</span>`;
 }
 
 /* 决策动作着色：出手/谨慎→绿蓝，放弃/不追/取消→红，观察→中性 */

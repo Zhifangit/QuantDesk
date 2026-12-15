@@ -56,16 +56,17 @@ def default_universe(db):
     """默认标的集：自选池 ∪ 最新筛选榜（与用户决策相关）；不足 8 只回退全市场流动性前 120。"""
     codes = set(r[0] for r in db.execute('SELECT code FROM codes'))
     pk = db.execute('SELECT MAX(date) d FROM screen_picks').fetchone()
-    if pk and pk['d']:
+    pk_date = pk[0] if pk else None   # 兼容 Row 与 tuple 两种连接
+    if pk_date:
         codes |= set(r[0] for r in db.execute(
-            'SELECT code FROM screen_picks WHERE date=?', (pk['d'],)))
+            'SELECT code FROM screen_picks WHERE date=?', (pk_date,)))
     if len(codes) >= 8:
         return sorted(codes)
     rows = db.execute("""
         SELECT code, SUM(amount) amt FROM kline
         WHERE date >= (SELECT MAX(date) FROM kline) AND amount > 0
         GROUP BY code ORDER BY amt DESC LIMIT 120""").fetchall()
-    return [r['code'] for r in rows] if rows else sorted(codes)
+    return [r[0] for r in rows] if rows else sorted(codes)
 
 
 def _load_panel(db, codes, date, days):

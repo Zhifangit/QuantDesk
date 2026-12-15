@@ -538,3 +538,6 @@ html, body { touch-action: pan-x pan-y; }          /* 拦住原生 pinch，交�
 .rs-nums b { display: block; font-size: 13px; color: var(--txt); font-weight: var(--fw-medium); font-variant-numeric: tabular-nums; margin-top: 2px; }
 .rs-card .disclose { margin-top: 8px; }
 .rs-card .disclose > summary { font-size: 11px; }
+
+/* 模拟盘「应对策略」列：长中文不逐字竖排，整表横向滚动 */
+table.tbl th.pbcell, table.tbl td.pbcell { white-space: nowrap; min-width: 96px; }

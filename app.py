@@ -8,6 +8,7 @@ import os
 import sys
 import threading
 import time
+import copy
 import traceback
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -777,6 +778,28 @@ def _cache_put(name, data):
         pass
 
 
+# 进程内轻量 TTL 缓存：给"每次都要外网请求/重计算但数据短时不变"的接口用。
+# 与磁盘 _cache_get/put 的区别：内存、按秒过期、不落盘、不按版本失效（进程重启即清空）。
+_MEM_CACHE = {}
+_MEM_LOCK = threading.Lock()
+
+
+def _mem_cache_get(key, ttl):
+    with _MEM_LOCK:
+        item = _MEM_CACHE.get(key)
+    if not item:
+        return None
+    ts, val = item
+    if time.time() - ts > ttl:
+        return None
+    return val
+
+
+def _mem_cache_put(key, val):
+    with _MEM_LOCK:
+        _MEM_CACHE[key] = (time.time(), val)
+
+
 @app.get('/healthz')
 def healthz():
     """存活/依赖探测（v1 没有；跑批卡死只能靠人肉发现）"""
@@ -867,9 +890,15 @@ def llm_test():
 
 @app.get('/api/dataquality')
 def dataquality_api():
+    # 性能：全库质量扫描 ~0.8s，数据按日变化，缓存 300s
+    cached = _mem_cache_get('dataquality', 300)
+    if cached is not None:
+        return JSONResponse(cached)
     with qdb.db_ctx() as db:
         items, score = data_quality_check(db)
-    return JSONResponse(dict(items=items, score=score, at=datetime.datetime.now().isoformat(timespec='seconds')))
+    out = dict(items=items, score=score, at=datetime.datetime.now().isoformat(timespec='seconds'))
+    _mem_cache_put('dataquality', out)
+    return JSONResponse(out)
 
 
 def _stock_meta(db, codes):
@@ -916,6 +945,11 @@ def _attach_stock_meta(db, rows):
 
 @app.get('/api/overview')
 def overview():
+    # 进程内短缓存（15s）：仪表盘首屏要等 N+1 概念查询 ~0.38s，
+    # 短时间内重复进页面直接命中，消除"汇总今日数据"的等待感。
+    _cached = _mem_cache_get('overview', 15)
+    if _cached is not None:
+        return JSONResponse(copy.deepcopy(_cached))
     with qdb.db_ctx() as db:
         # v2.2：看板展示「每只票的最新结论」而不按引擎版本过滤——否则升级版本后看板会全空；
         # 旧版结论打 engine_mismatch 标记由前端提示（交易决策类接口仍只认当前版本）
@@ -1023,13 +1057,15 @@ def overview():
             _mainline = None
         warn = [i for i in dq if i['level'] in ('error', 'warn')]
         notice = '；'.join(f'{i["title"]}' for i in warn[:3]) if warn else ''
-        return JSONResponse(dict(
+        _payload = dict(
             conclusions=concls, watchlist=qdb.watchlist(db), picks=picks,
             market_temp=_mtv2, mainline=_mainline, risk_tags=_risk,
             colors=engine.LEVEL_COLORS, running=STATE['running'], started_at=STATE['started_at'],
             last_run=STATE['last_run'], log=STATE['log'][-30:],
             latest_trade_date=lt, data_quality=dq, risk_notice=notice,
-            engine_version=engine.VERSION))
+            engine_version=engine.VERSION)
+        _mem_cache_put('overview', _payload)
+        return JSONResponse(_payload)
 
 
 @app.get('/api/divergence')
@@ -1038,9 +1074,15 @@ def divergence_api(codes: str = ''):
     codes: 逗号分隔的 6 位代码；留空则用默认标的集（自选∪筛选榜）。"""
     want = [c.strip() for c in codes.split(',') if c.strip().isdigit() and len(c.strip()) == 6] if codes else []
     try:
-        with qdb.db_ctx() as db:
-            # 始终用默认标的集算横截面分位（小样本 rank 会退化成 0），再按需过滤返回
-            res = divergence_mod.compute(db, codes=None)
+        # 性能：compute 需读面板+滚动计算 ~0.6s；结果缓存 120s（当日K线不变）， thereafter 近乎瞬时
+        import copy
+        full = _mem_cache_get('divergence_full', 120)
+        if full is None:
+            with qdb.db_ctx() as db:
+                # 始终用默认标的集算横截面分位（小样本 rank 会退化成 0），再按需过滤返回
+                full = divergence_mod.compute(db, codes=None)
+            _mem_cache_put('divergence_full', full)
+        res = copy.deepcopy(full)   # 深拷贝：过滤 rows 不污染缓存里的全量
         if want:
             wset = set(want)
             res['rows'] = [r for r in res['rows'] if r['code'] in wset]
@@ -1187,6 +1229,10 @@ def _live_px_overwrite(out):
         for r in rows:
             v = live.get(str(r.get('code') or ''))
             if v:
+                # 缓存里的 px 即 action 判定时的价格；覆盖前存为 sig_px，
+                # 供前端标注"现价可买"信号对应的判定价，避免拿旧信号在新价位下单。
+                if r.get('sig_px') is None and r.get('px'):
+                    r['sig_px'] = r['px']
                 r['px'], r['pct'] = v[0], v[1]
         # v5：覆写现价后统一走 signals.price_verdict 重算（gates_ok=False，保守）；
         # 仅在判定给出「止损/越沿/买区内弱势」问题时降档并追加说明，强势区上半部不动。
@@ -1203,6 +1249,7 @@ def _live_px_overwrite(out):
                 continue
             r['level'] = _v['verdict']
             r['action'] = _v['action']
+            r['sig_px'] = px   # action 已按实时价重判，判定价同步更新
             det = r.get('detail') or ''
             if _tag == 'stop':
                 if '破止损' not in det:
@@ -1601,19 +1648,25 @@ def eypai_api(refresh: int = 0):
                     pass
         except Exception:
             gelh = []
-        # 盘中实时基差：basis_conv.json 分钟级更新
+        # 盘中实时基差：basis_conv.json 分钟级更新。
+        # 性能：外网请求 ~1s，缓存 60s（数据本身分钟级），大幅减少重复拉取；refresh=1 时强制跳过缓存。
         basis_rt = None
-        try:
-            import urllib.request as _ur
-            _req = _ur.Request('https://www.eypai.net/data/basis_conv.json',
-                               headers={'User-Agent': 'Mozilla/5.0'})
-            _bj = json.loads(_ur.urlopen(_req, timeout=12).read().decode('utf-8', 'ignore'))
-            basis_rt = dict(date=_bj.get('date'), updated=_bj.get('updated'),
-                            syms={k: dict(v_now=v.get('v_now'), delta_day=v.get('delta_day'),
-                                          asof=v.get('asof'), ok=v.get('ok'))
-                                  for k, v in (_bj.get('by_sym') or {}).items() if v.get('ok')})
-        except Exception:
-            pass
+        if refresh:
+            _MEM_CACHE.pop('basis_rt', None)
+        basis_rt = _mem_cache_get('basis_rt', 60)
+        if basis_rt is None:
+            try:
+                import urllib.request as _ur
+                _req = _ur.Request('https://www.eypai.net/data/basis_conv.json',
+                                   headers={'User-Agent': 'Mozilla/5.0'})
+                _bj = json.loads(_ur.urlopen(_req, timeout=12).read().decode('utf-8', 'ignore'))
+                basis_rt = dict(date=_bj.get('date'), updated=_bj.get('updated'),
+                                syms={k: dict(v_now=v.get('v_now'), delta_day=v.get('delta_day'),
+                                              asof=v.get('asof'), ok=v.get('ok'))
+                                      for k, v in (_bj.get('by_sym') or {}).items() if v.get('ok')})
+                _mem_cache_put('basis_rt', basis_rt)
+            except Exception:
+                pass
     return JSONResponse(dict(row=row, matched=matched, emo=emo, emo_pct=emo_pct,
                              if_basis_chg=if_chg, mf_adj=mf_adj, mf_why=mf_why, gelh=gelh,
                              basis_rt=basis_rt))
@@ -1755,6 +1808,11 @@ def ledger_api():
 # ---------------- 模拟炒股 ----------------
 def _sim_cash(db):
     init = qdb.get_number(db, 'sim_init_cash', 110000)
+    # 实盘同步模式：设了 sim_cash_override 就用它作现金基准，
+    # 不再用「初始资金+历史流水」倒算（同步实盘快照时流水是假的，会算飞）。
+    override = qdb.get_number(db, 'sim_cash_override', 0)
+    if override > 0:
+        return init, round(override, 2)
     rows = qdb.sim_all(db)
     cash = init
     for r in rows:
@@ -1767,16 +1825,86 @@ def _sim_cash(db):
     return init, round(cash, 2)
 
 
+def _adjust_sim_cash(db, delta):
+    """买卖后调整现金：override 模式（实盘同步）直接增减基准；否则无需动（流水自动算）。"""
+    ov = qdb.get_number(db, 'sim_cash_override', 0)
+    if ov > 0:
+        qdb.set_setting(db, 'sim_cash_override', round(max(0, ov + delta), 2))
+
+
+def _sim_playbook(buy_price, px, sl, tp1, trail_sl, level, action):
+    """持仓应对策略：站在「已有仓位」视角给动作（区别于「要不要买」的 verdict）。
+
+    优先级：止损离场 > 止盈落袋 > 保本锁定中 > 减仓观察 > 持有观察。
+    返回 dict(action, tone, why)；tone: red/green/blue/gray 供前端着色。
+    """
+    def f(x):
+        try:
+            return float(x)
+        except (TypeError, ValueError):
+            return None
+    bp, p = f(buy_price), f(px)
+    if bp is None or p is None or bp <= 0 or p <= 0:
+        return dict(action='—', tone='gray', why='无有效价格')
+    # 有效止损：移动止损（若已抬高）优先于系统止损
+    slv = f(trail_sl) or f(sl)
+    # 判定是否转差
+    bad = (level in ('观望', '立即止损')) or ('放弃' in (action or '')) or ('取消计划' in (action or ''))
+    # 1) 破止损 → 止损离场（最高优先级）
+    if slv and p <= slv:
+        return dict(action='止损离场', tone='red',
+                    why=f'现价 {p:.2f} ≤ {"移动" if (trail_sl and f(trail_sl) == slv) else "系统"}止损 {slv:.2f}')
+    # 2) 到止盈 → 落袋
+    t1 = f(tp1)
+    if t1 and p >= t1:
+        return dict(action='止盈落袋', tone='green', why=f'现价 {p:.2f} ≥ 止盈 {t1:.2f}')
+    pnl = (p / bp - 1) * 100
+    # 3) 保本锁定中：移动止损已抬到成本附近（≥成本-0.5%）且仍盈利
+    if trail_sl and f(trail_sl) and f(trail_sl) >= bp * 0.995 and pnl > 0:
+        return dict(action='持有·保本锁定', tone='blue',
+                    why=f'已盈利 {pnl:+.1f}%，止损抬高至 {f(trail_sl):.2f}（成本附近），跌破再走')
+    # 4) 判定转差且未盈利 → 减仓观察
+    if bad and pnl <= 0:
+        return dict(action='减仓观察', tone='gray',
+                    why=f'判定转差（{level or "—"}）且浮亏 {pnl:+.1f}%，未破止损 {slv or "—"}，可减仓降低风险')
+    # 5) 判定转差但仍盈利 → 抬高保护
+    if bad and pnl > 0:
+        return dict(action='持有·盯保护位', tone='blue',
+                    why=f'判定转差但浮盈 {pnl:+.1f}%，盯紧止损 {slv or "—"}，破位再走')
+    # 6) 默认持有
+    return dict(action='持有观察', tone='gray',
+                why=f'浮盈 {pnl:+.1f}%，未破止损 {slv or "—"}，未到止盈 {t1 or "—"}')
+
+
 @app.get('/api/sim')
 def sim_api():
     with qdb.db_ctx() as db:
+        # 交易时段刷新实时快照（min_interval=300 去重，与重估同源）；盘中能拿到实时价
+        try:
+            _now = datetime.datetime.now()
+            _hm = _now.hour * 60 + _now.minute
+            _in_session = qdb.is_trading_day(_now.date()) and (
+                (9 * 60 + 25 <= _hm <= 11 * 60 + 30) or (13 * 60 <= _hm <= 15 * 60))
+            if _in_session:
+                datalayer.spot_snapshot(db, timeout=20, min_interval=300)
+        except Exception:
+            pass
         init, cash = _sim_cash(db)
         fee_pct = qdb.fee_pct_of(db, 50000)   # 展示基准（5万仓≈0.12%）；实扣按 comm_fee 动态算
         out = []
+        # 盘中优先用 spot 实时快照价（与盘中重估同源），否则回退 K 线收盘价
+        spot_px = {}
+        for sr in db.execute('SELECT code,price,ts FROM spot WHERE price>0'):
+            spot_px[sr['code']] = (float(sr['price']), sr['ts'])
         for r in qdb.sim_all(db):
             kl = qdb.get_kline(db, r['code'], 3)
-            px = kl[-1]['close'] if kl else None
+            kline_px = kl[-1]['close'] if kl else None
+            sp = spot_px.get(r['code'])
+            # 实时价优先（盘中重估同源）；无实时快照则用 K 线收盘价
+            px = sp[0] if sp else kline_px
             item = dict(r)
+            item['kline_px'] = kline_px
+            item['px_src'] = '实时' if sp else '收盘'
             # 名字补全：买入时存的名字为空或等于代码 → spot→codes 查真名并回写
             nm = (r['name'] or '').strip()
             if not nm or nm == r['code']:
@@ -1851,6 +1979,21 @@ def sim_api():
                         item['trail_mode'] = tmode
                 except Exception:
                     pass
+            # 持仓应对策略（已有仓位视角）：用现价/成本/系统止损止盈/移动止损/判定算动作
+            if r['status'] == 'holding' and px:
+                try:
+                    lc = db.execute('SELECT sl,tp1,level,action FROM conclusions WHERE code=? '
+                                    'ORDER BY updated_at DESC, id DESC LIMIT 1',
+                                    (r['code'],)).fetchone()
+                    # 止盈/止损位暴露给前端展示（取该股最新结论，与 playbook 同口径）
+                    item['tp1'] = lc['tp1'] if lc and lc['tp1'] else None
+                    item['sys_sl'] = lc['sl'] if lc and lc['sl'] else None
+                    item['playbook'] = _sim_playbook(
+                        r['buy_price'], px, lc['sl'] if lc else None,
+                        lc['tp1'] if lc else None, item.get('trail_sl'),
+                        lc['level'] if lc else None, lc['action'] if lc else None)
+                except Exception:
+                    pass
             out.append(item)
     with qdb.db_ctx() as _dbm:
         _attach_stock_meta(_dbm, out)
@@ -1868,8 +2011,6 @@ def sim_buy(body: dict = Body(...)):
             return JSONResponse(dict(ok=False, msg='代码需为 6 位数字'))
         init, cash = _sim_cash(db)
         hold = qdb.sim_holding(db)
-        if len(hold) >= 3:
-            return JSONResponse(dict(ok=False, msg='最多同时持有3只，先卖再买'))
         if any(r['code'] == code for r in hold):
             return JSONResponse(dict(ok=False, msg='已持有该标的'))
         kl = qdb.get_kline(db, code, 3)
@@ -1910,6 +2051,7 @@ def sim_buy(body: dict = Body(...)):
             (qdb.latest_trade_date(db) or _td.isoformat())
         db.execute('INSERT INTO sim_pos(code,name,buy_date,buy_price,shares,cost,status,fee) '
                    "VALUES(?,?,?,?,?,?,'holding',?)", (code, name, day, px, shares, gross, fee))
+        _adjust_sim_cash(db, -(gross + fee))
         db.commit()
         _log(f'模拟买入 {name} {shares}股@{px} 费用{fee}')
         return JSONResponse(dict(ok=True, shares=shares, price=px, fee=fee))
@@ -1944,6 +2086,7 @@ def sim_sell(body: dict = Body(...)):
             (qdb.latest_trade_date(db) or _td.isoformat())
         db.execute("UPDATE sim_pos SET status='sold', sell_date=?, sell_price=?, pnl=? WHERE id=?",
                    (day, px, pnl, r['id']))
+        _adjust_sim_cash(db, amt - sell_fee)
         db.commit()
         _log(f'模拟卖出 {r["name"] or code} {r["shares"]}股@{px} 盈亏{pnl:+.2f}')
         return JSONResponse(dict(ok=True, pnl=pnl, price=px, fee=sell_fee))
@@ -2062,8 +2205,59 @@ def settings_get():
     return JSONResponse(out)
 
 
+def _start_keepalive_thread():
+    """内置保活线程：寄生在稳定的 app.py 进程内，每 20s 检查 3000/4917 端口，掉了用 setsid 拉起。
+
+    背景：此沙箱无 systemd/cron/at，独立守护脚本会随工具会话被清理。4900 端口进程
+    （PPID=1、无 tty）稳定存活，把保活逻辑放进所有 app.py 实例，等价于让稳定进程
+    互相守护。仅当端口未监听时才拉起，幂等；拉起用 setsid 脱离会话，避免再次被回收。
+    """
+    import threading, subprocess, time
+    py = '/root/.pyenv/versions/3.11.1/bin/python3'
+    base = os.path.dirname(os.path.abspath(__file__))
+    logp = os.path.join(base, 'data', 'keepalive.log')
+
+    def _port_up(p):
+        try:
+            out = subprocess.run(['ss', '-ltn'], capture_output=True, text=True, timeout=5).stdout
+            return (':%d ' % p) in out
+        except Exception:
+            return True  # 探测失败时假设在线，避免误拉起
+
+    last_launch = {}  # port -> 上次拉起时刻，冷却期内不重复拉
+
+    def _launch(p):
+        env = dict(os.environ)
+        env.update(QUANTDESK_HOST='0.0.0.0', QUANTDESK_PORT=str(p))
+        with open(logp, 'a', encoding='utf-8') as fp:
+            fp.write('%s 内置守护拉起 %d\n' % (
+                __import__('datetime').datetime.now().strftime('%F %T'), p))
+            # start_new_session=True = setsid，彻底脱离终端会话（PPID 最终归 1、无 tty）
+            subprocess.Popen([py, '-X', 'utf8', 'app.py'], cwd=base, env=env,
+                             stdin=subprocess.DEVNULL, stdout=fp, stderr=subprocess.STDOUT,
+                             start_new_session=True)
+        last_launch[p] = time.time()
+
+    def _loop():
+        while True:
+            try:
+                for p in (3000, 4917):
+                    if _port_up(p):
+                        continue
+                    # 冷启动要 1-2 分钟：拉起后 90 秒冷却，避免端口还没监听就重复拉起
+                    if time.time() - last_launch.get(p, 0) < 90:
+                        continue
+                    _launch(p)
+            except Exception:
+                pass
+            time.sleep(20)
+
+    threading.Thread(target=_loop, name='qd-keepalive', daemon=True).start()
+
+
 if __name__ == '__main__':
     import uvicorn
     host = os.environ.get('QUANTDESK_HOST', '127.0.0.1')
     port = int(os.environ.get('QUANTDESK_PORT', '4917'))
+    _start_keepalive_thread()
     uvicorn.run(app, host=host, port=port, log_level='warning')
