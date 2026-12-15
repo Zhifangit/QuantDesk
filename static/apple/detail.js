@@ -1,6 +1,24 @@
 /* QuantDesk apple detail — K线详情弹窗（MACD/九转/四色推导） */
 var _thrCache = null;
 async function openDetail(code) {
+  // 数据准备阶段：先隐藏弹窗并清掉上一只的残留，等所有内容 ready 后一次性显示，杜绝"半窗→全窗"跳变
+  var _m = document.getElementById('modal');
+  if (_m) _m.classList.remove('on');
+  var _t = document.getElementById('mtitle'), _h2 = document.getElementById('mhead2'), _md = document.getElementById('mdetail');
+  if (_h2) _h2.innerHTML = '';
+  if (_md) _md.innerHTML = '';
+  if (chart) { chart.dispose(); chart = null; }
+  var _ch = document.getElementById('chart');
+  if (_ch) {
+    _ch.style.height = (window.innerWidth <= 820 ? '380px' : '560px');
+    _ch.innerHTML = '';
+  }
+  // 并发发起慢请求：与 kline 同时开始，避免正文最后才等它们导致"半窗→全窗"
+  const divergencePromise = api('/api/divergence?codes=' + encodeURIComponent(code)).catch(() => null);
+  if (!_thrCache) {
+    const settingsPromise = api('/api/settings').catch(() => ({}));
+    _thrCache = await settingsPromise;   // 提前等，确保后续渲染块内无 await
+  }
   const d = await api('/api/kline/' + code);
   let ov = ((OVERVIEW || {}).conclusions || []).find(x => x.code === code);
   const pick = ((OVERVIEW || {}).picks || []).find(p => p.code === code);
@@ -63,7 +81,7 @@ async function openDetail(code) {
   const tdLblS = { show: true, position: 'inside', fontSize: 10, color: '#fff', fontWeight: 700, formatter: () => 'S9' };
   series.push({ name: '九转买', type: 'scatter', xAxisIndex: 0, yAxisIndex: 0, data: tdB, z: 5, symbol: 'rect', symbolSize: 20, itemStyle: { color: UP, borderRadius: 4 }, label: tdLblB });
   series.push({ name: '九转卖', type: 'scatter', xAxisIndex: 0, yAxisIndex: 0, data: tdS, z: 5, symbol: 'rect', symbolSize: 20, itemStyle: { color: DN, borderRadius: 4 }, label: tdLblS });
-  document.getElementById('modal').classList.add('on');
+  // 弹窗在所有内容填充完毕后（函数末尾）才显示，避免图表先出、正文后出的半窗跳变
   if (chart) chart.dispose();
   // 图表高度响应式：手机别占满屏，决策信息才能尽快进入视野
   var isNarrow = window.innerWidth <= 820;
@@ -154,8 +172,7 @@ async function openDetail(code) {
   })()}`;
   let derHtml = '';
   try {
-    if (!_thrCache) { try { _thrCache = await api('/api/settings') || {}; } catch (e) { _thrCache = {}; } }
-    const T = _thrCache;
+    const T = _thrCache || {};
     const tFS = num(T.thr_full_score ?? 85), tFC = num(T.thr_full_conf ?? 70), tLS = num(T.thr_light_score ?? 65), tFR = num(T.thr_full_rr ?? 1.4), tLR = num(T.thr_light_rr ?? 0.9);
     const raw = num(ov?.score_raw), conf = num(ov?.confidence), rk = num(ov?.risk), rrn = num(ov?.rr_now), rrz = num(ov?.rr_zone), vw = ov?.basalt_view || '—', mkt = num(ov?.factors?.mkt ?? 0);
     const g = (ok, txt) => `<div class="derow"><span class="mk" style="color:${ok ? 'var(--dn)' : 'var(--up)'}">${ok ? '✓' : '✗'}</span><span>${txt}</span></div>`;
@@ -178,8 +195,8 @@ async function openDetail(code) {
   /* 价量背离 7 因子只读诊断（不进评分/不改档位）。失败静默，不影响详情主体。 */
   let divHtml = '';
   try {
-    const dv = await api('/api/divergence?codes=' + encodeURIComponent(code));
-    const dr = ((dv.rows || []).find(x => x.code === code));
+    const dv = await divergencePromise;
+    const dr = dv && ((dv.rows || []).find(x => x.code === code));
     if (dr) {
       const lvCls = dr.level === '强背离' ? 'bad' : (dr.level === '中等背离' ? 'warn' : 'neutral');
       const facRows = Object.keys(dr.factors || {}).map(k => {
@@ -221,5 +238,9 @@ async function openDetail(code) {
       <tr><th>量比(不含当日)</th><td>${fmt(f.vol_ratio_prev)}</td></tr>
       <tr><th>MA20乖离</th><td>${f.ma20_dev != null ? (Number(f.ma20_dev) >= 0 ? '+' : '') + fmt(f.ma20_dev, 2) + '%' : '—'}</td></tr>
     </table>`;
+  // 所有内容（图表+决策信息+正文）已就位，此刻才显示弹窗——一次成型，零半窗跳变
+  if (_m) _m.classList.add('on');
+  // 弹窗显示后再 resize 一次，确保 echarts 在可见容器里按最终尺寸重绘
+  try { if (chart) chart.resize(); } catch (e) { }
 }
 function closeModal() { document.getElementById('modal').classList.remove('on'); if (chart) { chart.dispose(); chart = null; } }
