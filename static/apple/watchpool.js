@@ -10,7 +10,7 @@ PAGES.watchpool = async function (app) {
     { k: 'sc', label: '分数', num: 1, cls: 'nola gl' },
     { k: 'px', label: '现价', num: 1, cls: 'nola gl' }, { k: 'pct', label: '涨幅', num: 1, cls: 'nola' }, { k: 'vr', label: '量比', num: 1, cls: 'nola' }, { k: 'pos60', label: '60日位置' + itip('60日位置', '现价在过去 60 个交易日高低区间内的分位；越高越贴近近期高点，突破追涨成本越高。'), num: 1, cls: 'nola glp' },
     { k: 'zone', label: '买区' + itip('买区', '突破确认后才允许买入的价格区间：低于下沿=未触发，高于上沿=追高。'), num: 1, cls: 'nola gl' }, { k: 'sl', label: '止损', num: 1, cls: 'nola' }, { k: 'tp1', label: '止盈', num: 1, cls: 'nola glp' },
-    { k: 'act', label: '操作', cls: 'gl' }, { k: 'op', label: '' }
+    { k: 'act', label: '操作', cls: 'gl opcell' }, { k: 'op', label: '' }
   ];
   html += sec('蓄势池', `<span class="hint">${esc(w.date || '')} · ${rows.length}条</span>`, `<div class="tight">${tbl(COLS, rows.map(rowOf))}</div>`);
   if (trend.length) html += sec('趋势池', `<span class="hint">${trend.length}只</span>`, `<div class="tight">${tbl(COLS, trend.map(rowOf))}</div>`);

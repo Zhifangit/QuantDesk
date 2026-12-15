@@ -10,8 +10,15 @@ rem   qt prune-kline 5        keep only last N years of kline
 rem   qt test                 run engine unit tests
 setlocal
 set "BASE=%~dp0"
+rem Resolve python: env var, then bundled venv, then PATH, then a known portable copy.
+set "PY=%QUANTDESK_PYTHON%"
+if not "%PY%"=="" if exist "%PY%" goto :pydone
+set "PY=%BASE%.venv\Scripts\python.exe"
+if exist "%PY%" goto :pydone
 set "PY=C:\TradingAgentsCN\vendors\python\python.exe"
-if not exist "%PY%" set "PY=python"
+if exist "%PY%" goto :pydone
+set "PY=python"
+:pydone
 
 if /i "%~1"=="test" (
   rem v3 audit fix (P2-2): old list missed test_v23 / test_llm_multichannel / test_audit_1210

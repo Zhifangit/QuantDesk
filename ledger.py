@@ -273,7 +273,7 @@ def export_report(db, period='week', asof=None, out_dir=None):
     picks = set()
     try:
         picks = {r['code'] for r in db.execute(
-            "SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks)")}
+            "SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks WHERE date<=(SELECT MAX(date) FROM kline))")}
     except Exception:
         pass
     rows = []

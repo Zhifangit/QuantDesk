@@ -35,7 +35,7 @@ def _watch_universe(db, today=None):
     uni = {r['code'] for r in db.execute('SELECT code FROM codes')}
     try:
         uni |= {r['code'] for r in db.execute(
-            'SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks)')}
+            'SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks WHERE date<=(SELECT MAX(date) FROM kline))')}
         uni |= {r['code'] for r in db.execute(
             "SELECT DISTINCT code FROM conclusions WHERE date>=date(?, '-10 day')", (today,))}
     except Exception:
@@ -103,7 +103,7 @@ def is_trading_day(d):
 def normalize_splits(rows, code=None):
     """检测拆分型跳变（|r-1|>30% 且 r 接近简单比例），把跳变日之前的行按累计因子缩放。
 
-    ETF 份额折算（如 588710 在 2026-08-17 3.16→1.114）用不复权源时表现为 -65% 假暴跌，
+    ETF 份额折算（例如某科创 ETF 曾按 3.16→1.114 折算）用不复权源时表现为 -65% 假暴跌，
     会把 MA/ATR/52周位置全部拉歪。这里用"向前缩放"把历史段改成同口径。
     rows: list[dict] 按日期升序，原地返回新列表
     """
@@ -262,7 +262,7 @@ def sync_code(db, code, category='stock', full=False, timeout=30):
     last = None if full else qdb.last_kline_date(db, code)
     # v2.3 自愈：库里已有 last 时走增量，只会补「date>last + 最近 10 个交易日」。
     # 一旦库里先落了 1 根（如筛选阶段写入的当日 bar），last 即非空，增量就永远只补到 10 根，
-    # 历史再也补不回来——2026-12-10 实测 600036 招商银行等 8 只全是 10 根，
+    # 历史再也补不回来——实测曾有 8 只标的落到只有 10 根，
     # 跑批一律报「K线不足 60 根，跳过」。这里对残缺数据强制转全量。
     if last and not full:
         try:
@@ -396,7 +396,7 @@ def backfill_watch(db, timeout=20):
                 continue
         except Exception:
             pass
-        # v4：腾讯兜底——新浪失败或返回不含目标 bar（如 ETF 588710 新浪侧缺当日）时，
+        # v4：腾讯兜底——新浪失败或返回不含目标 bar（如部分 ETF 新浪侧缺当日）时，
         # 用 fetch_kline_tencent 取最近 10 根前复权日线；若有目标 bar 则写入并计数。
         try:
             trows = fetch_kline_tencent(c, count=10)
@@ -551,7 +551,7 @@ def finalize_today_from_tencent(db, force=False):
     # codes = 关注池 ∪ 最新榜单 ∪ 模拟持仓 ∪ 真实持仓。
     codes = set()
     for _sql in ('SELECT code FROM codes', 'SELECT code FROM sim_pos',
-                 'SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks)'):
+                 'SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks WHERE date<=(SELECT MAX(date) FROM kline))'):
         try:
             codes |= {r['code'] for r in db.execute(_sql)}
         except Exception:

@@ -28,6 +28,7 @@ import ledger as ledger_mod
 import auction as auction_mod
 import reassess as reassess_mod
 import signals
+import divergence as divergence_mod
 
 # ---------------- 日志 ----------------
 os.makedirs(os.path.join(BASE, 'data'), exist_ok=True)
@@ -385,7 +386,7 @@ def data_quality_check(db):
         watch |= {r['code'] for r in db.execute(
             "SELECT DISTINCT code FROM conclusions WHERE date>=date(?, '-10 day')", (lt,))}
         watch |= {r['code'] for r in db.execute(
-            'SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks)')}
+            'SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks WHERE date<=(SELECT MAX(date) FROM kline))')}
         if watch:
             miss2 = [c for c in watch if not db.execute(
                 'SELECT 1 FROM kline WHERE code=? AND date=?', (c, lt)).fetchone()]
@@ -727,6 +728,15 @@ def index():
     return Response(html, media_type='text/html', headers={'Cache-Control': 'no-cache'})
 
 
+@app.get('/sw.js')
+def service_worker():
+    # Service Worker 必须托管在根作用域才能控制整站导航/API。
+    p = os.path.join(BASE, 'static', 'apple', 'sw.js')
+    js = open(p, encoding='utf-8').read()
+    return Response(js, media_type='application/javascript',
+                    headers={'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/'})
+
+
 def _asset_ver():
     """静态资源版本号：目录内容指纹，改一次换一次 URL，彻底杜绝磁盘缓存冻结旧代码"""
     import hashlib
@@ -1022,6 +1032,24 @@ def overview():
             engine_version=engine.VERSION))
 
 
+@app.get('/api/divergence')
+def divergence_api(codes: str = ''):
+    """价量背离 7 因子只读诊断（不进评分/不改档位/不创设买点）。
+    codes: 逗号分隔的 6 位代码；留空则用默认标的集（自选∪筛选榜）。"""
+    want = [c.strip() for c in codes.split(',') if c.strip().isdigit() and len(c.strip()) == 6] if codes else []
+    try:
+        with qdb.db_ctx() as db:
+            # 始终用默认标的集算横截面分位（小样本 rank 会退化成 0），再按需过滤返回
+            res = divergence_mod.compute(db, codes=None)
+        if want:
+            wset = set(want)
+            res['rows'] = [r for r in res['rows'] if r['code'] in wset]
+            res['filtered'] = True
+        return JSONResponse(res)
+    except Exception as e:
+        return JSONResponse(dict(date='', universe=0, rows=[], err=str(e)[:200], version=divergence_mod.VERSION))
+
+
 @app.get('/api/kline/{code}')
 def kline(code):
     if not (code.isdigit() and len(code) == 6):
@@ -1081,8 +1109,10 @@ def auction_api(refresh: int = 0):
                    window_ok=auction_mod.in_window(), window_msg=auction_mod.window_msg(),
                    now=datetime.datetime.now().strftime('%H:%M'))
     if out.get('rows') and all(r.get('verdict') != '异常' for r in out['rows']):
-        if out.get('window_ok'):
-            _cache_put('auction', out)      # v3：非交易窗口不缓存，避免隔夜结果当盘中依据
+        # v7：拿到有效数据就缓存。_cache_get 按日期校验，隔夜自动失效，
+        # 不会把隔夜结果当盘中依据；但非竞价时段刷新后切走再回来仍能看到当天快照。
+        # window_ok / window_msg 在读取缓存时会按当前时刻重算，提示是否竞价时段。
+        _cache_put('auction', out)
     return JSONResponse(dict(out, cached=True))
 
 
@@ -1115,9 +1145,10 @@ def reassess_api(refresh: int = 0):
         _attach_stock_meta(db, rep.get('rows') or [])
     rep['window_ok'] = reassess_mod.in_window()
     rep['window_msg'] = reassess_mod.window_msg()
-    if rep.get('rows') and not rep.get('err'):      # v2.1：异常结果不落缓存，避免当天一直显示异常
-        if rep.get('window_ok'):
-            _cache_put('reassess', rep)     # v3：同上
+    if rep.get('rows') and not rep.get('err'):      # 异常结果不落缓存，避免当天一直显示异常
+        # v7：拿到有效评估就缓存。_cache_get 按日期校验，隔夜自动失效；
+        # window_ok / window_msg 读取时按当前时刻重算，非时段会提示仅供参考。
+        _cache_put('reassess', rep)
     return JSONResponse(dict(rep, cached=True))
 
 
@@ -1257,8 +1288,8 @@ def rescreen_api(refresh: int = 0):
             _live_idx = (_lm3x.index_now() or {}).get('pct')
         except Exception:
             _live_idx = None
-        _vr_set = qdb.get_number(db, 'reassess_vr30', 8)
-        _vr_ok = _vr_clamp(_vr_set / 8.0)
+        _vr_set = qdb.get_number(db, 'reassess_vr_thr', 1.0)
+        _vr_ok = _vr_clamp(_vr_set)
         _vr_strong = round(_vr_ok * 1.5, 2)
 
         def _deep(p):
@@ -1528,7 +1559,7 @@ def eypai_api(refresh: int = 0):
                 leaders = []
             scope = {r['code'] for r in db.execute('SELECT code FROM codes')}
             scope |= {r['code'] for r in db.execute(
-                'SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks)')}
+                'SELECT code FROM screen_picks WHERE date=(SELECT MAX(date) FROM screen_picks WHERE date<=(SELECT MAX(date) FROM kline))')}
             seen = set()
             for l in leaders:
                 if l.get('code') in scope and l['code'] not in seen:
@@ -1792,6 +1823,15 @@ def sim_api():
                                 atr_N = json.loads(lc['features']).get('atr20')
                             except Exception:
                                 atr_N = None
+                    # 没有结论（新买入的票还没跑批）时按成本 -7% 估一个基准，
+                    # 否则开关打开也永远不显示，用户会以为功能坏了
+                    est_base = False
+                    try:
+                        if not base_sl or float(base_sl) <= 0:
+                            base_sl = round(float(r['buy_price']) * 0.93, 2)
+                            est_base = True
+                    except (TypeError, ValueError):
+                        base_sl = None
                     high_since = None
                     hr = db.execute('SELECT MAX(high) h FROM kline WHERE code=? AND date>=?',
                                     (r['code'], r['buy_date'])).fetchone()
@@ -1801,15 +1841,23 @@ def sim_api():
                         r['buy_price'], base_sl, high_since, px, atr_N,
                         mode=tmode, trigger_pct=ttrig, atr_mult=tamult)
                     if eff:
+                        if est_base:
+                            tinfo = (tinfo + ' · ' if tinfo else '') + \
+                                f'该股暂无结论，基准止损按成本-7% 估算 {float(base_sl):.2f}'
                         item['trail_sl'] = round(eff, 2)
+                        item['trail_base_sl'] = round(float(base_sl), 2)
                         item['trail_raised'] = bool(raised)
                         item['trail_info'] = tinfo
+                        item['trail_mode'] = tmode
                 except Exception:
                     pass
             out.append(item)
     with qdb.db_ctx() as _dbm:
         _attach_stock_meta(_dbm, out)
-    return JSONResponse(dict(init_cash=init, cash=cash, positions=out, fee_pct=fee_pct))
+        _ts_on = qdb.get_number(_dbm, 'trailing_stop', 0) >= 0.5
+        _ts_mode = (qdb.get_setting(_dbm, 'trailing_mode') or 'breakeven').strip().lower() or 'breakeven'
+    return JSONResponse(dict(init_cash=init, cash=cash, positions=out, fee_pct=fee_pct,
+                             trailing_on=bool(_ts_on), trailing_mode=_ts_mode))
 
 
 @app.post('/api/sim/buy')
@@ -1981,6 +2029,11 @@ def settings_set(body: dict = Body(...)):
     with qdb.db_ctx() as db:
         norms, errs = [], []
         for k, v in body.items():
+            # 数字字段收到空串时视为「未改动」跳过：移动端误清空/输入中不应
+            # 让整批保存回滚（曾因某字段非法导致移动止损等全部存不进去）。
+            # holdings(codes)/trailing_mode(str) 空串是合法清空，不在此跳过。
+            if v == '' and k in qdb.SETTING_SPEC and qdb.SETTING_SPEC[k][0] in ('float', 'int'):
+                continue
             ok, norm = qdb.validate_setting(k, v)
             if ok:
                 norms.append((k, norm))

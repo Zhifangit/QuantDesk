@@ -1,17 +1,35 @@
-# QuantDesk .gitignore
+# ---- QuantDesk ----
+# Runtime data: database, K-line cache, logs, snapshots. Never commit.
+data/
+exports/
+.backup_*/
+_audit/
+
+# LLM credentials: real keys live here. Ship llm_config.example.json instead.
+llm_config.json
+.env
+*.pem
+*.key
+
+# Python
 __pycache__/
 *.py[cod]
+.venv/
+venv/
 .pytest_cache/
-data/*.db
-data/*.db-wal
-data/*.db-shm
-data/backup/
-data/*.log
-data/cache_*.json
-data/stdout.log
-data/stderr.log
-data/pw_*.log
-.env
-# LLM 运行时配置：含真实密钥，只留本机，不入库（模板见 llm_config.example.json）
-llm_config.json
-llm_config.json.tmp
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+nul
+.idea/
+.vscode/
+*.swp
+
+# Local notes that may contain private info (ours only)
+README-basalt-remote.md
+seed_picks.py
+git_branches.html

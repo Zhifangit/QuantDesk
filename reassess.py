@@ -145,12 +145,25 @@ def reassess_all(db, progress=None):
     spot = _spot_map(db) if hot else {}
     def judge(c):
         code = c['code']
+        # v7：与盘中重筛对齐的决策字段——同名同口径，前端两个页面共用一套决策卡
+        _feat0 = {}
+        try:
+            import json as _json
+            _feat0 = _json.loads(c.get('features') or '{}')
+        except Exception:
+            pass
+        _detail0 = ' · '.join(f'{k}{_feat0[k]:.1f}/25' for k in ('trend','momentum','volume','position')
+                              if isinstance(_feat0.get(k), (int, float)))
         row = dict(code=code, name=names.get(code, code), level=c['level'],
                    action=c.get('action'), sig_date=c['date'],
                    prev_close=c.get('close_px'), buy_lo=c.get('buy_lo'),
                    buy_hi=c.get('buy_hi'), sl=c.get('sl'), tp1=c.get('tp1'),
                    open_px=None, cur_px=None, vr30=None, verdict='无数据', note='',
-                   window_ok=valid)
+                   window_ok=valid,
+                   score=c.get('score_adj'), score_raw=c.get('score_raw'),
+                   rr_now=c.get('rr_now'), conf=c.get('confidence'),
+                   view=c.get('basalt_view'), risk=c.get('risk'),
+                   rationale=c.get('rationale') or '', detail=_detail0)
         if not valid:
             row['verdict'] = '非评估时段'
             row['note'] = window_msg(now)

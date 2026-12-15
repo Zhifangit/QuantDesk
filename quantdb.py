@@ -112,7 +112,7 @@ DEFAULT_SETTINGS = {
     'pos_full_pct': '100',      # 满仓档 = 单票全仓（只买这一支）
     'pos_light_pct': '50',      # 轻仓档 = 单票半仓
                                 # 与 RS/趋势因子方向冲突，默认放行，交给 overheat 与 LLM 软降级
-    'holdings': '603893,603236,603667',
+    'holdings': '',              # 真实持仓代码（逗号分隔）；默认留空，由使用者在设置页自行填写
     'auction_open_lo': '2.0',
     'auction_open_hi': '7.0',
     'auction_vol_ratio': '1.0',
@@ -579,7 +579,8 @@ def clear_picks(db, date):
 
 def get_picks(db, date=None):
     if date is None:
-        r = db.execute('SELECT MAX(date) d FROM screen_picks').fetchone()
+        r = db.execute('SELECT MAX(date) d FROM screen_picks '
+                       'WHERE date<=(SELECT MAX(date) FROM kline)').fetchone()
         date = r['d'] if r else None
     if not date:
         return []

@@ -5,18 +5,21 @@
 param([switch]$Stop)
 
 $ErrorActionPreference = 'Stop'
-$base = 'C:\QuantDesk'
+# 以脚本自身所在目录为基准，解压到任何路径都能用（不再写死 C:\QuantDesk）
+$base = $PSScriptRoot
+if (-not $base) { $base = Split-Path -Parent $MyInvocation.MyCommand.Path }
 $port = 4917
 $url  = "http://127.0.0.1:$port"
 
 function Find-Python {
     $cands = @(
-        'C:\TradingAgentsCN\vendors\python\python.exe',
-        'C:\QuantDesk\.venv\Scripts\python.exe',
-        (Join-Path $base 'python.exe')
+        $env:QUANTDESK_PYTHON,                          # 可选：环境变量指定解释器
+        (Join-Path $base '.venv\Scripts\python.exe'),   # 可选：包内虚拟环境
+        (Join-Path $base 'python.exe'),                 # 可选：包内便携版
+        'C:\TradingAgentsCN\vendors\python\python.exe'  # 可选：本机便携版（不存在会自动跳过）
     )
-    foreach ($c in $cands) { if (Test-Path $c) { return $c } }
-    foreach ($n in @('python', 'py')) {
+    foreach ($c in $cands) { if ($c -and (Test-Path $c)) { return $c } }
+    foreach ($n in @('python', 'python3', 'py')) {
         $cmd = Get-Command $n -ErrorAction SilentlyContinue
         if ($cmd) { return $cmd.Source }
     }
