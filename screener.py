@@ -4,7 +4,8 @@
 v4.0 改造（2026-12 研究报告集结论）：
 - 策略方向：超跌反转（超卖 + 低位 + 缩量），不再追涨
 - regime 闸：market_temp.compute(db) 的 temp>=regime_temp_min(55) 且 zbr>=regime_zbr_min(23.9)
-  不通过 → 主榜返回 []（当日环境不支持抄底，回测口径直接空仓）
+  不通过 → 仍生成并展示主榜候选排名，但终评全部降为「观望」、不开新仓（回测口径仍空仓）
+  v4.1.1：不为空榜，方便用户看高位排名与四色判定；之前直接返回 [] 看不到票
 - 入场特征（与回测 mk() 同口径）：rsi6<=35、pos60<=0.30、pct_chg∈[-7,-3]、atr_pct>=2.5
 - 排序：反转四维 score_raw 降序（同分按 code 升序稳定）
 - 不再要求「20日内≥5%大阳」（screen_big_day_min 默认 0=关闭），不再 EPS 软加分
@@ -78,13 +79,17 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
                 return []
         except Exception:
             pass
-    # v4 regime 闸：主榜按研究口径在环境不达标时直接空仓（预备池不受限，仅观察）
+    # v4 regime 闸：环境不达标时不给买入档，但主榜仍生成候选排名（四色终评会全部为观望）。
+    # v4.1.1：之前直接 return [] 导致用户看不到“排名高但只能观望”的股票；现在只降档、不清榜。
+    regime_ok = True
     if mode == 'main':
         ok, _t, _z, _note = _regime(db)
-        if not ok:
-            if progress:
-                progress(f'regime 不通过（{_note}）→ 今日主榜空仓，不开新仓')
-            return []
+        regime_ok = bool(ok)
+        if progress:
+            if regime_ok:
+                progress(f'regime 通过（{_note}）→ 正常筛选；主榜候选仍需终评')
+            else:
+                progress(f'regime 不通过（{_note}）→ 仍生成候选排名，但全部按规则降为观望，不开新仓')
     fmv_lo, fmv_hi = float(cfg['fmv_min']), float(cfg['fmv_max'])
     px_lo, px_hi = float(cfg['price_min']), float(cfg['price_max'])
     to_lo, to_hi = float(cfg['turnover_min']), float(cfg['turnover_max'])
@@ -247,7 +252,8 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
                 ma_bull=f['ma_bull'], macd_golden=f['macd_golden'], near_hi20=f['near_hi20'],
                 pos_in_60d=f['pos_in_60d'], ytd_ratio=f.get('ytd_ratio'),
                 rsi6=f['rsi6'], atr_pct=f.get('atr_pct'), chg20=f.get('chg20'),
-                action=z['action'], rr_now=z['rr_now'],
+                action=(z['action'] if (mode != 'main' or regime_ok) else '观望（regime不通过，仅观察）'),
+                rr_now=z['rr_now'],
                 buy_lo=z['buy_lo'], buy_hi=z['buy_hi'], sl=z['sl'], tp1=z['tp1']))
         except Exception as e:
             if progress and i < 5:

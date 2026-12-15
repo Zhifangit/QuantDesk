@@ -163,6 +163,7 @@
 5. **fail-closed**：`is_overheat` 对缺失 market_temp/zbr 报「缺失」；`_regime_bad` 返回缺失；`allowed_bands` → 0~39；`final_level(temp=None 或 zbr=None)` → 观望；`apply_temp_cap(None)` → 观望（盘中口径仅降档）。
 6. **其他**：`app.overview` 的 `rr_stars` 改用 `rr_zone`（与详情、price_zones 同源）；`test_smoke.py` 补 regime 前置注入；`test_v4.py` 更新并新增迁移/阈值/fail-closed 测试。
 7. **K 线详情因子说明仍为 v3 文案（模拟盘/用户实测发现）**：`detail.js` 把反转共振仍标成「量价共振」，位置维仍写「距20日高/52周位置」，四色推导仍用旧默认阈值、「rr_zone≥2.0」「单票全仓/半仓」；且不展示 v4 的 `score_detail` 四维。v4.1 已改：新增「反转四维评分」表（超跌趋势/超卖动能/缩量量能/低位位置 + 公式与实值）、把原「因子明细」改名「辅助因子（大盘/行业/RS · 仅排序展示）」、修正共振/位置维/四色推导/仓位文案为 v4.1 口径（regime、overheat、rr_zone≥0.35）。原 `factors.py` 未改（它本来就是辅助因子），新评分四维才是 v4 的核心。
+10. **regime 不通过不再清空主榜（v4.1 展示热修，2026-12-16）**：`screener.screen(mode='main')` 原先在 regime 不通过时直接 `return []`，结论页「筛选标的」一只都没有；现在仍按 v4 入场特征筛选/排序展示 topN，但所有终评仍由 regime 闸压成 **观望**、`action=观察`，不开新仓。2026-12-15 重建后主榜 2 只：**中远海能 600026（48.3）、招商轮船 601872（45.4）**，均为观望；v4.1 结论共 16 条（主榜2/自选7/预备池5/持仓2）。
 9. **四条链路统一收口**：盘后跑批与盘中重筛都走 `score_and_level → engine.compute_features → engine.quant_score`；竞价/重估不重新跑分，只取最新结论的 score/band，再用同一套 `full_gates / is_overheat / signals.price_verdict / intraday_level_guard` 做实时复核。本次又修了 3 个残留：①盘中量能归一 `engine.normalize_intraday` 改走 `reassess._elapsed_frac` U 型曲线（与 screener 同源，消除 score_raw 30.8 vs 31.4 的分叉）；②`screener` 入场 pct 统一用 `_eff_pct`（live spot 优先，不再与展示用的 pct 不一致）；③竞价/重筛补传 `thr_full_rr` 设置，重筛的现价赔率改为按实时价重算（与竞价/重估同口径）。仍保留的 by-design 差异：竞价/重估不重算 `quant_score`（用最新结论快照），重筛候选仍先经 `screener.screen` 的入场过滤。
 8. **旧 picks 不串日 / 旧结论不混 KPI（模拟盘实测发现）**：`app.overview` 原先 `qdb.get_picks()` 返回 <= 最新 kline 日的最近一版 picks；2026-12-15 主榜因 regime 不通过为空时，仍显示 2026-12-14 的 10 只旧 v3 picks（无 engine_mismatch 提示）；且 overview 的 `conclusions` 含 86 条旧 v1~v3 结论，看板 KPI 曾显示「轻仓 33 / 满仓 1」而实际当前 v4.1 全是观望。v4.1 已加：`picks[0].date == latest_trade_date` 过滤；`overview.conclusions` 只返回 `engine_version==engine.VERSION` 的结论（旧结论仍留库）；`board.js` 新增「其它当前结论 · 预备池/持仓」区，当前 14 条 v4.1 结论全部可见（自选 7 + 其它 7），KPI 只统计当前 14 条。
 
@@ -185,7 +186,7 @@
 - 独立实例：`C:\AI\qd_audit\paper_v41\`，端口 **4917**，`http://127.0.0.1:4917`；数据库是 `C:\QuantDesk\data\quant.db` 的副本（515 MB），不动线上库。
 - 服务 `/healthz`：`ok=true, version=v4.1, db=true, latest_bar=2026-12-15, spot_ts=2026-12-16T00:53:10`；settings 已迁移为 top_n=5 / 30-15 / big_day=0 / trailing_stop=0 / regime 55-23.9。
 - 首轮跑批已用独立主线程进程完成（服务线程里直接 akshare 新浪快照触发 `py_mini_racer` 的 `FATAL Check failed: !IsConfigurablePoolInitialized()`，服务进程退出；改由独立 CLI 进程跑批成功后重启服务，任务 44 `done, n=14`；崩溃任务 43 标记 error）。→ **在 Windows 服务线程中跑全市场同步仍不稳，是模拟盘前必须注意的运行环境风险。**
-- 2026-12-15 结果：温度 **34.1**、炸板率 42.47 → regime 不通过（冰点），主榜 **0 只**，最新 v4.1 结论 14 条全部 **观望**（自选 7 / 预备池 5 / 持仓 2）；已核验 `/api/overview` 的 `picks` 为 0、`conclusions` 仅 14 条 v4.1（修复前会显示 12-14 旧 v3 的 10 只高 picks + 86 条旧结论，KPI 误显 33 轻仓/1 满仓）。当前没有可开的模拟仓。
+- 2026-12-15 结果：温度 **34.1**、炸板率 42.47 → regime 不通过（冰点）。**热修后主榜不再清空**：仍展示排名候选 **2 只**（中远海能 600026 / 48.3、招商轮船 601872 / 45.4），全部为观望；v4.1 结论 16 条全部观望（主榜2 / 自选7 / 预备池5 / 持仓2）。`/api/overview` 的 `picks` 为 2、`conclusions` 仅 16 条 v4.1。当前没有可开的模拟仓。
 
 ## 5. 建议的下一步
 

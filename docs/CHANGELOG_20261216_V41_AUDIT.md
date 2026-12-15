@@ -17,6 +17,7 @@
 5. **fail-closed**：market_temp 或 zbr 缺失时 `is_overheat/_regime_bad` 报缺失、`allowed_bands`→0~39、`final_level`→观望、`apply_temp_cap`→观望（盘中仅降档）。
 6. **rr_stars 校准**：v4.1 rr_zone 典型 1.5~3.0 → ≥2.5/2.0/1.5/1.0 对应 5/4/3/2 星；`overview` 改用 rr_zone（与详情/price_zones 同源）。
 7. **K 线详情因子说明更新（模拟盘实测）**：`static/apple/detail.js` 新增「反转四维评分」表（超跌趋势/超卖动能/缩量量能/低位位置 + 公式/实值）；原「因子明细」改名「辅助因子（大盘/行业/RS · 仅排序展示）」；「量价共振」→「反转共振」；位置维旧文案「距20日高/52周位置」→「深度超跌/MA20下方乖离/60日位置低位」；四色推导改用 v4.1 的 regime/overheat/rr_zone≥0.35/阈值并通过 `_thrCache` 读当前 settings；修正「单票全仓/半仓」为 30%/15%。`factors.py` 不变（它只是辅助因子，不是 v4 四维）。
+10. **regime 不通过不再清空主榜（v4.1 展示热修）**：`screener.screen(mode='main')` 原先在 regime 不通过时直接 `return []`，导致结论页「筛选标的」一只都没有、看不到高排名股票。现在仍按 v4 入场特征筛选并排序展示 topN，但所有终评仍由 regime 闸压成 **观望**、`action=观察`，不开新仓；`screen_picks.action` 标为「观望（regime不通过，仅观察）」。2026-12-15 重建后主榜 2 只：**中远海能 600026（48.3）、招商轮船 601872（45.4）**，均为观望。
 9. **四条链路收口（v4.1 审计收尾）**：①`engine.normalize_intraday` 改走 `reassess._elapsed_frac` U 型曲线（与 `screener.screen` 同源）；②`screener` 入场涨跌幅统一用 `_eff_pct`（实时 spot 优先）；③`auction`/`rescreen` 补传 `thr_full_rr` 设置；`rescreen` 的 `rr` 改按实时价重算（与竞价/重估一致）。盘后/重筛走 `score_and_level→quant_score`；竞价/重估只用最新结论快照 + `full_gates/is_overheat/price_verdict/intraday_level_guard`，不重新跑分（by design）。
 8. **旧 picks 不串日 / 旧结论不混 KPI**：`overview` 只展示 `picks[0].date == latest_trade_date` 的榜单；`conclusions` 只返回当前 `engine.VERSION` 的结论（旧结论留库）；`board.js` 新增「其它当前结论 · 预备池/持仓」区，当前 14 条 v4.1 结论全部可见，KPI 不再混入旧 v3 的 33 轻仓/1 满仓。
 
