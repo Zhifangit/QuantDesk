@@ -112,7 +112,7 @@ DEFAULT_SETTINGS = {
     'pos_full_pct': '100',      # 满仓档 = 单票全仓（只买这一支）
     'pos_light_pct': '50',      # 轻仓档 = 单票半仓
                                 # 与 RS/趋势因子方向冲突，默认放行，交给 overheat 与 LLM 软降级
-    'holdings': '',              # 真实持仓代码（逗号分隔）；默认留空，由使用者在设置页自行填写
+    'holdings': '',              # 个人持仓代码由使用者在设置页自行填写
     'auction_open_lo': '2.0',
     'auction_open_hi': '7.0',
     'auction_vol_ratio': '1.0',
@@ -124,6 +124,7 @@ DEFAULT_SETTINGS = {
     'fmv_min': '100',
     'fmv_max': '99999',
     'sim_init_cash': '110000',
+    'sim_cash_override': '0',   # >0=实盘同步现金基准（覆盖流水账）；0=用初始资金+历史买卖算
     'ledger_fee_pct': '0.12',    # 旧口径固定费（仅作展示兜底，实际按下面金额算）
     'ledger_pos_amount': '36667',  # v2.2：台账费用按「组合单仓金额」计（11万/3仓），与真实仓位一致
     'sim_fee_pct': '0.12',       # 模拟盘成交扣费（v2 新增；旧平费兑底）
@@ -159,6 +160,7 @@ SETTING_SPEC = {
     'fmv_min': ('float', 0, 100000),
     'fmv_max': ('float', 0, 200000),
     'sim_init_cash': ('float', 1000, 100000000),
+    'sim_cash_override': ('float', 0, 100000000),
     'ledger_fee_pct': ('float', 0, 2),
     'ledger_pos_amount': ('float', 1000, 10000000),
     'sim_fee_pct': ('float', 0, 2),

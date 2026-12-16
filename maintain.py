@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """QuantDesk 维护工具 v2
 
-用法（在本目录下）：
+用法（在 C:\\QuantDesk 下）：
   python maintain.py check                  # 数据体检（只读）
-  python maintain.py fix-etf                # 重拉 ETF 全历史并做拆分归一化（修份额折算跳变）
+  python maintain.py fix-etf                # 重拉 ETF 全历史并做拆分归一化（修 588710 这类份额折算跳变）
   python maintain.py rebuild-ledger         # 清空干净台账并按 T+1/T+5 重算（保留前视样本留档）
   python maintain.py vacuum                 # 收缩数据库（154MB → 视历史窗口而定）
   python maintain.py prune-kline [年数]     # 只保留最近 N 年 K 线（默认 5 年，节省空间）

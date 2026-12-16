@@ -36,7 +36,7 @@ PAGES.board = async function (app) {
     zone: `${fmt(c.buy_lo)}~${fmt(c.buy_hi)}`, tp: `${fmt(c.tp1)}/${fmt(c.tp2)}`, sl: fmt(c.sl),
     px: fmt(c.px), pct: c.pct == null ? '—' : `<span class="${num(c.pct) >= 0 ? 'up' : 'dn'}">${fmt(num(c.pct), 2)}%</span>`, vr: fmt(c.vr, 2), pos60: c.pos60 == null ? '—' : fmt(c.pos60, 1) + '%',
     rr: fmt(c.rr_now), conf: fmt(c.confidence, 0), rk: fmt(num(c.risk), 2), dt: esc(String(c.date || '')),
-    act: c._pending ? '<span class="hint">待跑批分析</span>' : esc(c.action || ''),
+    act: c._pending ? '<span class="hint">待跑批分析</span>' : esc(plainAction(c.action || '')),
     op: `<button class="link-btn" onclick="openDetail('${esc(jsq(String(c.code)))}')">详情</button>` + (addBtn && !wlSet.has(c.code) ? ` <button class="link-btn" onclick="addPick('${esc(jsq(String(c.code)))}')">＋自选</button>` : '')
   });
   const COLS = [

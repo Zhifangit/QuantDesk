@@ -34,7 +34,9 @@ def ytd_allowed(ytd_ratio, limit):
     return (ytd_ratio or 0) < limit
 
 
-def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
+def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_features=False):
+    # live_features=True（盘中重筛用）：无当日K线时用实时spot价补一根临时bar再算特征，
+    # 让 RSI6/60日位置/ATR 跟上盘中现价（v3追涨口径：避免因子停昨天、涨跌幅用实时的错配）。
     """mode='main' 主榜筛选（默认，行为不变）/ 'watchpool' 蓄势池（与主榜互斥）"""
     cfg = {k: qdb.get_setting(db, k) for k in (
         'screen_top_n', 'screen_amount_min', 'fmv_min', 'fmv_max', 'price_min',
@@ -105,6 +107,23 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
             progress(f'打分进度 {i}/{len(cand)}')
         try:
             kl = qdb.get_kline(db, c['code'], 400)
+            # 盘中实时因子：无当日bar时用spot价补一根临时bar，让RSI/位置/ATR跟上现价
+            if live_features and c.get('price') and c.get('pct') is not None:
+                try:
+                    import datetime as _dt_live
+                    _today = _dt_live.date.today().isoformat()
+                    if not kl or kl[-1].get('date') != _today:
+                        _px = float(c['price']); _pctv = float(c['pct'])
+                        _prev = _px / (1 + _pctv / 100.0) if _pctv > -99 else _px
+                        _vol = int(c.get('amount') or 0) / max(_px, 0.01)
+                        kl = list(kl) + [dict(
+                            code=c['code'], date=_today,
+                            open=round(_prev, 3), high=round(max(_prev, _px), 3),
+                            low=round(min(_prev, _px), 3), close=round(_px, 3),
+                            volume=int(_vol), amount=float(c.get('amount') or 0),
+                            is_synthetic=1, synced_at='live')]
+                except Exception:
+                    pass
             f = engine.compute_features(kl)
             if not f:
                 continue

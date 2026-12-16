@@ -48,13 +48,15 @@ async function refreshCroc() {
 }
 PAGES.dash = async function (app) {
   app.innerHTML = '<div class="loading">⏳ 汇总今日数据...</div>';
-  let ov, yp;
-  try { ov = await api('/api/overview'); } catch (e) { app.innerHTML = `<div class="alert-banner">加载失败：${esc((e && e.message) || e)} <button class="btn sm ghost" onclick="go('dash')">重试</button></div>`; return; }
+  // 全部接口并行发起，避免串行叠加等待（overview/eypai/dataquality/ledger/sim 同时请求）
+  const settled = await Promise.allSettled([
+    api('/api/overview'), api('/api/eypai'), api('/api/dataquality'),
+    api('/api/ledger', null, 8000), api('/api/sim')
+  ]);
+  const val = i => settled[i] && settled[i].status === 'fulfilled' ? settled[i].value : null;
+  const ov = val(0), ep = val(1), dq = val(2), led = val(3), sim = val(4);
+  if (!ov) { app.innerHTML = `<div class="alert-banner">加载失败：概览数据未返回 <button class="btn sm ghost" onclick="go('dash')">重试</button></div>`; return; }
   OVERVIEW = ov;
-  yp = await Promise.allSettled([api('/api/eypai'), api('/api/dataquality')]).then(r => r.map(x => x.status === 'fulfilled' ? x.value : null));
-  const [ep, dq] = yp;
-  let led = null, sim = null;
-  [led, sim] = await Promise.allSettled([api('/api/ledger', null, 8000), api('/api/sim')]).then(r => r.map(x => x.status === 'fulfilled' ? x.value : null));
 
   const croc = (ep && ep.row) || {};
   const emo = (ep && ep.emo) || {};
@@ -86,14 +88,14 @@ PAGES.dash = async function (app) {
   html += `<div class="kpi-row">` +
     kpi('市场温度' + itip('市场温度', '市场环境综合分（涨跌家数/连板/基差等）：越高越适合开仓，越低越应收缩仓位。'), fmt(t.score, 0), t.level || '', (t.advice ? esc(t.advice) : '') + (t.data_date ? ` · ${esc(t.data_date)}收盘` : '')) +
     kpi('鳄鱼得分率' + itip('鳄鱼得分率', '鳄鱼罗盘的全量历史综合评分，用于判断当日是否适合开仓；明细见下方全量表。'), croc.rate != null ? fmt(num(croc.rate), 1) + '%' : '—', croc.state || '', (croc.style || '') + (croc.veto ? ` · ⛔${esc(croc.veto_reason || croc.veto)}` : '')) +
-    kpi('模拟盘总资产', fmt(sim ? sim.cash + mv : null, 0), `${open.length}/3只`, `浮盈 ${fmt(floatPnl, 0)} · 已实现 ${fmt(realized, 0)}`) +
+    kpi('模拟盘总资产', fmt(sim ? sim.cash + mv : null, 0), `${open.length}只`, `浮盈 ${fmt(floatPnl, 0)} · 已实现 ${fmt(realized, 0)}`) +
     kpi('数据健康度', score != null ? `${Math.round(score)}/100` : '—', issues.length ? `${issues.length}项异常` : '全部正常', `台账T+1 ${num(st.n)}笔 · 胜率 ${fmt(num(st.win_rate), 1)}%`) +
     kpi('涨停 / 跌停', `${num(emo.zt)} / ${num(emo.dt)}`, '', `炸板率 ${fmt(num(emo.zbr), 1)}%`) +
     kpi('连板 / 晋级率', `${num(emo.maxboard)} / ${fmt(num(emo.jinji), 1)}%`, '', 'IF基差20日 ' + (ep && ep.if_basis_chg != null ? (ep.if_basis_chg > 0 ? '+' : '') + fmt(ep.if_basis_chg, 1) : '—')) +
     `</div>`;
 
 
-  html += `<div class="sec-card"><div class="sec-head" style="justify-content:flex-start"><span class="sec-t">🐊 鳄鱼罗盘 · 全量</span><button class="btn sm ghost" onclick="refreshCroc()">刷新</button></div><div class="sec-body">` + crocHub(ep) + '</div></div>';
+  html += `<div class="sec-card"><div class="sec-head"><span class="sec-t">🐊 鳄鱼罗盘 · 全量</span><span style="display:flex;gap:8px;align-items:center"><button class="btn sm ghost" onclick="refreshCroc()">刷新</button><button class="btn sm ghost sec-x" onclick="secToggle(this)">收起</button></span></div><div class="sec-body">` + crocHub(ep) + '</div></div>';
   if (issues.length || ov.risk_notice) html += `<div class="alert-banner">📋 ${issues.map(x => `${esc(x.level)}:${esc(x.title)} — ${esc(x.body)}`).join('；')}${ov.risk_notice ? ' ⚠' + esc(ov.risk_notice) : ''}</div>`;
   if (ov.risk_tags && ov.risk_tags.length) html += sec('风险标签', '', tbl([{ k: 't', label: '标签' }, { k: 'l', label: '级别' }, { k: 'w', label: '说明' }], ov.risk_tags.map(x => ({ t: esc(x.tag), l: riskChip(x.level), w: esc(x.text || '') }))));
   if (open.length) html += sec('持仓逐只明细', '', tbl([{ k: 'n', label: '名称' }, { k: 'c', label: '代码' }, { k: 'px', label: '现价', num: 1 }, { k: 'bp', label: '成本', num: 1 }, { k: 'fp', label: '浮盈', num: 1 }, { k: 'sl', label: '距止损', num: 1 }], open.map(p => {
