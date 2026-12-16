@@ -165,3 +165,82 @@ def invalidate():
     """清缓存（测试/数据重建后用）"""
     _CACHE['key'] = None
     _CACHE['val'] = None
+
+
+def compute_intraday(db):
+    """盘中温度参考值（仅供展示，不参与 regime 开仓判定）。
+
+    上游 emo_daily 收盘后才更新，盘中没有当日情绪。本函数用今日实时 spot 现算
+    涨跌家数比/涨停跌停差/成交额分位，连板高度与炸板率暂用昨日值兜底，套用与
+    compute() 相同的权重与分位口径给出一个参考温度。不写库、不改缓存、不影响判定。
+    返回 dict(score, level, note, is_intraday=True, parts)。
+    """
+    try:
+        rows = db.execute(
+            'SELECT date,red,green,zt,dt,zbr,lb,maxboard,amt FROM emo_daily '
+            'ORDER BY date ASC').fetchall()
+        hist = [dict(x) for x in rows]
+    except Exception:
+        hist = []
+    if not hist:
+        return dict(score=None, level='无数据', note='无情绪历史', is_intraday=True)
+    last = hist[-1]
+    # 今日 spot 现算
+    try:
+        s = db.execute("""SELECT
+              SUM(CASE WHEN pct>0 THEN 1 ELSE 0 END) red,
+              SUM(CASE WHEN pct<0 THEN 1 ELSE 0 END) green,
+              SUM(CASE WHEN pct>=9.8 THEN 1 ELSE 0 END) zt,
+              SUM(CASE WHEN pct<=-9.8 THEN 1 ELSE 0 END) dt,
+              SUM(amount) amt, MAX(ts) ts
+              FROM spot WHERE data_date=date('now','localtime') AND pct IS NOT NULL""").fetchone()
+    except Exception:
+        s = None
+    if not s or not s['red'] and not s['green']:
+        return dict(score=None, level='无实时数据', note='今日无 spot 快照', is_intraday=True)
+
+    raw = []
+    parts = {}
+    # ① 涨跌家数比（今日实时，权重 W_RED）
+    red, green = s['red'] or 0, s['green'] or 0
+    v_red = red / (red + green) * 100.0 if (red + green) > 0 else None
+    if v_red is not None:
+        raw.append((W_RED, _clamp(v_red))); parts['涨跌家数比'] = round(v_red, 1)
+    # ② 涨停-跌停差（今日实时 vs 历史分位，权重 W_ZTDT）
+    diffs = [_f(h.get('zt')) - _f(h['dt']) for h in hist
+             if _f(h.get('zt')) is not None and _f(h.get('dt')) is not None]
+    cur_zt = (s['zt'] or 0) - (s['dt'] or 0)
+    if len(diffs) > 20:
+        p = _pct(diffs, cur_zt)
+        if p is not None:
+            raw.append((W_ZTDT, p)); parts['涨停跌停差'] = round(p, 1)
+    # ③④ 连板高度/炸板率：今日无数据，用昨日分位兜底
+    for name, w, key, reverse in (('连板高度', W_MB, 'maxboard', False), ('炸板率', W_ZBR, 'zbr', True)):
+        vs = [_f(h.get(key)) for h in hist if _f(h.get(key)) is not None]
+        if len(vs) > 20 and _f(last.get(key)) is not None:
+            p = _pct(vs, _f(last[key]))
+            sc = (100.0 - p) if reverse else p
+            raw.append((w, _clamp(sc))); parts[name + '(昨)'] = round(sc, 1)
+    # ⑤ 成交额分位（今日 spot 总额 vs 历史 amt 分位，权重 W_AMT）
+    amt_yi = (s['amt'] or 0) / 1e8
+    amt_hist = [_f(h.get('amt')) for h in hist if _f(h.get('amt')) is not None]
+    if len(amt_hist) > 20 and amt_yi > 0:
+        p = _pct(amt_hist, amt_yi)
+        if p is not None:
+            raw.append((W_AMT, _clamp(p))); parts['成交额'] = round(p, 1)
+
+    score = (sum(w * v for w, v in raw) / sum(w for w, _ in raw)) if raw else None
+    if score is None:
+        level = '无数据'
+    elif score >= 75:
+        level = '强'
+    elif score >= 55:
+        level = '健康'
+    elif score >= 40:
+        level = '偏弱'
+    else:
+        level = '冰点'
+    return dict(score=round(score, 1) if score is not None else None,
+                level=level, parts=parts, is_intraday=True,
+                data_date=str(s['ts'])[:16] if s['ts'] else None,
+                note='盘中实时估算（连板/炸板用昨日值），仅供参考；开仓判定仍用昨日收盘温度')

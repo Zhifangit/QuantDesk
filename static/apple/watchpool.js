@@ -4,7 +4,7 @@ PAGES.watchpool = async function (app) {
   let w; try { w = await api('/api/watchpool'); } catch (e) { app.innerHTML = `<div class="alert-banner">加载失败：${esc((e && e.message) || e)} <button class="btn sm ghost" onclick="go('watchpool')">重试</button></div>`; return; }
   const rows = w.rows || [], trend = w.trend_rows || [];
   let html = `<div style="margin-bottom:24px"><h1 style="font-size:var(--text-heading);font-weight:600;letter-spacing:-.015em;margin:0">预备池</h1><p class="hint" style="margin:6px 0 0">${esc(w.date || '')} · ${rows.length}条</p></div>`;
-  const rowOf = x => ({ n: esc(x.name || x.code), code: esc(String(x.code)), sc: fmt(x.score, 1), lv: lvChip(x.level), px: fmt(x.px), pct: `<span class="${num(x.pct) >= 0 ? 'up' : 'dn'}">${fmt(num(x.pct), 2)}%</span>`, vr: fmt(x.vol_ratio, 2), pos60: fmt(x.pos60 != null ? x.pos60 : null, 1) + '%', zone: `${fmt(x.buy_lo)}~${fmt(x.buy_hi)}`, sl: fmt(x.sl, 2), tp1: fmt(x.tp1, 2), act: esc(x.action || ''), op: `<button class="link-btn" onclick="openDetail('${esc(jsq(String(x.code)))}')">详情</button>` });
+  const rowOf = x => ({ n: esc(x.name || x.code), code: esc(String(x.code)), sc: fmt(x.score, 1), lv: lvChip(x.level), px: fmt(x.px), pct: `<span class="${num(x.pct) >= 0 ? 'up' : 'dn'}">${fmt(num(x.pct), 2)}%</span>`, vr: fmt(x.vol_ratio, 2), pos60: fmt(x.pos60 != null ? x.pos60 : null, 1) + '%', zone: `${fmt(x.buy_lo)}~${fmt(x.buy_hi)}`, sl: fmt(x.sl, 2), tp1: fmt(x.tp1, 2), act: esc(plainAction(x.action || '')), op: `<button class="link-btn" onclick="openDetail('${esc(jsq(String(x.code)))}')">详情</button>` });
   const COLS = [
     { k: 'n', label: '名称' }, { k: 'code', label: '代码' }, { k: 'lv', label: '四色', cls: 'glp' },
     { k: 'sc', label: '分数', num: 1, cls: 'nola gl' },

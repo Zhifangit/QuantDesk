@@ -25,6 +25,62 @@ function nameOf2(code) {
 function lvChip(lv) { const m = { '满仓猛干': 'lv-full', '轻仓尝试': 'lv-light', '观望': 'lv-watch', '立即止损': 'lv-stop' }; const cls = m[lv] || 'neutral'; const inline = lv === '满仓猛干' ? ' style="background:rgba(52,199,89,.14);color:#16a34a"' : ''; return `<span class="chip ${cls}"${inline}>${esc(lv || '—')}</span>`; }
 function aucChip(v) { const m = { '出手': 'lv-full', '谨慎出手': 'lv-light', '观望': 'lv-watch', '无数据': 'neutral', '异常': 'lv-stop' }; return `<span class="chip ${m[v] || 'neutral'}">${esc(v || '')}</span>`; }
 
+/* 把系统黑话 action 翻译成人话（仅展示层，后端 action 字符串保持不变，逻辑不受影响） */
+
+/* 依据栏黑话→人话（展示层替换，不动后端） */
+function plainText(s) {
+  let t = String(s == null ? '' : s);
+  const R = [
+    [/盘中不给轻仓/g, '盘中不临时加仓'],
+    [/原档位[^，,；;]*非买入档/g, '原本就是观望（不该买）'],
+    [/档位观望非买入档/g, '原本就是观望'],
+    [/档位观望/g, '原结论是观望'],
+    [/盘中闸门未过/g, '盘中条件没达标'],
+    [/盘后闸门未过/g, '基础条件没达标'],
+    [/过热封顶/g, '太热了不让追'],
+    [/过热/g, '太热'],
+    [/越买区上沿/g, '超过买入价上限'],
+    [/追高降档/g, '涨太多所以降级'],
+    [/买区上半部/g, '买入带偏贵的那半'],
+    [/买区下半部/g, '买入带偏便宜的那半'],
+    [/区内弱势/g, '买带里但偏弱'],
+    [/区内强势/g, '买带里且偏强'],
+    [/封顶轻仓/g, '最多只能轻仓'],
+    [/非满仓猛干/g, '不是重仓信号'],
+    [/量能未知/g, '成交量数据不全'],
+    [/缩量/g, '成交量萎缩'],
+    [/放量/g, '成交量放大'],
+  ];
+  for (const [re, to] of R) t = t.replace(re, to);
+  return t;
+}
+
+function plainAction(a) {
+  a = String(a == null ? '' : a);
+  if (!a) return '—';
+  const M = {
+    '取消计划（跌破买区，等站回）': '还没到买点·再等等',
+    '不追（已越买区上沿）': '涨太高·不追',
+    '观望（原档位不支持买入）': '今天只看不买',
+    '观望（过热不追）': '太热了·不追',
+    '现价可买': '现在可买',
+    '现价可买（轻仓）': '可轻仓试试',
+    '止盈/不追（持仓按计划止盈）': '到止盈·落袋',
+    '放弃（已超过最高容忍买价）': '超价太多·放弃',
+    '观察（放量下跌不接）': '放量下跌·先不接',
+    '观察（暂不参与）': '再观察',
+    '现价可买（追强）': '强势·可轻仓追',
+  };
+  if (M[a]) return M[a];
+  // 括号前缀的兜底：把“XXX（原因）”保留主词、原因换人话
+  let m = a.match(/^([^（]+)（(.+)）$/);
+  if (m) {
+    const head = M[m[1]] || m[1];
+    return head;   // 只显示主词，去掉括号里的技术原因（详情里仍有）
+  }
+  return a;
+}
+
 /* ===== shadcn dashboard 范式组件（全站统一）===== */
 /* KPI卡：label + value + delta(带箭头) + 一句话描述 */
 function kpi(label, value, delta, desc) {

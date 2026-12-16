@@ -434,6 +434,16 @@ def probe(timeout=5, ttl=60):
     return ok
 
 
+def probe_cached(ttl=120):
+    """/healthz 专用：只读上次探活缓存，绝不发网络请求，避免探活时钟过期时
+    并发请求同时打云端导致 healthz 阻塞（网关探活超时→502）。缓存新鲜度仅作参考，
+    LLM 不可用时评分有公式兜底，不影响服务存活判定。"""
+    now = time.time()
+    if _PROBE['at'] and (now - _PROBE['at']) < ttl:
+        return _PROBE['ok']
+    return False
+
+
 SYSTEM = """你是资深A股量化分析师。本系统 v4.0 采用「超跌反转共振」策略（不是追涨策略）。
 用户给你一只标的的量价事实与近期K线。你只做两件事：
 1. 定性判断：乐观 / 中性 / 悲观（结合超跌深度、缩量止跌、位置、资金线索；数据缺口要如实降权重）

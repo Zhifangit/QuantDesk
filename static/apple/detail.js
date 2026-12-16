@@ -161,7 +161,7 @@ async function openDetail(code) {
         <div class="hint" style="font-size:11.5px;margin:4px 0 8px">四维满分 100；v4.1 只改出场/仓位（止损 3.5N、止盈 close+6N），评分口径与 v4.0 相同。综合分 = 原始分 + 大盘/行业/RS 等辅助因子，只用于排序展示，不定档。</div>`;
     }
   }
-  const resHtml = `<div class="info-banner" style="margin-top:12px">⚖️ 赔率/操作：现价赔率 <b>${fmt(ov?.rr_now)}</b> · 回踩赔率 <b>${fmt(ov?.rr_zone)}</b> · 建议 <b style="color:var(--blue)">${esc(ov?.action || "—")}</b></div>
+  const resHtml = `<div class="info-banner" style="margin-top:12px">⚖️ 赔率/操作：现价赔率 <b>${fmt(ov?.rr_now)}</b> · 回踩赔率 <b>${fmt(ov?.rr_zone)}</b> · 建议 <b style="color:var(--blue)">${esc(plainAction(ov?.action || "—"))}</b></div>
   ${(() => {
     const rs = ov?.resonance || (f && f.resonance) || null;
     if (!rs) return "";

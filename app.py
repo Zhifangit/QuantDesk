@@ -827,7 +827,7 @@ def healthz():
         out.update(ok=False, db=False, db_error=str(e)[:200])
     # v4：多通道探活（带缓存）；LLM 不可用不再拖垮 healthz——公式兜底保证服务可用
     try:
-        out['basalt'] = basalt_brain.probe(timeout=3)
+        out['basalt'] = basalt_brain.probe_cached()  # healthz 只读缓存，绝不被 LLM 探活阻塞
     except Exception:
         out['basalt'] = False
     if STATE['running'] and STATE['started_at']:
@@ -969,6 +969,10 @@ def overview():
         _codes = [c['code'] for c in concls]
         _sp = {r[0]: (r[1], r[2]) for r in db.execute(
             "SELECT code, price, pct FROM spot WHERE code IN (%s)" % ','.join('?' * len(_codes)), _codes)} if _codes else {}
+        # v4.1 名称兜底：v4 把票名改为各页自解析，但 watchpool/holding 来源的结论 name 为空，
+        # 前端 nameOf() 只能显示代码。这里用 spot.name 给空名字兜底（spot 覆盖全市场，可靠）。
+        _sp_name = {r[0]: r[1] for r in db.execute(
+            "SELECT code, name FROM spot WHERE code IN (%s) AND name IS NOT NULL AND name<>''" % ','.join('?' * len(_codes)), _codes)} if _codes else {}
         lt = qdb.latest_trade_date(db)
         dq = qdb.latest_quality(db)
         # v4.0：regime 市场温度/炸板率在结论循环前先算一次——旧结论 features 里没有这两个字段，
@@ -978,6 +982,11 @@ def overview():
             _mtv2 = _mt2.compute(db)
         except Exception:
             _mtv2 = None
+        # v4.1：盘中温度参考值（今日实时spot现算，仅供展示；regime 判定仍用上面的正式温度）
+        try:
+            _mti = _mt2.compute_intraday(db)
+        except Exception:
+            _mti = None
         _tmin2 = qdb.get_number(db, 'regime_temp_min', engine.REGIME_TEMP_MIN)
         _zmin2 = qdb.get_number(db, 'regime_zbr_min', engine.REGIME_ZBR_MIN)
         for c in concls:
@@ -985,6 +994,9 @@ def overview():
                 feats = json.loads(c.get('features') or '{}')
             except Exception:
                 feats = {}
+            # v4.1 名称兜底：空名字用 spot.name 填，避免前端只显示代码
+            if not (str(c.get('name') or '').strip()):
+                c['name'] = _sp_name.get(c['code']) or c['code']
             fac = feats.get('factors') or {}
             c['factors'] = dict(mkt=c.get('mkt_adj'), ind=c.get('ind_adj'), rs=c.get('rs_adj'),
                                 why=fac.get('why') or [])
@@ -1048,6 +1060,10 @@ def overview():
         # （例如 regime 不通过主榜应为空），不得把前一日的 v3/v4.0 旧 picks 当今日榜单展示。
         if picks and picks[0].get('date') != lt:
             picks = []
+        # v4.1 名称兜底：picks 空名字同样用 spot.name 填充
+        for p in picks:
+            if not (str(p.get('name') or '').strip()):
+                p['name'] = _sp_name.get(p['code']) or p['code']
         try:   # v3：行业（申万一级近似）随榜单/结论下发，方便按行业挑票
             _imap = qdb.industry_map(db, [c['code'] for c in concls] + [p['code'] for p in picks])
             for c in concls:
@@ -1089,7 +1105,7 @@ def overview():
         notice = '；'.join(f'{i["title"]}' for i in warn[:3]) if warn else ''
         _payload = dict(
             conclusions=concls, watchlist=qdb.watchlist(db), picks=picks,
-            market_temp=_mtv2, mainline=_mainline, risk_tags=_risk,
+            market_temp=_mtv2, market_temp_intraday=_mti, mainline=_mainline, risk_tags=_risk,
             colors=engine.LEVEL_COLORS, running=STATE['running'], started_at=STATE['started_at'],
             last_run=STATE['last_run'], log=STATE['log'][-30:],
             latest_trade_date=lt, data_quality=dq, risk_notice=notice,
@@ -1211,14 +1227,17 @@ def reassess_api(refresh: int = 0):
         if c:
             with qdb.db_ctx() as db:
                 _attach_stock_meta(db, c.get('rows') or [])
+                _hold_rows = _build_holding_rows(db)
             c['window_ok'] = reassess_mod.in_window()
             c['window_msg'] = reassess_mod.window_msg()
-            return JSONResponse(dict(c, cached=True))
+            return JSONResponse(dict(c, holding_rows=_hold_rows, cached=True))
         # 空响应 vr_thr 用派生阈值（与 reassess 模块同源）。
         with qdb.db_ctx() as _db:
             _vrs = qdb.get_number(_db, 'reassess_vr_thr', 1.0)
         _vr_ok = _vr_clamp(_vrs)
-        return JSONResponse(dict(rows=[], at='', vr_thr=round(_vr_ok, 2), window_ok=False,
+        with qdb.db_ctx() as _dbh:
+            _hold_rows0 = _build_holding_rows(_dbh)
+        return JSONResponse(dict(rows=[], holding_rows=_hold_rows0, at='', vr_thr=round(_vr_ok, 2), window_ok=False,
                                  window_msg='今日尚未评估', cached=False))
     with qdb.db_ctx() as db:
         try:
@@ -1232,6 +1251,9 @@ def reassess_api(refresh: int = 0):
         _attach_stock_meta(db, rep.get('rows') or [])
     rep['window_ok'] = reassess_mod.in_window()
     rep['window_msg'] = reassess_mod.window_msg()
+    with qdb.db_ctx() as _dbh2:
+        _hold_rows2 = _build_holding_rows(_dbh2)
+    rep['holding_rows'] = _hold_rows2   # 持仓应对实时算；注意下面 _cache_put 会把它写进缓存，读取时会被实时覆盖
     if rep.get('rows') and not rep.get('err'):      # 异常结果不落缓存，避免当天一直显示异常
         # v7：拿到有效评估就缓存。_cache_get 按日期校验，隔夜自动失效；
         # window_ok / window_msg 读取时按当前时刻重算，非时段会提示仅供参考。
@@ -1268,7 +1290,9 @@ def _live_px_overwrite(out):
                 try:
                     cur, prev = float(f[3]), float(f[4])
                     if cur > 0 and prev > 0:
-                        live[s[2:]] = (cur, round((cur / prev - 1) * 100, 2))
+                        _pxs = f[30] if len(f) > 30 else ''
+                        _pxts = (_pxs[8:10] + ':' + _pxs[10:12] + ':' + _pxs[12:14]) if len(_pxs) >= 14 else ''
+                        live[s[2:]] = (cur, round((cur / prev - 1) * 100, 2), _pxts)
                 except Exception:
                     pass
         for r in rows:
@@ -1279,6 +1303,8 @@ def _live_px_overwrite(out):
                 if r.get('sig_px') is None and r.get('px'):
                     r['sig_px'] = r['px']
                 r['px'], r['pct'] = v[0], v[1]
+                if len(v) > 2 and v[2]:
+                    r['px_ts'] = v[2]   # 现价时间（腾讯实时报价），供前端标注价格新鲜度
         # v4.0：覆写现价后统一走 signals.price_verdict 重算（gates_ok=False，保守）；
         # 仅在判定给出「止损/越上沿/买区上半部(赔率偏低)」问题时降档并追加说明，
         # 买区下半部(位置<=0.5，赔率占优)不动。
@@ -1360,7 +1386,8 @@ def rescreen_api(refresh: int = 0):
         except Exception as e:
             _log(f'盘中重筛：当日bar定稿失败(用旧数据): {str(e)[:60]}')
         try:
-            picks = screener.screen(db)
+            # 盘中重筛：用实时价补当日bar重算因子，让RSI/位置/ATR跟上盘中现价（避免因子停昨天）
+            picks = screener.screen(db, live_features=True)
         except Exception as e:
             return JSONResponse(dict(rows=[], at='', date=today, err=str(e)[:200], cached=True))
         latest = db.execute('SELECT MAX(date) d FROM screen_picks').fetchone()
@@ -1477,7 +1504,43 @@ def rescreen_api(refresh: int = 0):
         at = datetime.datetime.now().strftime('%H:%M')
         out = dict(rows=rows, at=at, date=today, dup_base=latest, bar_date=bar_date)
     _cache_put('rescreen', out)
-    return JSONResponse(dict(_live_px_overwrite(out), cached=True))
+    # just_recomputed=True 标记本次是真正重算（非150s缓存复用），供前端提示
+    return JSONResponse(dict(_live_px_overwrite(out), cached=True, just_recomputed=True))
+
+
+@app.get('/api/rescreen/live')
+def rescreen_live():
+    """重筛卡片现价轻量轮询：只读缓存候选代码 → 腾讯批量报价，返回最新 px/pct/ts。
+    不重算、不深析、不写库，秒回；前端据此只更新价格文本，不重绘整页。"""
+    c = _cache_get('rescreen') or {}
+    codes = [str(r.get('code') or '') for r in (c.get('rows') or []) if str(r.get('code') or '').isdigit() and len(str(r.get('code'))) == 6]
+    if not codes:
+        return JSONResponse(dict(prices={}))
+    import urllib.request as _ur
+    syms = [datalayer.market_prefix(x) + x for x in codes]
+    prices = {}
+    try:
+        url = 'https://qt.gtimg.cn/q=' + ','.join(syms)
+        req = _ur.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+        txt = _ur.urlopen(req, timeout=6).read().decode('gbk', 'ignore')
+        for s in syms:
+            i = txt.find('v_' + s + '="')
+            if i < 0:
+                continue
+            seg = txt[i + len(s) + 4: txt.find('"', i + len(s) + 4)]
+            f = seg.split('~')
+            if len(f) > 32:
+                try:
+                    cur, prev = float(f[3]), float(f[4])
+                    if cur > 0 and prev > 0:
+                        pxs = f[30] if len(f) > 30 else ''
+                        pxts = (pxs[8:10] + ':' + pxs[10:12] + ':' + pxs[12:14]) if len(pxs) >= 14 else ''
+                        prices[s[2:]] = dict(px=cur, pct=round((cur / prev - 1) * 100, 2), ts=pxts)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return JSONResponse(dict(prices=prices))
 
 
 @app.post('/api/evaluate/{code}')
@@ -1950,6 +2013,37 @@ def _sim_playbook(buy_price, px, sl, tp1, trail_sl, level, action):
                 why=f'浮盈 {pnl:+.1f}%，未破止损 {slv or "—"}，未到止盈 {t1 or "—"}')
 
 
+def _build_holding_rows(db):
+    """盘中重估用：持仓应对模块数据。读模拟盘在手持仓 + 实时价 + 最新结论，
+    每只给成本/现价/浮盈亏/止损/止盈/playbook应对动作。与 /api/sim 同口径。"""
+    rows = []
+    try:
+        holds = qdb.sim_holding(db)
+    except Exception:
+        holds = []
+    for r in holds:
+        code = r['code']
+        bp = float(r['buy_price'] or 0)
+        sp = db.execute('SELECT price,pct,ts FROM spot WHERE code=?', (code,)).fetchone()
+        px = float(sp['price']) if sp and sp['price'] else bp
+        lc = db.execute('SELECT sl,tp1,level,action FROM conclusions WHERE code=? '
+                        'ORDER BY updated_at DESC, id DESC LIMIT 1', (code,)).fetchone()
+        sl = float(lc['sl']) if lc and lc['sl'] else None
+        tp1 = float(lc['tp1']) if lc and lc['tp1'] else None
+        pnl = (px / bp - 1) * 100 if bp > 0 else 0.0
+        pb = _sim_playbook(bp, px, sl, tp1, None,
+                           lc['level'] if lc else None, lc['action'] if lc else None)
+        rows.append(dict(
+            code=code, name=(r['name'] or code), buy_date=r['buy_date'],
+            buy_price=round(bp, 3), px=round(px, 3),
+            pnl=round(pnl, 2), pnl_amt=round((px - bp) * (r['shares'] or 0), 2),
+            shares=r['shares'], sl=sl, tp1=tp1,
+            action=pb.get('action'), tone=pb.get('tone'), why=pb.get('why'),
+            px_ts=(sp['ts'][11:16] if sp and sp['ts'] and len(str(sp['ts'])) >= 16 else '')))
+    rows.sort(key=lambda x: (-x['pnl']))
+    return rows
+
+
 @app.get('/api/sim')
 def sim_api():
     with qdb.db_ctx() as db:
@@ -2117,8 +2211,8 @@ def sim_buy(body: dict = Body(...)):
             name = srow['name'].strip()
         if not name:
             name = qdb.sim_name(db, code) or code
-        if name != code:
-            qdb.add_code(db, code, name)
+        # 买入即加入自选（codes 表=自选表），无条件加入；add_code 内部会从 spot 补真名
+        qdb.add_code(db, code, name)
         # buy_date 用「买入时钟日」。
         _td = datetime.date.today()
         day = _td.isoformat() if qdb.is_trading_day(_td) else \
@@ -2162,6 +2256,9 @@ def sim_sell(body: dict = Body(...)):
                    (day, px, pnl, r['id']))
         _adjust_sim_cash(db, amt - sell_fee)
         db.commit()
+        # 卖出后若该代码已无其它持仓，自动移出自选（与买入自动加自选对称）
+        if not any(x['code'] == code for x in qdb.sim_holding(db)):
+            qdb.remove_code(db, code)
         _log(f'模拟卖出 {r["name"] or code} {r["shares"]}股@{px} 盈亏{pnl:+.2f}')
         return JSONResponse(dict(ok=True, pnl=pnl, price=px, fee=sell_fee))
 

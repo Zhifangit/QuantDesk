@@ -541,3 +541,16 @@ html, body { touch-action: pan-x pan-y; }          /* 拦住原生 pinch，交�
 
 /* 模拟盘「应对策略」列：长中文不逐字竖排，整表横向滚动 */
 table.tbl th.pbcell, table.tbl td.pbcell { white-space: nowrap; min-width: 96px; }
+
+/* ===== 盘中重估·持仓应对模块 ===== */
+.hold-list{display:flex;flex-direction:column;gap:10px}
+.hold-card{background:var(--surface-card,#fff);border-radius:10px;padding:12px 14px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+.hc-top{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.hc-top .nm{font-weight:700;font-size:15px}
+.hc-top .cd{color:var(--muted,#888);font-size:12px}
+.hc-pnl{margin-left:auto;font-weight:700;font-size:15px}
+.hc-mid{display:flex;flex-wrap:wrap;gap:14px;font-size:12.5px;color:var(--muted,#666);margin-bottom:8px}
+.hc-mid b{color:var(--text,#1a1a1a);font-weight:600}
+.hc-plan{font-weight:700;font-size:14px;padding:6px 0}
+.hc-plan small{font-weight:400;font-size:12px}
+.hc-keys{display:flex;flex-wrap:wrap;gap:12px;font-size:11.5px;color:var(--muted,#999);border-top:1px solid var(--border,#eee);padding-top:7px;margin-top:2px}

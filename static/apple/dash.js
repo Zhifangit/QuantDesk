@@ -62,6 +62,7 @@ PAGES.dash = async function (app) {
   const emo = (ep && ep.emo) || {};
   const arr = x => Array.isArray(x) ? x : (x == null || x === '' ? [] : String(x).split(/[,，;；、]/));
   const t = ov.market_temp || {};
+  const ti = ov.market_temp_intraday || {};
   const st = (led && led.stats && led.stats.t1) || {};
   const score = dq ? Number(dq.score) : null;
   const issues = dq && Array.isArray(dq.items) ? dq.items.filter(x => x && x.level && x.level !== 'ok') : [];
@@ -87,6 +88,7 @@ PAGES.dash = async function (app) {
   let html = `<div style="margin-bottom:24px"><h1 style="font-size:var(--text-heading);font-weight:600;letter-spacing:-.015em;margin:0">仪表盘</h1><p class="hint" style="margin:6px 0 0">今日概览 · ${esc(ov.latest_trade_date || '')} <button class="btn sm" onclick="go('dash')">刷新</button></p></div>`;
   html += `<div class="kpi-row">` +
     kpi('市场温度' + itip('市场温度', '市场环境综合分（涨跌家数/连板/基差等）：越高越适合开仓，越低越应收缩仓位。'), fmt(t.score, 0), t.level || '', (t.advice ? esc(t.advice) : '') + (t.data_date ? ` · ${esc(t.data_date)}收盘` : '')) +
+    (ti.score != null ? kpi('盘中温度·参考' + itip('盘中温度', '用今日实时涨跌家数/涨停跌停现算的参考温度（连板/炸板暂用昨日值）。仅供参考，开仓判定仍用昨日收盘温度。'), fmt(ti.score, 0), ti.level || '', '实时估算 · 不参与开仓') : '') +
     kpi('鳄鱼得分率' + itip('鳄鱼得分率', '鳄鱼罗盘的全量历史综合评分，用于判断当日是否适合开仓；明细见下方全量表。'), croc.rate != null ? fmt(num(croc.rate), 1) + '%' : '—', croc.state || '', (croc.style || '') + (croc.veto ? ` · ⛔${esc(croc.veto_reason || croc.veto)}` : '')) +
     kpi('模拟盘总资产', fmt(sim ? sim.cash + mv : null, 0), `${open.length}只`, `浮盈 ${fmt(floatPnl, 0)} · 已实现 ${fmt(realized, 0)}`) +
     kpi('数据健康度', score != null ? `${Math.round(score)}/100` : '—', issues.length ? `${issues.length}项异常` : '全部正常', `台账T+1 ${num(st.n)}笔 · 胜率 ${fmt(num(st.win_rate), 1)}%`) +
