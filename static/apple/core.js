@@ -68,14 +68,17 @@ function briefDetail(detail, action) {
   if (cutPx >= 0 && (cut < 0 || cutPx < cut)) cut = cutPx;
   let head = cut >= 0 ? d.slice(0, cut) : d;
   head = head.replace(/\s*·\s*$/, '').trim();
-  // 一句话结论：按最终动作给最贴近的一句，去重不重复"过热"
+  // 一句话结论：只说「稳定的降档主因」，不提"涨过买入价/越买区"这类随现价变化会失效的话。
+  // 原因：判定/action 是重算那一刻的快照，而现价在实时轮询；若照抄 action 的"越买区"，
+  // 现价回到买区内后就会自相矛盾（卡片显示区内91%，文字却说已涨过买入价）。
+  // 买区位置由卡片上的"区内xx%"chip 实时展示，文字不重复它。
   let conclusion;
   if (/放量下跌|下跌未企稳/.test(d)) conclusion = '放量还在跌、没企稳，先不接';
-  else if (/不追|越买区|超过买入价|追高/.test(a)) conclusion = '已涨过买入价，现在追高风险大，先不买';
   else if (/出手|现价可买/.test(a)) conclusion = '条件达标，可以考虑买';
   else if (/轻仓/.test(a)) conclusion = '条件只够轻仓，谨慎点';
-  else if (/机器档位/.test(d) && /观望/.test(a)) conclusion = '分数没到开仓线，先观望';
-  else if (/观望/.test(a)) conclusion = '条件不够，先观望';
+  else if (/过热|太热/.test(d)) conclusion = '涨得太急、太热，先不追';
+  else if (/机器档位|闸门未过|分数/.test(d)) conclusion = '分数或条件没到开仓线，先观望';
+  else if (/观望|不追/.test(a)) conclusion = '条件不够，先观望';
   else conclusion = '按兵不动，再看看';
   return head ? (head + ' · ' + conclusion) : conclusion;
 }
