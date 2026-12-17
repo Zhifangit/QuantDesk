@@ -226,7 +226,9 @@ async function openDetail(code) {
     </div>
     <div style="margin-top:8px;font-size:13px;color:var(--txt)">买区 <b>${fmt(ov?.buy_lo)} ~ ${fmt(ov?.buy_hi)}</b> · 止盈 <b class="up">${fmt(ov?.tp1)}</b> / ${fmt(ov?.tp2)} · 止损 <b class="dn">${fmt(ov?.sl)}</b>${ov?.pullback_floor && ov.pullback_floor.entry ? ` · 极限 <b style="color:var(--warn)">${fmt(ov.pullback_floor.entry)}</b>${ov.pullback_floor.cancel ? `（跌破 ${fmt(ov.pullback_floor.cancel)} 作废）` : ''}` : ''} · 现价 ${fmt(f.close)}</div>`;
   document.getElementById('mdetail').innerHTML = `
-    <div class="dsec-h">🧠 BASALT 观点</div>
+    <div class="dsec-h">🧠 观点来源 <span style="font-size:12px;font-weight:500;color:var(--muted-2)">${ov?.fallback === 1
+      ? `<span style="color:var(--warn)">⚠ 公式兜底</span>（LLM 未产出观点）`
+      : `<span style="color:#22c55e">● ${esc(ov?.model || 'LLM')}</span>`}</span></div>
     <div style="font-size:13px;color:var(--txt);line-height:1.8">${basaltTxt.split(/(?<=[。；;])/).map(s => s.trim()).filter(Boolean).map(s => `<div style="margin:2px 0">· ${esc(s)}</div>`).join('')}</div>
     ${divHtml}
     <div class="dsec-h">📊 因子明细</div>

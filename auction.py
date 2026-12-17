@@ -255,6 +255,17 @@ def check_auction(db):
                     verdict = '观望'
                 elif _idx <= -0.7 and verdict == '出手':
                     verdict = '谨慎出手'
+            # v7.1 竞价放宽：结论是观望档、但竞价明显高开+放量且未追高时，给"可试探"软提示。
+            # 仅竞价页展示用，不改结论档位、不进台账、不下单；提醒用户人工重点观察。
+            need_probe = (c['level'] not in ('满仓猛干', '轻仓尝试')
+                          and verdict == '观望' and not _over_down
+                          and thr_lo <= gap < thr_hi
+                          and vr is not None and vr >= thr_vol
+                          and not over_buy)
+            if need_probe:
+                # 大盘若明显走弱则不给试探提示
+                if _idx is None or _idx > -1.5:
+                    verdict = '可试探'
         head = (f'{key}结论:{c["level"]}，买区 {c["buy_lo"]}~{c["buy_hi"]}，'
                 f'止损 {c["sl"]}')
         if tag == 'no_window':
@@ -267,6 +278,9 @@ def check_auction(db):
             over_txt = (f'（已越买区上沿{c["buy_hi"]:.2f} {(px / c["buy_hi"] - 1) * 100:+.1f}%）'
                         if over_buy else '')
             note = (f'{head}{over_txt}；' + '；'.join(r['reasons']) + f' {vol_note}')
+            if verdict == '可试探':
+                note = (f'⚠可试探（非结论买入档，仅竞价异动提示、不改档位不下单）：'
+                        f'高开{gap:+.1f}%、放量达标；{head} {vol_note}')
             if _over_down:
                 note += f'；过热降档（{"、".join(_over_reasons)}）'
         row['verdict'] = verdict
@@ -276,6 +290,6 @@ def check_auction(db):
                    amount=float(s.get('amount') or 0) if s else None,
                    price_source='今开' if opens.get(code) else '最新价')
         results.append(row)
-    results.sort(key=lambda r: ({'出手': 0, '谨慎出手': 1}.get(r['verdict'], 2),
+    results.sort(key=lambda r: ({'出手': 0, '谨慎出手': 1, '可试探': 2}.get(r['verdict'], 3),
                                 -(r['gap_pct'] or -99)))
     return results, sentiment

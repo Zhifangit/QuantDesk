@@ -49,8 +49,21 @@ PAGES.board = async function (app) {
   ];
   const dtOf = arr => { const ds = [...new Set(arr.map(c => c.date).filter(Boolean))].sort(); return ds.length ? ds[ds.length - 1] : ''; };
   const pendingCnt = mine.filter(c => c._pending).length;
+  // 买入信号卡：只收「最新交易日」的「满仓猛干 / 轻仓尝试」，先按档位优先级（满仓→轻仓）再按原始分从高到低。
+  // 关键：必须限定最新交易日——每只票自己的最新结论(rn=1)可能是好几天前的僵尸信号
+  // （掉出预备池后再没被分析），现价却已刷新，旧的虚高分数会冒充"当前买入信号"。
+  const buyDate = String(o.latest_trade_date || '');
+  const BUY_RANK = { '满仓猛干': 0, '轻仓尝试': 1 };
+  const buySignals = concls.filter(c => BUY_RANK[c.level] != null && String(c.date || '') === buyDate)
+    .sort((a, b) => (BUY_RANK[a.level] - BUY_RANK[b.level]) || (num(b.score_raw) - num(a.score_raw)));
+  const fullN = buySignals.filter(c => c.level === '满仓猛干').length;
+  const lightN = buySignals.filter(c => c.level === '轻仓尝试').length;
+  const buyBody = buySignals.length
+    ? tbl(COLS, buySignals.map(c => rowOf(c, true)))
+    : `<div class="hint" style="padding:16px;text-align:center">✅ ${esc(buyDate || '最新交易日')} 无买入信号（全部观望）。买入档出现后会按「满仓猛干 → 轻仓尝试」汇总显示。</div>`;
   html += sec('我的自选', `<span class="hint">${mine.length}只 · 按池顺序${pendingCnt ? ` · ${pendingCnt}只待分析` : ''}${dtOf(mine) ? ' · 结论日 ' + esc(dtOf(mine.filter(c => !c._pending))) : ''}</span>`, tbl(COLS, mine.map(c => rowOf(c, false))));
   html += sec('筛选标的', `<span class="hint">${picked.length}只 · 按原始分排序 · 结论日 ${esc(picked[0] && picked[0].date || '')}</span>`, tbl(COLS, picked.map(c => rowOf(c, true))));
+  html += sec('🎯 买入信号', `<span class="hint">${buySignals.length}只 · 满仓${fullN} / 轻仓${lightN} · 仅最新交易日 ${esc(buyDate || '—')} · 按档位优先,同档按分数</span>`, buyBody);
   if ((o.log || []).length || o.running) html += `<details class="disclose" ${o.running ? 'open' : ''}><summary>跑批日志${o.running ? ' · 实时刷新中' : ''}</summary><div class="logbox" id="runlog-box">${esc((o.log || []).join('\n'))}</div></details>`;
   app.innerHTML = html;
   if (o.running) startLogPoll(); else stopLogPoll();
