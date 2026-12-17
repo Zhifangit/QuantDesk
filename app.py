@@ -191,7 +191,7 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
     if bj.get('conf_offband') is not None:
         f['conf_offband'] = int(bj.get('conf_offband') or 0)
         f['conf_bands'] = bj.get('conf_bands')
-    fac = compute_factors(db, code)
+    fac = compute_factors(db, code, mode='intraday' if intraday else 'postmarket')
     f['score_raw'] = f['score']
     # v4.0：移除旧版「EPS>0 加 1 分」软加分（与 screener 同步移除）。反转四维分严格 0~100，
     # 四维之和即 score_raw，看板/复盘可对账；eps_bonus 字段保留为 0，避免前端取值为 None 报错。
@@ -1507,7 +1507,15 @@ def rescreen_api(refresh: int = 0):
         # v2.3 专家团：深析后按原始分降序重排，避免「82.4分排第6、70.9分排第10」倒挂
         rows.sort(key=lambda r: r.get('score_raw') or 0, reverse=True)
         at = datetime.datetime.now().strftime('%H:%M')
-        out = dict(rows=rows, at=at, date=today, dup_base=latest, bar_date=bar_date)
+        # 盘中环境因子摘要：供前端标注本次重筛用的是实时因子（而非昨日收盘因子）
+        try:
+            import eypai as _mf_mod
+            _mf_adj, _mf_why = _mf_mod.market_factor(db, mode='intraday')
+            _mf_summary = dict(adj=_mf_adj, why=_mf_why[:4], mode='intraday')
+        except Exception:
+            _mf_summary = dict(adj=0, why=[], mode='intraday')
+        out = dict(rows=rows, at=at, date=today, dup_base=latest, bar_date=bar_date,
+                   market_factor=_mf_summary)
     _cache_put('rescreen', out)
     # just_recomputed=True 标记本次是真正重算（非150s缓存复用），供前端提示
     return JSONResponse(dict(_live_px_overwrite(out), cached=True, just_recomputed=True))
