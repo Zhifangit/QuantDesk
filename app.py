@@ -332,7 +332,7 @@ def save_analysis(db, a, session='postmarket', source='watchlist'):
     f, bj, z = a['features'], a['basalt'], a['zones']
     fac = a['factors']
     qdb.save_conclusion(
-        db, code=a['code'], date=f['date'], session=session, source=source,
+        db, code=a['code'], name=(a.get('name') or '').strip(), date=f['date'], session=session, source=source,
         level=a['level'], quant_score=f['score_adj'], basalt_view=bj.get('view', '中性'),
         confidence=float(bj.get('confidence') or 50), risk=float(bj.get('risk') or 0.6),
         buy_lo=z['buy_lo'], buy_hi=z['buy_hi'], tp1=z['tp1'], tp2=z['tp2'], sl=z['sl'],
@@ -967,8 +967,10 @@ def overview():
         _all_concls = qdb.latest_conclusions(db)
         concls = [c for c in _all_concls if (c.get('engine_version') or '') == engine.VERSION]
         _codes = [c['code'] for c in concls]
-        _sp = {r[0]: (r[1], r[2]) for r in db.execute(
-            "SELECT code, price, pct FROM spot WHERE code IN (%s)" % ','.join('?' * len(_codes)), _codes)} if _codes else {}
+        # name 也一并取：筛选出的票在 conclusions 表里 name 常为空，前端 nameOf 会退回显示代码。
+        # 用 spot.name 兜底，避免「买入信号」等卡片名称列全是 6 位代码。
+        _sp = {r[0]: (r[1], r[2], r[3]) for r in db.execute(
+            "SELECT code, price, pct, name FROM spot WHERE code IN (%s)" % ','.join('?' * len(_codes)), _codes)} if _codes else {}
         # v4.1 名称兜底：v4 把票名改为各页自解析，但 watchpool/holding 来源的结论 name 为空，
         # 前端 nameOf() 只能显示代码。这里用 spot.name 给空名字兜底（spot 覆盖全市场，可靠）。
         _sp_name = {r[0]: r[1] for r in db.execute(
@@ -1010,6 +1012,9 @@ def overview():
             _p = _sp.get(c['code'])
             c['px'] = _p[0] if _p else None
             c['pct'] = _p[1] if _p else None
+            # 名称兜底：conclusions.name 为空时用 spot.name（去掉显示用的空格，如「盐 田 港」）
+            if not (c.get('name') or '').strip() and _p and _p[2]:
+                c['name'] = str(_p[2]).replace(' ', '').strip()
             c['vr'] = feats.get('vol_ratio')
             _p60 = feats.get('pos_in_60d')
             c['pos60'] = round(_p60 * 100, 1) if _p60 is not None else None
@@ -2246,21 +2251,51 @@ def sim_sell(body: dict = Body(...)):
         if px is None:
             kl = qdb.get_kline(db, code, 3)
             px = kl[-1]['close'] if kl else r['buy_price']
-        amt = px * r['shares']
+        # 支持部分卖出：shares 不传/0 = 全卖；传值须为100的倍数且不超过持仓
+        total_shares = int(r['shares'] or 0)
+        try:
+            want = int(float(body.get('shares') or 0))
+        except (TypeError, ValueError):
+            want = 0
+        if want == 0:
+            want = total_shares
+        if want <= 0 or want % 100 != 0:
+            return JSONResponse(dict(ok=False, msg='卖出数量须为 100 的正整数倍'))
+        if want > total_shares:
+            return JSONResponse(dict(ok=False, msg=f'卖出数量 {want} 超过持仓 {total_shares} 股'))
+        is_full = (want >= total_shares)
+
+        amt = px * want
         sell_fee = round(_sell_fee(db, amt), 2)
-        pnl = round((px - r['buy_price']) * r['shares'] - (r.get('fee') or 0) - sell_fee, 2)
+        buy_fee_part = round((r.get('fee') or 0) * want / total_shares, 2)  # 买入费用按比例分摊
+        pnl = round((px - r['buy_price']) * want - buy_fee_part - sell_fee, 2)
         _td = datetime.date.today()
         day = _td.isoformat() if qdb.is_trading_day(_td) else \
             (qdb.latest_trade_date(db) or _td.isoformat())
-        db.execute("UPDATE sim_pos SET status='sold', sell_date=?, sell_price=?, pnl=? WHERE id=?",
-                   (day, px, pnl, r['id']))
+        if is_full:
+            # 全部卖出：整条标记 sold
+            db.execute("UPDATE sim_pos SET status='sold', sell_date=?, sell_price=?, pnl=? WHERE id=?",
+                       (day, px, pnl, r['id']))
+        else:
+            # 部分卖出：新增一条 sold 记录记本次卖出，原持仓减股数/成本/费用
+            db.execute('INSERT INTO sim_pos(code,name,buy_date,buy_price,shares,cost,status,fee,sell_date,sell_price,pnl) '
+                       "VALUES(?,?,?,?,?,?,'sold',?,?,?,?)",
+                       (code, r['name'], r['buy_date'], r['buy_price'], want,
+                        round(r['buy_price'] * want, 2), buy_fee_part, day, px, pnl))
+            remain = total_shares - want
+            remain_cost = round((r.get('cost') or 0) - r['buy_price'] * want, 2)
+            remain_fee = round((r.get('fee') or 0) - buy_fee_part, 2)
+            db.execute('UPDATE sim_pos SET shares=?, cost=?, fee=? WHERE id=?',
+                       (remain, remain_cost, remain_fee, r['id']))
         _adjust_sim_cash(db, amt - sell_fee)
         db.commit()
-        # 卖出后若该代码已无其它持仓，自动移出自选（与买入自动加自选对称）
+        # 卖出后若该代码已无其它持仓，自动移出自选（部分卖出时持仓仍在，不会删）
         if not any(x['code'] == code for x in qdb.sim_holding(db)):
             qdb.remove_code(db, code)
-        _log(f'模拟卖出 {r["name"] or code} {r["shares"]}股@{px} 盈亏{pnl:+.2f}')
-        return JSONResponse(dict(ok=True, pnl=pnl, price=px, fee=sell_fee))
+        _log(f'模拟卖出 {r["name"] or code} {want}股@{px} 盈亏{pnl:+.2f}'
+             + ('' if is_full else f'（部分，余{total_shares - want}股）'))
+        return JSONResponse(dict(ok=True, pnl=pnl, price=px, fee=sell_fee,
+                                 shares=want, remaining=0 if is_full else total_shares - want))
 
 
 def _auto_session(now=None):

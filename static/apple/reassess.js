@@ -95,7 +95,7 @@ function decisionCard(r) {
       <span>赔率 <b>${esc(rr)}</b></span>
       <span>置信 <b>${esc(conf)}</b></span>
     </div>
-    <details class="disclose"><summary>${r.detail ? '依据 · ' + esc(plainText(r.detail)) : '依据 · 原结论 ' + esc(r.level || '—')}</summary><div class="hint" style="padding:0 12px 8px">${esc(plainText(r.rationale || ''))}</div></details>
+    <details class="disclose"><summary>${r.detail ? '依据 · ' + esc(briefDetail(r.detail, r.action || r.verdict)) : '依据 · 原结论 ' + esc(r.level || '—')}</summary><div class="hint" style="padding:0 12px 8px">${esc(plainText(r.rationale || ''))}</div></details>
   </div>`;
 }
 
@@ -143,8 +143,18 @@ async function loadRescreen(force) {
   if (!d.rows || !d.rows.length) { stopPxPoll(); sec.innerHTML = `<button class="btn sm" onclick="loadRescreen(true)">🔁 盘中重筛</button><span class="hint" style="margin-left:10px">今日尚未重筛 · 10:00后点按钮</span>`; return; }
   const _rsTip = d.just_recomputed ? '<span style="color:#16a34a">刚重算✓</span>'
     : (force ? '<span style="color:#d98a00">150秒内已算过·复用</span>' : '<span class="hint">现价实时刷新</span>');
-  let html = `<div class="toolbar"><span class="hint">结论 ${esc(d.at || '—')} · ${_rsTip} · 现价@${esc((d.rows && d.rows[0] && d.rows[0].px_ts) || '实时')} · 基准 ${esc(d.dup_base || '—')}</span><button class="btn sm ghost" onclick="loadRescreen(true)">🔁 重新重筛</button></div>`;
-  _rsRows = {}; for (const r of d.rows) { html += decisionCard(r); _rsRows[String(r.code)] = { buy_lo: num(r.buy_lo), buy_hi: num(r.buy_hi), sl: num(r.sl) }; }
+  // v4.2：按「判定优先级」排序——能出手的 > 区内观察/等回踩 > 追高不追/观望，
+  // 同档内按盘中实时分(score)降序。避免"高分但追高不追"排在"低分但可观察"前面造成困惑。
+  const rankOf = r => {
+    const a = String(r.action || r.verdict || '');
+    if (/出手/.test(a) && !/放弃|取消|不追/.test(a)) return /谨慎/.test(a) ? 1 : 0; // 出手=0 谨慎=1
+    if (/观察|等回踩|等回/.test(a) && !/不追|观望|放弃/.test(a)) return 2;          // 区内观察=2
+    return 3; // 不追/观望/放弃/止损等 = 3
+  };
+  const sortedRows = [...d.rows].sort((a, b) =>
+    (rankOf(a) - rankOf(b)) || (num(b.score) - num(a.score)));
+  let html = `<div class="toolbar"><span class="hint">结论 ${esc(d.at || '—')} · ${_rsTip} · 现价@${esc((d.rows && d.rows[0] && d.rows[0].px_ts) || '实时')} · 按判定优先(出手→观察→不追),同档按实时分 · 基准 ${esc(d.dup_base || '—')}</span><button class="btn sm ghost" onclick="loadRescreen(true)">🔁 重新重筛</button></div>`;
+  _rsRows = {}; for (const r of sortedRows) { html += decisionCard(r); _rsRows[String(r.code)] = { buy_lo: num(r.buy_lo), buy_hi: num(r.buy_hi), sl: num(r.sl) }; }
   sec.innerHTML = html;
   startPxPoll();
 }

@@ -23,7 +23,7 @@ function nameOf2(code) {
   return nm || code;
 }
 function lvChip(lv) { const m = { '满仓猛干': 'lv-full', '轻仓尝试': 'lv-light', '观望': 'lv-watch', '立即止损': 'lv-stop' }; const cls = m[lv] || 'neutral'; const inline = lv === '满仓猛干' ? ' style="background:rgba(52,199,89,.14);color:#16a34a"' : ''; return `<span class="chip ${cls}"${inline}>${esc(lv || '—')}</span>`; }
-function aucChip(v) { const m = { '出手': 'lv-full', '谨慎出手': 'lv-light', '观望': 'lv-watch', '无数据': 'neutral', '异常': 'lv-stop' }; return `<span class="chip ${m[v] || 'neutral'}">${esc(v || '')}</span>`; }
+function aucChip(v) { const m = { '出手': 'lv-full', '谨慎出手': 'lv-light', '可试探': 'lv-light', '观望': 'lv-watch', '无数据': 'neutral', '异常': 'lv-stop' }; return `<span class="chip ${m[v] || 'neutral'}">${esc(v || '')}</span>`; }
 
 /* 把系统黑话 action 翻译成人话（仅展示层，后端 action 字符串保持不变，逻辑不受影响） */
 
@@ -53,6 +53,31 @@ function plainText(s) {
   ];
   for (const [re, to] of R) t = t.replace(re, to);
   return t;
+}
+
+/* 盘中重筛依据摘要：保留「机器档位」之前的量化前缀，之后压成一句人话结论。
+   detail 后半段常有重复（过热说两遍、闸门/档位/盘中不追叠加），只在这里展示层压缩，
+   后端 detail 原文与展开的 rationale 不动。action 用来判断该说哪句人话。 */
+function briefDetail(detail, action) {
+  let d = String(detail == null ? '' : detail);
+  const a = String(action == null ? '' : action);
+  // 分界点：取「机器档位」与「现价XX」中较早出现者——两者都标记着后半段降档/原因堆叠的开始。
+  // 有些 detail 没有机器档位那段（直接 · 现价…），若只认机器档位就会整段保留导致"观望"重复。
+  let cut = d.indexOf('机器档位');
+  const cutPx = d.search(/现价[\d.]/);
+  if (cutPx >= 0 && (cut < 0 || cutPx < cut)) cut = cutPx;
+  let head = cut >= 0 ? d.slice(0, cut) : d;
+  head = head.replace(/\s*·\s*$/, '').trim();
+  // 一句话结论：按最终动作给最贴近的一句，去重不重复"过热"
+  let conclusion;
+  if (/放量下跌|下跌未企稳/.test(d)) conclusion = '放量还在跌、没企稳，先不接';
+  else if (/不追|越买区|超过买入价|追高/.test(a)) conclusion = '已涨过买入价，现在追高风险大，先不买';
+  else if (/出手|现价可买/.test(a)) conclusion = '条件达标，可以考虑买';
+  else if (/轻仓/.test(a)) conclusion = '条件只够轻仓，谨慎点';
+  else if (/机器档位/.test(d) && /观望/.test(a)) conclusion = '分数没到开仓线，先观望';
+  else if (/观望/.test(a)) conclusion = '条件不够，先观望';
+  else conclusion = '按兵不动，再看看';
+  return head ? (head + ' · ' + conclusion) : conclusion;
 }
 
 function plainAction(a) {

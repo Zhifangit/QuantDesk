@@ -78,14 +78,12 @@ def compute(db):
     except Exception:
         hist = []
     last = hist[-1] if hist else {}
-    try:
-        _extd = [r[0] for r in db.execute(
-            'SELECT MAX(date) FROM ext_json GROUP BY name').fetchall()]
-        _cand = [d for d in ([last_date] + _extd) if d]
-        data_date = max(_cand) if _cand else None
-    except Exception:
-        data_date = last_date
-    note = (f'基于 {data_date} 收盘情绪（盘中不更新）' if data_date else '暂无情绪数据')
+    # data_date 必须等于情绪数据的真实交易日。温度分数来自 emo_daily 的 hist，
+    # 所以日期也只能认 emo_daily 的最大日期。
+    # 旧实现把 ext_json 里所有 name 的 MAX(date) 一起取 max，而 sentiment/score 等
+    # 字段盘中会被实时刷新到今天，导致温度被错标成"今天收盘"（其实鳄鱼晚上才更新）。
+    data_date = last_date
+    note = (f'基于 {data_date} 收盘情绪（盘中不更新，鳄鱼晚间刷新）' if data_date else '暂无情绪数据')
 
     # 预先转换各列为 float 列表（全历史，expanding 分位）
     def _col(k):

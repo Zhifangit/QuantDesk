@@ -358,10 +358,9 @@ def chat_text(messages, max_tokens=None, temperature=None, timeout=None):
             continue
         for model in ep['models']:
             ck = f'{ep["url"]}|{model}'
-            until = _COOL.get(ck, 0)
-            if until > now:
-                last = f'{model}: 冷却中({int(until - now)}s)'
-                continue
+            # v4.2：不因熔断冷却跳过首选模型。冷却是全局状态，若跨请求生效会导致
+            # 一只股票失败后，后续所有股票都跳过首选、一直沿用备用模型。
+            # 现在每次调用都严格按 deepseek→basalt 顺序重试首选，符合"失败不能一直用第二个"。
             mt = max_tokens
             for attempt in range(1, retry + 1):
                 try:
@@ -390,8 +389,9 @@ def chat_text(messages, max_tokens=None, temperature=None, timeout=None):
                 except urllib.error.HTTPError as e:
                     last = f'{model}: HTTP {e.code}'
                     if e.code == 429:
-                        # 限流：不重试同一模型，熔断后降级到下一个模型/供应商
-                        _COOL[ck] = time.time() + COOL_SECONDS
+                        # 限流：不重试同一模型，直接降级到下一个模型/供应商。
+                        # v4.2：不再设置全局冷却——否则下一只股票会跳过首选模型，
+                        # 一直沿用备用。每次调用都从首选重新开始。
                         break
                     if e.code in (500, 502, 503, 504) and attempt < retry:
                         time.sleep(2.0 * attempt)

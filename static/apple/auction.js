@@ -2,10 +2,16 @@
 PAGES.auction = async function (app, refresh) {
   app.innerHTML = '<div class="loading">⏳ 加载中...</div>';
   const url = '/api/auction' + (refresh ? '?refresh=1' : '');
-  let a;
-  try { a = await api(url, null, 90000); }
-  catch (e) { app.innerHTML = `<div class="alert-banner">加载失败：${esc((e && e.message) || e)} <button class="btn sm ghost" onclick="go('auction')">重试</button></div>`; return; }
-  const rows = a.rows || [], nOut = rows.filter(r => r.verdict === '出手').length, nLight = rows.filter(r => r.verdict === '谨慎出手').length;
+  let a, ov = {};
+  // 竞价判定与结论页三张表并行拉取：一张失败不影响另一张展示。
+  await Promise.all([
+    api(url, null, 90000).then(r => { a = r; }).catch(e => { throw e; }),
+    api('/api/overview').then(r => { ov = r || {}; }).catch(() => {})
+  ]);
+  const rows = a.rows || [];
+  const nOut = rows.filter(r => r.verdict === '出手').length;
+  const nLight = rows.filter(r => r.verdict === '谨慎出手').length;
+  const nProbe = rows.filter(r => r.verdict === '可试探').length;
 
   let html = `<div style="margin-bottom:20px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
     <h1 style="font-size:var(--text-heading);font-weight:600;letter-spacing:-.015em;margin:0">竞价策略</h1>
@@ -13,19 +19,71 @@ PAGES.auction = async function (app, refresh) {
   </div>`;
   html += `<p class="hint" style="margin:-8px 0 20px">${esc(a.window_msg || '')}${a.now ? ' · 拉取于 ' + esc(a.now) : ''}${rows.length ? ' · ' + rows.length + '只跟踪' : ''}</p>`;
 
+  const kpiHtml = `<div class="kpi-row">` + kpi('出手', nOut, '', '高开+放量达标')
+    + kpi('谨慎出手', nLight, '', '条件部分满足')
+    + kpi('可试探', nProbe, '', '观望档竞价异动·人工看')
+    + kpi('观望', rows.length - nOut - nLight - nProbe, '', '') + `</div>`;
+
   if (!rows.length) {
+    html += kpiHtml;
     html += `<div class="alert-banner">暂无竞价数据。点上方「刷新竞价」主动拉取一次；竞价时段（9:25–9:30）内的数据会自动缓存，非该时段仅展示实时价格参考。
       <button class="btn sm" style="margin-left:8px" onclick="refreshAuction()">立即拉取</button></div>`;
+    html += auctionBoardTables(ov);
     app.innerHTML = html;
     return;
   }
 
-  html += `<div class="kpi-row">` + kpi('出手', nOut, '', '高开+放量达标') + kpi('谨慎出手', nLight, '', '条件部分满足') + kpi('观望', rows.length - nOut - nLight, '', '') + `</div>`;
+  html += kpiHtml;
   html += sec('逐标的判定', '', tbl([
     { k: 'n', label: '名称' }, { k: 'code', label: '代码' }, ...META_COLDefs, { k: 'v', label: '判定' }, { k: 'gap', label: '高开%', num: 1 }, { k: 'vr', label: '量比', num: 1 }, { k: 'amt', label: '竞价成交额', num: 1 }, { k: 'rr', label: '赔率', num: 1 }, { k: 'why', label: '依据' }
   ], rows.map(r => ({ n: esc(nameOf2(r.code)), code: esc(String(r.code)), ...metaOf(r.m), v: aucChip(r.verdict), gap: fmt(r.gap_pct, 2), vr: fmt(r.vol_ratio, 2), amt: r.amount != null ? fmt(num(r.amount) / 1e8, 2) + '亿' : '—', rr: fmt(r.rr_now, 2), why: esc((Array.isArray(r.why)?r.why:[]).slice(0, 2).join('；')) }))));
+  html += auctionBoardTables(ov);
   app.innerHTML = html;
 };
+
+/* 结论页三张表搬到竞价页：共用精简列，数据与结论看板同源（/api/overview）。 */
+function auctionBoardTables(ov) {
+  const concls = ov.conclusions || [], wl = ov.watchlist || [];
+  if (!concls.length && !wl.length) return '';
+  const conMap = {}; concls.forEach(c => conMap[c.code] = c);
+  const wlOrder = wl.map(w => w.code);
+  const COLS = [
+    { k: 'n', label: '名称' }, { k: 'code', label: '代码' }, { k: 'lv', label: '四色', cls: 'glp' },
+    { k: 'raw', label: '原始分', cls: 'gl' }, { k: 'adj', label: '综合分', cls: 'glp' },
+    { k: 'px', label: '现价', cls: 'gl' }, { k: 'pct', label: '涨跌' }, { k: 'zone', label: '买区', cls: 'gl' },
+    { k: 'op', label: '', cls: 'gl' }
+  ];
+  const rowOf = c => ({
+    n: esc(nameOf(c)), code: esc(String(c.code)), lv: lvChip(c.level),
+    raw: fmt(c.score_raw, 1), adj: fmt(c.quant_score != null ? c.quant_score : c.score_adj, 1),
+    px: fmt(c.px), pct: c.pct == null ? '—' : `<span class="${num(c.pct) >= 0 ? 'up' : 'dn'}">${fmt(num(c.pct), 2)}%</span>`,
+    zone: `${fmt(c.buy_lo)}~${fmt(c.buy_hi)}`,
+    op: `<button class="link-btn" onclick="openDetail('${esc(jsq(String(c.code)))}')">详情</button>`
+  });
+  // ① 我的自选（按池顺序）
+  const mine = wl.map(w => conMap[w.code]
+    ? Object.assign({}, conMap[w.code], { name: conMap[w.code].name || w.name })
+    : { code: w.code, name: w.name || w.code, level: '待分析' })
+    .sort((a, b) => wlOrder.indexOf(a.code) - wlOrder.indexOf(b.code));
+  let out = sec('📋 我的自选（结论看板）', `<span class="hint">${mine.length}只 · 按池顺序</span>`, tbl(COLS, mine.map(rowOf)));
+  // ② 筛选标的（按原始分）
+  const picked = (ov.picks || []).map(p => {
+    const c = conMap[p.code] || {};
+    return Object.assign({}, c, { code: p.code, name: p.name || c.name || p.code,
+      score_raw: c.score_raw != null ? c.score_raw : (p.score_raw != null ? p.score_raw : p.score),
+      level: c.level || '待深析' });
+  }).sort((a, b) => num(b.score_raw) - num(a.score_raw));
+  out += sec('🔍 筛选标的（结论看板）', `<span class="hint">${picked.length}只 · 按原始分</span>`, tbl(COLS, picked.map(rowOf)));
+  // ③ 买入信号（仅最新交易日，档位优先）
+  const buyDate = String(ov.latest_trade_date || '');
+  const RANK = { '满仓猛干': 0, '轻仓尝试': 1 };
+  const buy = concls.filter(c => RANK[c.level] != null && String(c.date || '') === buyDate)
+    .sort((a, b) => (RANK[a.level] - RANK[b.level]) || (num(b.score_raw) - num(a.score_raw)));
+  const buyBody = buy.length ? tbl(COLS, buy.map(rowOf))
+    : `<div class="hint" style="padding:14px;text-align:center">✅ ${esc(buyDate || '最新交易日')} 无买入信号（全部观望）</div>`;
+  out += sec('🎯 买入信号（结论看板）', `<span class="hint">${buy.length}只 · 仅 ${esc(buyDate || '—')}</span>`, buyBody);
+  return out;
+}
 
 /* 主动刷新竞价：带 refresh=1 触发后端现场拉取，不依赖竞价窗口缓存 */
 async function refreshAuction() {

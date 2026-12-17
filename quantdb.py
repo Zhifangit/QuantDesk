@@ -278,7 +278,9 @@ def get_conn(db_path=None, init=True):
     c.row_factory = sqlite3.Row
     try:
         c.execute('PRAGMA busy_timeout=8000')
-        c.execute('PRAGMA journal_mode=WAL')
+        # journal_mode=WAL 是库级持久属性，只在 _init_db 首次设一次即可。
+        # 曾经每个新连接都执行它——冷启动高并发下多个连接同时抢库级锁，
+        # 导致 healthz/overview 的读线程全部卡在 latest_trade_date（死锁）。
         c.execute('PRAGMA synchronous=NORMAL')
         c.execute('PRAGMA foreign_keys=ON')
     except Exception:
@@ -316,6 +318,11 @@ def _init_db(c, path):
     with _INIT_LOCK:
         if _INITED.get(path):
             return
+        # WAL 只在首次初始化设一次（库级持久属性），避免每个连接都抢锁。
+        try:
+            c.execute('PRAGMA journal_mode=WAL')
+        except Exception:
+            pass
         c.executescript(SCHEMA)
         _migrate(c)
         c.executescript(LEDGER_SCHEMA)
@@ -353,7 +360,8 @@ def _migrate(c):
         ('score_raw', 'REAL'), ('score_adj', 'REAL'), ('mkt_adj', 'REAL'),
         ('ind_adj', 'REAL'), ('rs_adj', 'REAL'), ('engine_version', 'TEXT'),
         ('data_date', 'TEXT'), ('is_synthetic', 'INTEGER DEFAULT 0'),
-        ('lookahead', 'INTEGER DEFAULT 0'), ('superseded', 'INTEGER DEFAULT 0')])
+        ('lookahead', 'INTEGER DEFAULT 0'), ('superseded', 'INTEGER DEFAULT 0'),
+        ('name', 'TEXT')])
     # conclusions 审计/溯源列（v3：模型名/提示词版本/兜底标记/改写前的分数）
     _ensure_cols(c, 'conclusions', [
         ('model', 'TEXT'), ('prompt_version', 'TEXT'),
@@ -879,7 +887,7 @@ def latest_conclusions(db, only_current=True, engine_version=None):
     正解：门槛只认「每只代码自己的最新结论」，新鲜度靠 data_stale/DQ 横幅提示。
     """
     sql = """
-        SELECT c.*, COALESCE(w.name,'') name, COALESCE(w.category,'stock') category
+        SELECT c.*, COALESCE(NULLIF(c.name,''), w.name, '') name, COALESCE(w.category,'stock') category
         FROM (SELECT *, ROW_NUMBER() OVER (
                   PARTITION BY code ORDER BY date DESC,
                       CASE session WHEN 'postmarket' THEN 0 WHEN 'intraday' THEN 1 ELSE 2 END,
