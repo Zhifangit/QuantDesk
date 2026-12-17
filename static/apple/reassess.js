@@ -175,7 +175,11 @@ async function loadRescreen(force) {
   };
   const sortedRows = [...d.rows].sort((a, b) =>
     (rankOf(a) - rankOf(b)) || (num(b.score) - num(a.score)));
-  let html = `<div class="toolbar"><span class="hint">结论 ${esc(d.at || '—')} · ${_rsTip} · 现价@${esc((d.rows && d.rows[0] && d.rows[0].px_ts) || '实时')} · 按判定优先(出手→观察→不追),同档按实时分 · 基准 ${esc(d.dup_base || '—')}</span><button class="btn sm ghost" onclick="loadRescreen(true)">🔁 重新重筛</button></div>`;
+  const mf = d.market_factor || {};
+  const mfHint = (mf.mode === 'intraday')
+    ? ` · 🌡️盘中环境${mf.adj >= 0 ? '+' : ''}${esc(mf.adj || 0)}(实时,非昨收)`
+    : '';
+  let html = `<div class="toolbar"><span class="hint">结论 ${esc(d.at || '—')} · ${_rsTip} · 现价@${esc((d.rows && d.rows[0] && d.rows[0].px_ts) || '实时')}${mfHint} · 按判定优先(出手→观察→不追),同档按实时分 · 基准 ${esc(d.dup_base || '—')}</span><button class="btn sm ghost" onclick="loadRescreen(true)">🔁 重新重筛</button></div>`;
   _rsRows = {}; for (const r of sortedRows) { html += decisionCard(r); _rsRows[String(r.code)] = { buy_lo: num(r.buy_lo), buy_hi: num(r.buy_hi), sl: num(r.sl) }; }
   sec.innerHTML = html;
   startPxPoll();
