@@ -271,7 +271,9 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
         _t = _mtv.get('score')
         if _t is not None:
             f['market_temp'] = _t
-            _lv2 = engine.apply_temp_cap(level, _t)
+            # 盘中重筛/重估用盘中口径：temperature 是昨日收盘值，只做"不给满仓"，
+            # 不拿昨日冰点(<30)把今天已通过实时因子的轻仓票打成观望。
+            _lv2 = engine.apply_temp_cap(level, _t, intraday=intraday)
             if _lv2 != level:
                 _temp_note = f'市场温度{_t:.0f}（{_mtv.get("level", "")}）：{level}\u2192{_lv2}'
                 level = _lv2
@@ -646,6 +648,21 @@ def run_pipeline(session='postmarket', do_screen=True):
                     targets.append((r['code'], r['name'] or r['code'], 'stock', 'sim'))
         except Exception:
             pass
+        # v4.3：当日盘中重筛给出的买入档票，盘后必须用「盘后因子」重算定稿。
+        # 这些票可能已掉出盘后筛选top10、也不在自选/预备池，若不并入就会一直挂着盘中结论
+        # （带盘中因子），让用户误以为盘后还在用盘中口径。以 source='rescreen_pm' 落一条
+        # postmarket 结论，latest_conclusions 按 session 优先级(postmarket>intraday)会自动顶替。
+        try:
+            _pm_codes = {t[0] for t in targets}
+            for r in db.execute(
+                    "SELECT DISTINCT code,name FROM conclusions WHERE date=? AND session='intraday' "
+                    "AND level IN ('满仓猛干','轻仓尝试') AND COALESCE(superseded,0)=0",
+                    (data_date,)).fetchall():
+                if r['code'] not in _pm_codes:
+                    _pm_codes.add(r['code'])
+                    targets.append((r['code'], r['name'] or r['code'], 'stock', 'rescreen_pm'))
+        except Exception as e:
+            _log(f'盘中买入档并入盘后失败(忽略): {str(e)[:60]}')
         _log(f'本轮分析 {len(targets)} 只...')
         ok = 0
         for code, name, cat, src in targets:

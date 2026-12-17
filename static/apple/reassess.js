@@ -82,6 +82,7 @@ function decisionCard(r) {
       <span class="nm">${esc(r.name)}</span><span class="cd">${esc(r.code)}</span>
       <span class="rs-score">${score}<small>分</small></span>
       ${actChip(r.action)}
+      <button class="rs-fold" onclick="openDetail('${esc(jsq(String(r.code)))}')" title="K线详情+结论">📈K线</button>
       <button class="rs-fold" onclick="rsFoldToggle(this,'${esc(r.code)}')" title="${folded ? '展开详情' : '收起详情'}">${folded ? '展开' : '收起'}</button>
     </div>
     <div class="rs-detail"${folded ? ' style="display:none"' : ''}>
