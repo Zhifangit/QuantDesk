@@ -215,58 +215,69 @@ async function openDetail(code) {
       `<div style="margin-top:8px;font-size:15px;font-weight:600">→ 终评：${esc(ov?.level || "—")}${full && ov?.level === "观望" ? "（满仓闸门已过，但被风控/环境降档→观望）" : full ? "（满仓档路径）" : light ? "（轻仓档路径）" : "（观望路径）"}${ov?.level === "满仓猛干" ? ` · 单票 ${T.pos_full_pct ?? 30}% 仓位` : ov?.level === "轻仓尝试" ? ` · 单票 ${T.pos_light_pct ?? 15}% 仓位` : " · 建议仓位 0%"}</div>`;
   } catch (e) { derHtml = ""; }
   /* 价量背离 7 因子只读诊断（不进评分/不改档位）。失败静默，不影响详情主体。 */
-  let divHtml = '';
-  try {
-    const dv = await divergencePromise;
-    const dr = dv && ((dv.rows || []).find(x => x.code === code));
-    if (dr) {
+  /* 价量背离诊断：慢请求，改为弹窗显示后异步填充，不阻塞 K线秒开。 */
+  const _buildDivHtml = (dv) => {
+    try {
+      const dr = dv && ((dv.rows || []).find(x => x.code === code));
+      if (!dr) return '';
       const lvCls = dr.level === '强背离' ? 'bad' : (dr.level === '中等背离' ? 'warn' : 'neutral');
       const facRows = Object.keys(dr.factors || {}).map(k => {
         const raw = dr.factors[k], rk = dr.ranks[k];
         return `<tr><th>${esc(k)}</th><td>${raw == null ? '—' : esc(raw)}</td><td>${rk == null ? '—' : fmt(rk, 0) + '分位'}</td></tr>`;
       }).join('');
-      divHtml = `<div class="dsec-h">🔀 价量背离诊断 <span class="chip ${lvCls}" style="margin-left:6px">${esc(dr.level)} ${dr.score != null ? fmt(dr.score, 1) : '—'}</span></div>
+      return `<div class="dsec-h">🔀 价量背离诊断 <span class="chip ${lvCls}" style="margin-left:6px">${esc(dr.level)} ${dr.score != null ? fmt(dr.score, 1) : '—'}</span></div>
         <div class="hint" style="font-size:12px;line-height:1.6;margin-bottom:8px">基准 ${esc(dv.date || '')} · ${esc(dv.universe || 0)} 只标的集内相对分位（华泰价量背离 7 因子，VWAP 用真实成交额）。<b>只读诊断，不参与打分/档位；得分高=价量背离强，仅提示关注，不含买卖方向。</b>${Object.values(dr.ranks || {}).some(v => v == null) ? '<br><span style="color:var(--muted-2)">个别因子显示「—」：该股与集内其余票在对应窗口相关性不足（样本内 rank 退化），综合分按其余有效因子计算。</span>' : ''}</div>
         <table class="dtable"><tr><th>因子</th><th>原始值</th><th>集内分位</th></tr>${facRows}</table>
         <details class="disclose" style="margin-top:6px"><summary>因子口径（7 条）</summary><div style="font-size:11.5px;color:var(--muted-2);line-height:1.7;padding:0 12px 8px;word-break:break-word">${Object.entries((dv.factor_desc || {})).map(([k, v]) => '<div>' + esc(k) + ' ' + esc(v) + '</div>').join('')}</div></details>`;
-    }
-  } catch (e) { }
+    } catch (e) { return ''; }
+  };
   /* 决策信息前置到图表上方：打开弹窗第一屏就看到档位+关键价位，不必先滚过整张图 */
   document.getElementById('mhead2').innerHTML = `
     <div style="padding:4px 0 10px;border-bottom:1px solid rgba(0,0,0,.08);display:flex;align-items:baseline;gap:14px;flex-wrap:wrap">
       <span style="font-size:22px;font-weight:600">${esc(ov?.level || '—')}</span>
+      ${(() => { const s = ov?.session, t = ov?.updated_at;
+        const tag = s === 'intraday' ? '盘中重筛' : s === 'postmarket' ? '盘后定稿' : '';
+        if (!tag) return '';
+        const tm = t ? String(t).slice(11, 16) : '';
+        return `<span class="chip ${s === 'intraday' ? 'warn' : 'neutral'}" style="font-size:11px" title="${s === 'intraday' ? '此结论为盘中实时因子算出，非收盘定稿' : '此结论为收盘后定稿'}">${tag}${tm ? '·' + tm : ''}</span>`;
+      })()}
       <span style="font-size:13px;color:var(--muted-2)">${(ov?.industry && ov.industry.ind && ov.industry.ind !== '未分类') ? '行业 ' + esc(ov.industry.ind) + ' · ' : ''}${(ov?.concepts && ov.concepts.length) ? '概念 ' + esc(ov.concepts.join('/')) + ' · ' : ''}原始分 <b style="font-size:16px">${fmt(ov?.score_raw, 1)}</b> · 综合 <b>${fmt(ov?.score_adj, 1)}</b>${itip('综合分', '综合分 = 原始分 + 大盘/行业/RS/反转因子，只用于排序与展示；满仓/轻仓/观望的定档只看原始分，不吃综合分。')}${ov?.eps_bonus ? ' <span class="hint">（含EPS软加分+1）</span>' : ''}${ov?.revised === 1 ? `<span style="color:var(--warn);font-weight:700"> ⚠已修订(前${fmt(ov.score_prev, 1)})</span>` : ''}${ov?.fallback === 1 ? `<span class="up" style="font-weight:700"> ⚠量化兜底</span>` : ''} · basalt <b>${esc(ov?.basalt_view || '—')}</b> 信心${Math.round(num(ov?.confidence))}% · 风险 ${fmt(ov?.risk)}</span>
     </div>
-    <div style="margin-top:8px;font-size:13px;color:var(--txt)">买区 <b>${fmt(ov?.buy_lo)} ~ ${fmt(ov?.buy_hi)}</b> · 止盈 <b class="up">${fmt(ov?.tp1)}</b> / ${fmt(ov?.tp2)} · 止损 <b class="dn">${fmt(ov?.sl)}</b>${ov?.pullback_floor && ov.pullback_floor.entry ? ` · 极限 <b style="color:var(--warn)">${fmt(ov.pullback_floor.entry)}</b>${ov.pullback_floor.cancel ? `（跌破 ${fmt(ov.pullback_floor.cancel)} 作废）` : ''}` : ''} · 现价 ${fmt(f.close)}</div>`;
+    <div style="margin-top:8px;font-size:13px;color:var(--txt)">买区 <b>${fmt(ov?.buy_lo)} ~ ${fmt(ov?.buy_hi)}</b> · 止盈 <b class="up">${fmt(ov?.tp1)}</b> / ${fmt(ov?.tp2)} · 止损 <b class="dn">${fmt(ov?.sl)}</b>${ov?.pullback_floor && ov.pullback_floor.entry ? ` · <span title="现价与均线收敛算出的追高上限：超过这个价就别追了；若价格跌破失效价，整个买入计划取消">最高追买 <b style="color:var(--warn)">${fmt(ov.pullback_floor.entry)}</b>${ov.pullback_floor.cancel ? `（跌破 ${fmt(ov.pullback_floor.cancel)} 则计划失效）` : ''}</span>` : ''} · 现价 ${fmt(f.close)}</div>`;
+  // 每个文字模块用 <details open> 包裹，可单独下拉收起；K线图在 modal 里常驻不受影响。
   document.getElementById('mdetail').innerHTML = `
-    <div class="dsec-h">🧠 观点来源 <span style="font-size:12px;font-weight:500;color:var(--muted-2)">${ov?.fallback === 1
+    <details class="msec" open><summary>🧠 观点来源 <span style="font-size:12px;font-weight:500;color:var(--muted-2)">${ov?.fallback === 1
       ? `<span style="color:var(--warn)">⚠ 公式兜底</span>（LLM 未产出观点）`
-      : `<span style="color:#22c55e">● ${esc(ov?.model || 'LLM')}</span>`}</span></div>
-    <div style="font-size:13px;color:var(--txt);line-height:1.7">${esc(basaltTxt)}</div>
-    ${resHtml}
-    ${divHtml}
-    <div class="dsec-h">🔧 辅助因子（大盘/行业/RS · 仅排序展示）</div>
-    ${facHtml}
-    ${dimHtml}
-    ${derHtml}
-    <div class="dsec-h">📐 技术指标</div>
-    <table class="dtable dtable-1col">
-      <tr><th>MA 5/10/20/60</th><td>${fmt(f.ma5)} / ${fmt(f.ma10)} / ${fmt(f.ma20)} / ${fmt(f.ma60)}</td></tr>
-      <tr><th>MACD柱</th><td>${fmt(f.macd_hist, 3)}</td></tr>
-      <tr><th>RSI12 / RSI6</th><td>${fmt(f.rsi12, 1)} / ${fmt(f.rsi6, 1)}</td></tr>
-      <tr><th>量比</th><td>${fmt(f.vol_ratio)}</td></tr>
-      <tr><th>20日高低</th><td>${fmt(f.lo20)} ~ ${fmt(f.hi20)}</td></tr>
-      <tr><th>60日位置</th><td>${f.pos_in_60d != null ? Math.round(f.pos_in_60d * 100) + '%' : '—'}</td></tr>
-      <tr><th>ATR20(N)</th><td>${fmt(f.atr20, 2)}</td></tr>
-      <tr><th>52周位置</th><td>${f.pos_in_250d != null ? Math.round(f.pos_in_250d * 100) + '%' : '—'}</td></tr>
-      <tr><th>RS评级</th><td>${esc(f.rs ? f.rs.rs_rating : '—')}</td></tr>
-      <tr><th>ATR%</th><td>${f.atr_pct != null ? fmt(f.atr_pct, 2) + '%' : '—'}</td></tr>
-      <tr><th>量比(不含当日)</th><td>${fmt(f.vol_ratio_prev)}</td></tr>
-      <tr><th>MA20乖离</th><td>${f.ma20_dev != null ? (Number(f.ma20_dev) >= 0 ? '+' : '') + fmt(f.ma20_dev, 2) + '%' : '—'}</td></tr>
-    </table>`;
+      : `<span style="color:#22c55e">● ${esc(ov?.model || 'LLM')}</span>`}</span></summary>
+      <div style="font-size:13px;color:var(--txt);line-height:1.7;padding-top:6px">${esc(basaltTxt)}</div>
+      ${resHtml}
+      <div id="div-slot"></div>
+    </details>
+    <details class="msec" open><summary>🔧 辅助因子（大盘/行业/RS · 仅排序展示）</summary><div style="padding-top:6px">${facHtml}${dimHtml}${derHtml}</div></details>
+    <details class="msec" open><summary>📐 技术指标</summary>
+      <table class="dtable dtable-1col" style="margin-top:6px">
+        <tr><th>MA 5/10/20/60</th><td>${fmt(f.ma5)} / ${fmt(f.ma10)} / ${fmt(f.ma20)} / ${fmt(f.ma60)}</td></tr>
+        <tr><th>MACD柱</th><td>${fmt(f.macd_hist, 3)}</td></tr>
+        <tr><th>RSI12 / RSI6</th><td>${fmt(f.rsi12, 1)} / ${fmt(f.rsi6, 1)}</td></tr>
+        <tr><th>量比</th><td>${fmt(f.vol_ratio)}</td></tr>
+        <tr><th>20日高低</th><td>${fmt(f.lo20)} ~ ${fmt(f.hi20)}</td></tr>
+        <tr><th>60日位置</th><td>${f.pos_in_60d != null ? Math.round(f.pos_in_60d * 100) + '%' : '—'}</td></tr>
+        <tr><th>ATR20(N)</th><td>${fmt(f.atr20, 2)}</td></tr>
+        <tr><th>52周位置</th><td>${f.pos_in_250d != null ? Math.round(f.pos_in_250d * 100) + '%' : '—'}</td></tr>
+        <tr><th>RS评级</th><td>${esc(f.rs ? f.rs.rs_rating : '—')}</td></tr>
+        <tr><th>ATR%</th><td>${f.atr_pct != null ? fmt(f.atr_pct, 2) + '%' : '—'}</td></tr>
+        <tr><th>量比(不含当日)</th><td>${fmt(f.vol_ratio_prev)}</td></tr>
+        <tr><th>MA20乖离</th><td>${f.ma20_dev != null ? (Number(f.ma20_dev) >= 0 ? '+' : '') + fmt(f.ma20_dev, 2) + '%' : '—'}</td></tr>
+      </table>
+    </details>`;
   // 所有内容（图表+决策信息+正文）已就位，此刻才显示弹窗——一次成型，零半窗跳变
   if (_m) _m.classList.add('on');
   // 弹窗显示后再 resize 一次，确保 echarts 在可见容器里按最终尺寸重绘
   try { if (chart) chart.resize(); } catch (e) { }
+  // 价量背离异步补填：不阻塞弹窗/K线秒开。
+  divergencePromise.then(dv => {
+    const slot = document.getElementById('div-slot');
+    if (slot) slot.innerHTML = _buildDivHtml(dv);
+  }).catch(() => {});
 }
 function closeModal() { document.getElementById('modal').classList.remove('on'); if (chart) { chart.dispose(); chart = null; } }

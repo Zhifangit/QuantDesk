@@ -244,12 +244,20 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
         except Exception:
             pass
     _overheat, _oh_reasons = engine.is_overheat(f)
+    # 盘中重筛（激进放行）：昨日 regime（温度/炸板率）收盘才更新，盘中一律不看它——
+    # 直接把 regime 闸的 temp/zbr 用"通过口径"代入，让 final_level 完全按个股自身条件定档。
+    # 注意：只放开「昨日环境闸」，满仓的 8 道质量闸（band_hi>=85、分数、乐观、信心、
+    # 风险<=0.55、赔率、mkt>-6、未过热）以及过热降档闸全部保留，不放水。
+    _t_use, _z_use = _t0, _zbr0
+    if intraday:
+        _t_use = (_tmin or 55) + 5
+        _z_use = (_zmin or 23.9) + 2
     level = engine.final_level(
         f['score_raw'], bj.get('view'), bj.get('confidence'), bj.get('risk'), below_sl,
         thr_full_score=thr_full_score, thr_full_conf=thr_full_conf,
         thr_light_score=thr_light_score, rr_now=z['rr_now'], rr_zone=z['rr_zone'],
         mkt_adj=fac['mkt'], thr_full_rr=thr_full_rr, thr_light_rr=thr_light_rr,
-        band_hi=band[1], temp=_t0, zbr=_zbr0, overheat=_overheat,
+        band_hi=band[1], temp=_t_use, zbr=_z_use, overheat=_overheat,
         regime_temp_min=_tmin, regime_zbr_min=_zmin)
     band_veto = ''
     if level != '满仓猛干' and band[1] is not None and band[1] < 85 \
@@ -657,6 +665,21 @@ def run_pipeline(session='postmarket', do_screen=True):
                     targets.append((r['code'], r['name'] or r['code'], 'stock', 'sim'))
         except Exception:
             pass
+        # v4.3：当日盘中重筛给出的买入档票，盘后必须用「盘后因子」重算定稿。
+        # 这些票可能已掉出盘后筛选top10、也不在自选/预备池，若不并入就会一直挂着盘中结论。
+        # 以 source='rescreen_pm' 落一条 postmarket 结论，latest_conclusions 按 session
+        # 优先级(postmarket>intraday)自动顶替盘中那份。
+        try:
+            _pm_codes = {t[0] for t in targets}
+            for r in db.execute(
+                    "SELECT DISTINCT code,name FROM conclusions WHERE date=? AND session='intraday' "
+                    "AND level IN ('满仓猛干','轻仓尝试') AND COALESCE(superseded,0)=0",
+                    (data_date,)).fetchall():
+                if r['code'] not in _pm_codes:
+                    _pm_codes.add(r['code'])
+                    targets.append((r['code'], r['name'] or r['code'], 'stock', 'rescreen_pm'))
+        except Exception as e:
+            _log(f'盘中买入档并入盘后失败(忽略): {str(e)[:60]}')
         _log(f'本轮分析 {len(targets)} 只...')
         ok = 0
         for code, name, cat, src in targets:

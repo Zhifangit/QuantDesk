@@ -81,6 +81,7 @@ function decisionCard(r) {
       <span class="nm">${esc(r.name)}</span><span class="cd">${esc(r.code)}</span>
       <span class="rs-score">${score}<small>分</small></span>
       ${actChip(r.action)}
+      <button class="rs-fold" onclick="openDetail('${esc(jsq(String(r.code)))}')" title="K线详情+结论">📈K线</button>
     </div>
     <div class="rs-mid">
       <span class="kv" data-px="${esc(r.code)}"${r.px_ts ? ` title="现价时间 ${esc(r.px_ts)}（实时报价）"` : ''}>现价 ${fmt(r.px)} ${chg}${r.px_ts ? `<small style="opacity:.65;font-weight:400"> @${esc(r.px_ts)}</small>` : ''}</span>
