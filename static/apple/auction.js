@@ -66,7 +66,7 @@ function auctionBoardTables(ov) {
     ? Object.assign({}, conMap[w.code], { name: conMap[w.code].name || w.name })
     : { code: w.code, name: w.name || w.code, level: '待分析' })
     .sort((a, b) => wlOrder.indexOf(a.code) - wlOrder.indexOf(b.code));
-  let out = sec('📋 我的自选（结论看板）', `<span class="hint">${mine.length}只 · 按池顺序</span>`, tbl(COLS, mine.map(rowOf)));
+  let out = sec('📋 我的自选（结论看板）', `<span class="hint">${mine.length}只 · 按池顺序 · <b style="color:#e6930a">自选个股单独分析，非主策略信号（不受主榜质量/量能闸门约束）</b></span>`, tbl(COLS, mine.map(rowOf)));
   // ② 筛选榜：公式可买档 top10（过滤前）；没有结论的显示公式档位，不叫“待深析”
   const topRaw = ov.top_buyable || [];
   const picked = topRaw.length ? topRaw.map(t => {
