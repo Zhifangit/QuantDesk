@@ -197,5 +197,5 @@ POST /api/sim/sell {code}
 - **票池**：`v32_universe.txt` 冻结为研究/回测验证过的 1,073 只 00/60 股票（screener 自动读取；缺失时回退全池）。它同时避免每轮对 spot 里未覆盖的 1,900+ 只小票全量补 K 线。新增标的或启用全市场池前需重新回测验证。
 - 历史回测（2015–2026，净费 0.127%，rank1）：184 笔，胜率 55.4%、单笔均值 +1.805%、PF 2.37；组合 50/50×5 槽线性 CAGR 13.63%、MDD -9.17%、Sharpe 2.01（旧基准 305 笔：51.5% / +1.301% / PF1.76 / CAGR13.17% / MDD-29.12% / Sharpe1.39）。真实收盘 + 闲置现金 2%：CAGR 15.70%、MDD -8.50%、Sharpe 1.22、Calmar 1.85。
 - 保守预期：年化 8–13%、回撤 -15%~-20%（OOS 19–20% 不可外推）；先纸面/小仓 3–6 个月。详细规则、权衡、未采用候选与局限见上述报告。
-- 运维：Windows 上 `POST /api/run` 由独立子进程 `run_paper_batch.py` 跑批（避免 akshare 的 py_mini_racer 在服务线程 V8 abort）；台账新增 T+3，并能在未手动点竞价页时按次日开盘价自动复核入场。
+- 运维：Windows 上 `POST /api/run` 由独立子进程 `run_paper_batch.py` 跑批（避免 akshare 的 py_mini_racer 在服务线程 V8 abort）；台账新增 T+3。**2026-12-21 起台账只记录“我们出手”：必须是竞价页落库的 `auction_hist` 出手/谨慎出手，入场价用竞价价；没有竞价确认（含没打开竞价页）不入账，已移除按次日开盘价自动补记。** 旧台账已于 2026-12-21 清空，从下一交易日起重新记录。
 - 复现：`python -X utf8 backtest_strategy.py`（约 6 分钟）与 `python -X utf8 tests/test_v32_strategy.py`（约 1 秒）。

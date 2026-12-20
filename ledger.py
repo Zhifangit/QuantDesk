@@ -140,11 +140,12 @@ def _auto_auction_entry(db, c):
 def check_day(db, check_date=None, now=None):
     """核对已到期的【买入档】结论（满仓猛干/轻仓尝试），写入 T1/T2/T3/T5 走势行。
 
-    v3.2：
+    v3.2.3 用户口径（2026-12-21 起）：
+    - **只记录我们出手**：必须存在 auction_hist 落库的【出手/谨慎出手】竞价确认（竞价页在
+      9:25–9:30 校验后写入），入场价用该竞价 price；没有竞价确认（含未打开竞价页）→ 不入账；
+      已移除“无手动竞价时用次日开盘价自动复核入场”的自动补记；
     - 只记主策略来源 `source='screen'`（盘后主榜 picks 的结论），避免 watchpool/自选/旧残留
       买入档混入策略绩效；
-    - 竞价确认优先用 auction_hist 的 出手/谨慎出手；无手动竞价记录时用次日开盘价按同一
-      竞价规则自动复核（_auto_auction_entry），让主策略每笔信号都能自动落台账；
     - 2026-12-20 网格确认主策略 T+2（买入后第 2 个交易日收盘）；T1/T3/T5 保留对照。
     幂等：UNIQUE 挡住重复写入。返回本次新增条数。
     """
@@ -163,7 +164,8 @@ def check_day(db, check_date=None, now=None):
             continue
         if (c.get('source') or '') not in LEDGER_SOURCES:
             continue
-        # 竞价确认：优先 auction_hist（9:25–9:30 手动验真竞价落库）；缺失时用次日开盘价自动复核。
+        # v3.2.3：只认 auction_hist 的竞价确认（出手/谨慎出手）；没有记录直接跳过，
+        # 不再用 _auto_auction_entry 按次日开盘价自动补记“我们没出手”的票。
         try:
             au = db.execute(
                 "SELECT verdict,px FROM auction_hist WHERE code=? AND sig_date=? "
@@ -173,8 +175,6 @@ def check_day(db, check_date=None, now=None):
         entry_px = None
         if au and au['verdict'] in ('出手', '谨慎出手') and au['px'] and au['px'] > 0:
             entry_px = au['px']
-        else:
-            entry_px = _auto_auction_entry(db, c)
         if entry_px is None:
             continue
         try:
