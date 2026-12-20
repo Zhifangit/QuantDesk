@@ -1059,7 +1059,8 @@ def overview():
                 c['buy_lo_dyn'] = None
             # v8：EPS 软加分透传到看板结论（四维合计+EPS = score_raw 对账用）
             c['eps_bonus'] = feats.get('eps_bonus')
-        picks = qdb.get_picks(db)
+        # v3.2.1：只展示最新交易日的主榜；不能回退到更早的非空榜单（否则本轮 0 票时仍显示旧榜）
+        picks = qdb.get_picks(db, qdb.latest_trade_date(db))
         try:   # v3：行业（申万一级近似）随榜单/结论下发，方便按行业挑票
             _imap = qdb.industry_map(db, [c['code'] for c in concls] + [p['code'] for p in picks])
             for c in concls:

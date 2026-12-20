@@ -9,6 +9,7 @@ PAGES.auction = async function (app, refresh) {
     api('/api/overview').then(r => { ov = r || {}; }).catch(() => {})
   ]);
   const rows = a.rows || [];
+  const pickSet = new Set((ov.picks || []).map(p => p.code));
   const nOut = rows.filter(r => r.verdict === '出手').length;
   const nLight = rows.filter(r => r.verdict === '谨慎出手').length;
   const nProbe = rows.filter(r => r.verdict === '可试探').length;
@@ -17,7 +18,7 @@ PAGES.auction = async function (app, refresh) {
     <h1 style="font-size:var(--text-heading);font-weight:600;letter-spacing:-.015em;margin:0">竞价策略</h1>
     <button class="btn sm ghost" onclick="refreshAuction()">⟳ 刷新竞价</button>
   </div>`;
-  html += `<p class="hint" style="margin:-8px 0 20px">${esc(a.window_msg || '')}${a.now ? ' · 拉取于 ' + esc(a.now) : ''}${rows.length ? ' · ' + rows.length + '只跟踪' : ''}</p>`;
+  html += `<p class="hint" style="margin:-8px 0 20px">${esc(a.window_msg || '')}${a.now ? ' · 拉取于 ' + esc(a.now) : ''}${rows.length ? ' · ' + rows.length + '只跟踪' : ''} · 判定含主榜+自选，主策略只看来源=主榜</p>`;
 
   const kpiHtml = `<div class="kpi-row">` + kpi('出手', nOut, '', '高开+放量达标')
     + kpi('谨慎出手', nLight, '', '条件部分满足')
@@ -35,8 +36,8 @@ PAGES.auction = async function (app, refresh) {
 
   html += kpiHtml;
   html += sec('逐标的判定', '', tbl([
-    { k: 'n', label: '名称' }, { k: 'code', label: '代码' }, ...META_COLDefs, { k: 'v', label: '判定' }, { k: 'gap', label: '高开%', num: 1 }, { k: 'vr', label: '量比', num: 1 }, { k: 'amt', label: '竞价成交额', num: 1 }, { k: 'rr', label: '赔率', num: 1 }, { k: 'why', label: '依据' }
-  ], rows.map(r => ({ n: esc(nameOf2(r.code)), code: esc(String(r.code)), ...metaOf(r.m), v: aucChip(r.verdict), gap: fmt(r.gap_pct, 2), vr: fmt(r.vol_ratio, 2), amt: r.amount != null ? fmt(num(r.amount) / 1e8, 2) + '亿' : '—', rr: fmt(r.rr_now, 2), why: esc((Array.isArray(r.why)?r.why:[]).slice(0, 2).join('；')) }))));
+    { k: 'n', label: '名称' }, { k: 'code', label: '代码' }, { k: 'src', label: '来源' }, ...META_COLDefs, { k: 'v', label: '判定' }, { k: 'gap', label: '高开%', num: 1 }, { k: 'vr', label: '量比', num: 1 }, { k: 'amt', label: '竞价成交额', num: 1 }, { k: 'rr', label: '赔率', num: 1 }, { k: 'why', label: '依据' }
+  ], rows.map(r => ({ n: esc(nameOf2(r.code)), code: esc(String(r.code)), src: pickSet.has(r.code) ? '主榜' : '自选', ...metaOf(r.m), v: aucChip(r.verdict), gap: fmt(r.gap_pct, 2), vr: fmt(r.vol_ratio, 2), amt: r.amount != null ? fmt(num(r.amount) / 1e8, 2) + '亿' : '—', rr: fmt(r.rr_now, 2), why: esc((Array.isArray(r.why)?r.why:[]).slice(0, 2).join('；')) }))));
   html += auctionBoardTables(ov);
   app.innerHTML = html;
 };
@@ -77,11 +78,13 @@ function auctionBoardTables(ov) {
   // ③ 买入信号（仅最新交易日，档位优先）
   const buyDate = String(ov.latest_trade_date || '');
   const RANK = { '满仓猛干': 0, '轻仓尝试': 1 };
-  const buy = concls.filter(c => RANK[c.level] != null && String(c.date || '') === buyDate)
+  const pickCodes = new Set((ov.picks || []).map(p => p.code));
+  // 只认主榜（screen_picks@latest_trade_date）；自选/观察池/重筛的买入档不是主策略信号
+  const buy = concls.filter(c => pickCodes.has(c.code) && RANK[c.level] != null && String(c.date || '') === buyDate)
     .sort((a, b) => (RANK[a.level] - RANK[b.level]) || (num(b.score_raw) - num(a.score_raw)));
   const buyBody = buy.length ? tbl(COLS, buy.map(rowOf))
-    : `<div class="hint" style="padding:14px;text-align:center">✅ ${esc(buyDate || '最新交易日')} 无买入信号（全部观望）</div>`;
-  out += sec('🎯 买入信号（结论看板）', `<span class="hint">${buy.length}只 · 仅 ${esc(buyDate || '—')}</span>`, buyBody);
+    : `<div class="hint" style="padding:14px;text-align:center">✅ ${esc(buyDate || '最新交易日')} 无主榜买入信号（主榜 0 只 / 全部观望）</div>`;
+  out += sec('🎯 买入信号（主榜）', `<span class="hint">${buy.length}只 · 仅主榜 ${esc(buyDate || '—')}</span>`, buyBody);
   return out;
 }
 
