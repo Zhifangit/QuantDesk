@@ -50,7 +50,8 @@ async function openDetail(code) {
   const ma = (n) => kl.map((r, i) => { if (i < n - 1) return null; let s = 0; for (let j = i - n + 1; j <= i; j++) s += kl[j].close; return +(s / n).toFixed(2); });
   const UP = '#ff3b30', DN = '#34c759';
   const series = [{ name: 'K', type: 'candlestick', data: ohlc, itemStyle: { color: UP, color0: DN, borderColor: UP, borderColor0: DN } }];
-  [[5, 'var(--warn)'], [10, '#0071e3'], [20, '#0071e3'], [60, 'var(--muted)']].forEach(([n, c]) =>
+  // 显式颜色：MA5 改回蓝色（SVG 会解析 var(--warn) 成亮黄，浅底很难看清；原 Canvas 回退为蓝）
+  [[5, '#0071e3'], [10, '#0071e3'], [20, '#0071e3'], [60, 'var(--muted)']].forEach(([n, c]) =>
     series.push({ name: 'MA' + n, type: 'line', data: ma(n), smooth: true, lineStyle: { width: 1.2, color: c }, symbol: 'none' }));
   const ml = [];
   if (ov) {
@@ -68,7 +69,8 @@ async function openDetail(code) {
   const macdBar = dif.map((v, i) => +((v - dea[i]) * 2).toFixed(3));
   series.push({ name: 'MACD', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: macdBar, itemStyle: { color: p => macdBar[p.dataIndex] >= 0 ? UP : DN } });
   series.push({ name: 'DIF', type: 'line', xAxisIndex: 1, yAxisIndex: 1, data: dif, symbol: 'none', lineStyle: { width: 1, color: '#1d1d1f' } });
-  series.push({ name: 'DEA', type: 'line', xAxisIndex: 1, yAxisIndex: 1, data: dea, symbol: 'none', lineStyle: { width: 1, color: 'var(--warn)' } });
+  // DEA 显式深橙（不用亮黄 var(--warn)，浅底看不清；深浅主题都可见）
+  series.push({ name: 'DEA', type: 'line', xAxisIndex: 1, yAxisIndex: 1, data: dea, symbol: 'none', lineStyle: { width: 1, color: '#d97706' } });
   let cb = 0, cs = 0;
   const loP = Math.min(...kl.map(r => r.low)), hiP = Math.max(...kl.map(r => r.high));
   const pad = (hiP - loP) * 0.05 || 1;
