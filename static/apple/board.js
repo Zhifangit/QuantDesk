@@ -25,12 +25,12 @@ PAGES.board = async function (app) {
   const todayN = concls.filter(c => String(c.date || '') === kpiDate).length;
   let html = `<div style="margin-bottom:24px"><h1 style="font-size:var(--text-heading);font-weight:600;letter-spacing:-.015em;margin:0">结论看板</h1><p class="hint" style="margin:6px 0 0">${esc(kpiDate || '—')} · 今日 ${todayN} 条 / 累计 ${concls.length} 条${o.running ? ' · 跑批运行中' : ''} · <button class="btn sm" onclick="runNow('postmarket')">盘后跑一轮</button></p></div>`;
   html += `<div class="bestplay">
-    <div class="bp-t"><span class="bp-tag">v3 盈亏比优选</span>按盈亏比优先 + 控回撤（2020–2026，仅参考）</div>
-    <div>① <b>信号</b>：原主榜 + 三道过滤——个股放量≥2倍、60日位置≤90%、全市场成交额在近一年前50%</div>
-    <div>② <b>何时买</b>：盘后筛出 → 次日 9:25 竞价确认 → 开盘价买</div>
-    <div>③ <b>买多少</b>：每天只买排第 1 的那只（同日的第 2 只不买），买 50% 资金；满仓/轻仓档都是 50%</div>
+    <div class="bp-t"><span class="bp-tag">v3.2 盈亏比优选</span>主榜先排名后过滤 + 风控（研究回测，仅供参考）</div>
+    <div>① <b>信号</b>：全市场可买档（满仓优先，原始分降序）先取 top10 → 质量过滤：量比 2–3、60日位置≤90%、全市场成交额近一年分位≥50%、60日涨幅≤20%；主板且流通市值≥100亿（不炒小炒差），不限换手</div>
+    <div>② <b>何时买</b>：盘后筛出 → 次日 9:25 竞价确认（开盘在买区上半部且高开）→ 开盘价买</div>
+    <div>③ <b>买多少</b>：每天只买排第 1 的那只（同日的第 2 只不买），买 50% 资金；最多 5 仓；满仓/轻仓档都是 50%；闲置现金按 2% 年化</div>
     <div>④ <b>何时卖</b>：买入后第 3 个交易日收盘卖（T+3）</div>
-    <div>⑤ <b>结果</b>：100 万 → 约 509 万（7 年，年化 27.1%）；中途最多浮亏约 10.9%；胜率 51.1%、盈亏比 2.17</div>
+    <div>⑤ <b>研究回测</b>（2015-01~2026-12，费后 0.127%，50%×5 槽，线性）：100 万 → 约 335.6 万；年化 11.07%、最大回撤 -11.20%、Sharpe 1.65；170 笔、胜率 54.1%、PF 2.04。同池旧基准：胜率 49.5%、均值 +0.94%、年化 8.06%、最大回撤 -38.41%、Sharpe 0.86。<b>不构成收益承诺；fmv≥100亿用当前快照过滤历史属近似，先纸面/小仓验证。</b></div>
   </div>`;
   html += `<div class="kpi-row">` + Object.entries(cnt).map(([k, v]) => kpi(k, v, '', kpiDate ? '截至 ' + esc(kpiDate) : '')).join('') + `</div>`;
 
