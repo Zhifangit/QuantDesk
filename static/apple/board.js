@@ -20,7 +20,22 @@ PAGES.board = async function (app) {
     return c ? Object.assign({}, c, { name: c.name || w.name })
              : { code: w.code, name: w.name || w.code, level: '待分析', _pending: true };
   }).sort((a, b) => wlOrder.indexOf(a.code) - wlOrder.indexOf(b.code));
-  const picked = (o.picks || []).map(p => { const c = conMap[p.code] || {}; return Object.assign({}, c, { code: p.code, name: p.name || c.code, score_raw: c.score_raw != null ? c.score_raw : (p.score_raw != null ? p.score_raw : p.score), level: c.level || '待深析' }); }).sort((a, b) => num(b.score_raw) - num(a.score_raw));
+  // 筛选标的：取筛选榜 top10（top_buyable，质量过滤前按分数排名的候选），即使主榜空仓也照常展示 10 只。
+  // 分数/档位以筛选榜为准（score/level）；交易字段（买入区间/止盈止损/现价等）从当日结论补全。
+  // 坑：不能用 conMap 的旧结论分数覆盖——掉池后旧的虚高分/观望档会串味（如 #8 生物股份 12-17 旧分 93.3）。
+  const picked = (o.top_buyable || []).map(p => {
+    const c = conMap[p.code] || {};
+    return Object.assign({}, c, {
+      code: p.code, name: p.name || c.name || p.code, rank: p.rank,
+      score_raw: p.score != null ? p.score : c.score_raw,
+      level: p.level || c.level || '待深析',
+      date: p.date || c.date,
+      px: p.price != null ? p.price : c.px,
+      pct: p.pct != null ? p.pct : c.pct,
+      vr: p.vol_ratio != null ? p.vol_ratio : c.vr,
+      pos60: p.pos_in_60d != null ? p.pos_in_60d : c.pos60
+    });
+  }).sort((a, b) => (num(a.rank, 999) - num(b.rank, 999)) || (num(b.score_raw) - num(a.score_raw)));
 
   const todayN = concls.filter(c => String(c.date || '') === kpiDate).length;
   let html = `<div style="margin-bottom:24px"><h1 style="font-size:var(--text-heading);font-weight:600;letter-spacing:-.015em;margin:0">结论看板</h1><p class="hint" style="margin:6px 0 0">${esc(kpiDate || '—')} · 今日 ${todayN} 条 / 累计 ${concls.length} 条${o.running ? ' · 跑批运行中' : ''} · <button class="btn sm" onclick="runNow('postmarket')">盘后跑一轮</button></p></div>`;
@@ -74,7 +89,7 @@ PAGES.board = async function (app) {
     ? tbl(COLS, buySignals.map(c => rowOf(c, true)))
     : `<div class="hint" style="padding:16px;text-align:center">✅ ${esc(buyDate || '最新交易日')} 无主榜买入信号（主榜 0 只 / 全部观望）。买入档出现后会按「满仓猛干 → 轻仓尝试」汇总显示。</div>`;
   html += sec('我的自选', `<span class="hint">${mine.length}只 · 按池顺序${pendingCnt ? ` · ${pendingCnt}只待分析` : ''}${dtOf(mine) ? ' · 结论日 ' + esc(dtOf(mine.filter(c => !c._pending))) : ''}</span>`, tbl(COLS, mine.map(c => rowOf(c, false))));
-  html += sec('筛选标的', `<span class="hint">${picked.length}只 · 按原始分排序 · 结论日 ${esc(picked[0] && picked[0].date || '')}</span>`, tbl(COLS, picked.map(c => rowOf(c, true))));
+  html += sec('筛选标的', `<span class="hint">筛选榜 top10 · ${picked.length}只 · 按分数排序（质量过滤前，能否买看下方买入信号）· ${esc(picked[0] && picked[0].date || '')}</span>`, tbl(COLS, picked.map(c => rowOf(c, true))));
   html += sec('🎯 买入信号（主榜）', `<span class="hint">${buySignals.length}只 · 满仓${fullN} / 轻仓${lightN} · 仅主榜 ${esc(buyDate || '—')} · 按档位优先,同档按分数</span>`, buyBody);
   if ((o.log || []).length || o.running) html += `<details class="disclose" ${o.running ? 'open' : ''}><summary>跑批日志${o.running ? ' · 实时刷新中' : ''}</summary><div class="logbox" id="runlog-box">${esc((o.log || []).join('\n'))}</div></details>`;
   app.innerHTML = html;
