@@ -42,6 +42,19 @@ PAGES.board = async function (app) {
       action: pass ? (c.action || '') : '今天只看不买（大盘量能闸关）'
     });
   }).sort((a, b) => (num(a.rank, 999) - num(b.rank, 999)) || (num(b.score_raw) - num(a.score_raw)));
+  // 待量能榜：除“全市场成交额近250日分位≥50%”外，其余质量条件（量比/位置/ret60）都通过的票
+  const needVol = (o.need_volume || []).map(p => {
+    const c = conMap[p.code] || {};
+    return Object.assign({}, c, {
+      code: p.code, name: p.name || c.name || p.code, rank: p.rank,
+      score_raw: p.score != null ? p.score : c.score_raw, level: '观望', _needVol: true,
+      date: p.date || c.date,
+      px: p.price != null ? p.price : c.px, pct: p.pct != null ? p.pct : c.pct,
+      vr: p.vol_ratio != null ? p.vol_ratio : c.vr,
+      pos60: p.pos_in_60d != null ? p.pos_in_60d : c.pos60,
+      action: `待量能：全市场成交额近250日分位 ${p.amt_pct != null ? fmt(p.amt_pct, 1) + '%' : '—'} < 50%`
+    });
+  }).sort((a, b) => (num(a.rank, 999) - num(b.rank, 999)) || (num(b.score_raw) - num(a.score_raw)));
 
   const todayN = concls.filter(c => String(c.date || '') === kpiDate).length;
   let html = `<div style="margin-bottom:24px"><h1 style="font-size:var(--text-heading);font-weight:600;letter-spacing:-.015em;margin:0">结论看板</h1><p class="hint" style="margin:6px 0 0">${esc(kpiDate || '—')} · 今日 ${todayN} 条 / 累计 ${concls.length} 条${o.running ? ' · 跑批运行中' : ''} · <button class="btn sm" onclick="runNow('postmarket')">盘后跑一轮</button></p></div>`;
@@ -93,11 +106,12 @@ PAGES.board = async function (app) {
   const lightN = buySignals.filter(c => c.level === '轻仓尝试').length;
   const buyBody = buySignals.length
     ? tbl(COLS, buySignals.map(c => rowOf(c, true)))
-    : `<div class="hint" style="padding:16px;text-align:center">✅ ${esc(buyDate || '最新交易日')} 无主榜买入信号（主榜 0 只 / 全部观望）。买入档出现后会按「满仓猛干 → 轻仓尝试」汇总显示。</div>`;
+    : `<div class="hint" style="padding:16px;text-align:center">✅ ${esc(buyDate || '最新交易日')} 无正常买入信号（主榜 0 只 / 全部观望）。买入档出现后会按「满仓猛干 → 轻仓尝试」汇总显示。</div>`;
   html += sec('我的自选', `<span class="hint">${mine.length}只 · 按池顺序${pendingCnt ? ` · ${pendingCnt}只待分析` : ''}${dtOf(mine) ? ' · 结论日 ' + esc(dtOf(mine.filter(c => !c._pending))) : ''}</span>`, tbl(COLS, mine.map(c => rowOf(c, false))));
   const gateFailN = picked.filter(c => c._gateFail).length;
-  html += sec('筛选标的', `<span class="hint">筛选榜 top10 · ${picked.length}只 · 按分数排序${gateFailN ? ` · <b style="color:#e6930a">${gateFailN}只未过质量过滤=观望（大盘量能闸关）</b>` : ''} · ${esc(picked[0] && picked[0].date || '')}</span>`, tbl(COLS, picked.map(c => rowOf(c, true))));
-  html += sec('🎯 买入信号（主榜）', `<span class="hint">${buySignals.length}只 · 满仓${fullN} / 轻仓${lightN} · 仅主榜 ${esc(buyDate || '—')} · 按档位优先,同档按分数</span>`, buyBody);
+  html += sec('筛选榜（公式可买档 top10）', `<span class="hint">${picked.length}只 · 按分数排序${gateFailN ? ` · <b style="color:#e6930a">${gateFailN}只未过质量过滤=观望</b>` : ''} · ${esc(picked[0] && picked[0].date || '')}</span>`, tbl(COLS, picked.map(c => rowOf(c, true))));
+  html += sec('⏳ 待量能观察（只差250日成交额分位）', `<span class="hint">${needVol.length}只 · 量比/60日位置/ret60 等其他条件已通过；全市场成交额近250日分位＜50% → 仅观察，不买</span>`, needVol.length ? tbl(COLS, needVol.map(c => rowOf(c, true))) : `<div class="hint" style="padding:14px;text-align:center">当前没有“只差量能”的候选</div>`);
+  html += sec('🎯 正常买入信号（主榜）', `<span class="hint">${buySignals.length}只 · 满仓${fullN} / 轻仓${lightN} · 仅主榜 ${esc(buyDate || '—')} · 按档位优先,同档按分数</span>`, buyBody);
   if ((o.log || []).length || o.running) html += `<details class="disclose" ${o.running ? 'open' : ''}><summary>跑批日志${o.running ? ' · 实时刷新中' : ''}</summary><div class="logbox" id="runlog-box">${esc((o.log || []).join('\n'))}</div></details>`;
   app.innerHTML = html;
   if (o.running) startLogPoll(); else stopLogPoll();

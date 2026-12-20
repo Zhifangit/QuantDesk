@@ -362,13 +362,25 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
             _top_rows = []
             for _rk, _e in enumerate(buy_entries[:top_n], 1):
                 _f = _e['f']
+                _vr = float(_f.get('vol_ratio') or 0)
+                _pos = float(_f.get('pos_in_60d') or 0)
+                _r60 = _f.get('ret60')
+                _atr = float(_f.get('atr_pct') or 0)
+                _other = True
+                if _vr_min > 0 and _vr < _vr_min: _other = False
+                if _vr_max > 0 and _vr > _vr_max: _other = False
+                if _p60_max < 1.0 and _pos > _p60_max: _other = False
+                if _r60_max > 0 and (_r60 is None or float(_r60) > _r60_max): _other = False
+                if _atr_max > 0 and _atr > _atr_max: _other = False
+                _amt_ok = (_amt_min <= 0) or (_mkt_amt_pct is not None and _mkt_amt_pct >= _amt_min)
                 _top_rows.append(dict(
                     rank=_rk, code=_e['code'], name=_e['name'], score=float(_e['score'] or 0),
                     level=_e['prelim'], quality_pass=int(_e['code'] in _pick_codes),
+                    pass_other=int(_other), need_volume=int(_other and not _amt_ok),
+                    amt_pct=(round(float(_mkt_amt_pct), 1) if _mkt_amt_pct is not None else None),
                     price=float(_e['price'] or 0), pct=float(_e['pct'] or 0),
-                    vol_ratio=float(_f.get('vol_ratio') or 0),
-                    pos_in_60d=float(_f.get('pos_in_60d') or 0),
-                    ret60=float(_f.get('ret60') or 0), atr_pct=float(_f.get('atr_pct') or 0)))
+                    vol_ratio=_vr, pos_in_60d=_pos,
+                    ret60=(float(_r60) if _r60 is not None else None), atr_pct=_atr))
             LAST_MAIN_TOP = _top_rows
             if not live_features:
                 qdb.replace_screen_top(db, lt, _top_rows)

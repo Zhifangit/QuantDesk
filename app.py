@@ -1072,6 +1072,8 @@ def overview():
         picks = qdb.get_picks(db, qdb.latest_trade_date(db))
         # 公式可买档 top10（质量过滤前，展示透明候选榜；quality_pass=1 才是主榜 picks）
         top_buyable = qdb.get_screen_top(db, qdb.latest_trade_date(db))
+        # 待量能榜：除250日成交额分位外，其他质量条件全过（只差量能闸）；仅观察，不是买入信号
+        need_volume = [r for r in top_buyable if r.get('need_volume')]
         try:   # v3：行业（申万一级近似）随榜单/结论下发，方便按行业挑票
             _imap = qdb.industry_map(db, [c['code'] for c in concls] + [p['code'] for p in picks])
             for c in concls:
@@ -1117,6 +1119,7 @@ def overview():
         notice = '；'.join(f'{i["title"]}' for i in warn[:3]) if warn else ''
         _payload = dict(
             conclusions=concls, watchlist=qdb.watchlist(db), picks=picks, top_buyable=top_buyable,
+            need_volume=need_volume,
             market_temp=_mtv2, mainline=_mainline, risk_tags=_risk,
             colors=engine.LEVEL_COLORS, running=STATE['running'], started_at=STATE['started_at'],
             last_run=STATE['last_run'], log=STATE['log'][-30:],
