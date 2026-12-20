@@ -88,7 +88,9 @@ async function openDetail(code) {
   // 图表高度响应式：手机别占满屏，决策信息才能尽快进入视野
   var isNarrow = window.innerWidth <= 820;
   document.getElementById('chart').style.height = isNarrow ? '380px' : '560px';
-  chart = echarts.init(document.getElementById('chart'));
+  // v3.2.3：有些 Windows/Edge 环境下 Canvas 悬停重绘会让 K 线/MACD 柱消失（无头/部分机器正常），
+  // 详情图改用 SVG 渲染，避开 GPU Canvas 合成；tooltip/十字线/dataZoom 仍由 ECharts 统一处理。
+  chart = echarts.init(document.getElementById('chart'), null, { renderer: 'svg' });
   const GRID = '#86868b', SPLIT = 'rgba(0,0,0,.06)';
   chart.setOption({
     tooltip: { trigger: 'axis', axisPointer: { type: 'cross' }, backgroundColor: '#fff', borderColor: 'rgba(0,0,0,.1)', textStyle: { color: '#1d1d1f', fontSize: 12 }, extraCssText: 'box-shadow:0 12px 32px rgba(0,0,0,.14);border-radius:12px;padding:10px 12px;', formatter: function (ps) { const p = ps.find(x => x.seriesType === 'candlestick') || ps[0]; if (!p) return ''; const i = p.dataIndex, k = kl[i]; if (!k) return ''; const prev = i > 0 ? kl[i - 1].close : k.open; const pct = prev ? ((k.close / prev - 1) * 100).toFixed(2) : '0.00'; const cc = k.close >= prev ? UP : DN; return `<b>${esc(k.date)}</b><br>开: ${k.open.toFixed(2)} 收: <b style="color:${cc}">${k.close.toFixed(2)}</b><br>低: ${k.low.toFixed(2)} 高: ${k.high.toFixed(2)}<br>涨跌幅: <b style="color:${cc}">${pct >= 0 ? '+' : ''}${pct}%</b>`; } },

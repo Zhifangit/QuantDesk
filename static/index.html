@@ -830,7 +830,7 @@ async function openDetail(code) {
   document.getElementById('modal').classList.add('on');   // 先显示再 init，避免 0 宽容器
   if (chart) chart.dispose();
   document.getElementById('chart').style.height = '620px';
-  chart = echarts.init(document.getElementById('chart'));
+  chart = echarts.init(document.getElementById('chart'), null, { renderer: 'svg' });
   chart.setOption({
     tooltip:{trigger:'axis',axisPointer:{type:'cross',crossStyle:{color:'#94a3b8'},label:{backgroundColor:'#334155'}},
       backgroundColor:'#fff',borderColor:'#e8ebf1',textStyle:{color:'#1b2536',fontSize:12},
