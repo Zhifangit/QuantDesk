@@ -618,6 +618,21 @@ def run_pipeline(session='postmarket', do_screen=True):
                 _log(f'superseded 标记失败(忽略): {str(e)[:60]}')
             targets += [(p['code'], p['name'], 'stock', 'screen')
                         for p in picks if p['code'] not in known]
+            # v3.2.3：进榜即深析——筛选榜 top10（公式可买档、质量过滤前的候选）也并入深析池，
+            # 让每一张进榜的票都有综合分/LLM 定性，不再出现「进了榜却没分析、综合分空白」。
+            # 用独立 source='screen_candidate'：①不进主榜 picks（买入信号卡只认 picks，不受影响）；
+            # ②不被 mark_superseded(只作用于 source='screen')误标；③latest_conclusions 每票最新一条可取到。
+            try:
+                _known2 = {t[0] for t in targets}
+                _cand = qdb.get_screen_top(db, data_date) or []
+                for _c in _cand:
+                    if _c['code'] not in _known2:
+                        targets.append((_c['code'], _c.get('name') or _c['code'], 'stock', 'screen_candidate'))
+                        _known2.add(_c['code'])
+                if _cand:
+                    _log(f'筛选榜候选并入深析: {len(_cand)} 只（source=screen_candidate）')
+            except Exception as e:
+                _log(f'筛选榜候选并入深析失败(忽略): {str(e)[:60]}')
         # 预备池（watchpool/trendpool）v3.2.2 决定：暂不参与主策略——不进盘后深析/结论池/
         # 重估/重筛/买入信号；保留为独立观察页（/api/watchpool 实时计算）。避免再出现“买入信号 26 只”。
         # 未来明确用法后再接入，避免 drop-in 污染主榜。

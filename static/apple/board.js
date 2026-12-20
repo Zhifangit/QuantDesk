@@ -8,7 +8,8 @@ PAGES.board = async function (app) {
   // KPI 与买入信号卡统一口径：只统计最新交易日，避免历史僵尸信号（掉池后未再分析）冒充当前可操作数
   const kpiDate = String(o.latest_trade_date || '');
   const cnt = { '满仓猛干': 0, '轻仓尝试': 0, '观望': 0, '立即止损': 0 };
-  concls.forEach(c => { if (String(c.date || '') === kpiDate && cnt[c.level] != null) cnt[c.level]++; });
+  // screen_candidate=筛选榜候选深析结果（个股评级），不是可操作信号；只用于给候选榜补综合分，不计入 KPI，避免虚增"轻仓尝试"。
+  concls.forEach(c => { if (String(c.date || '') === kpiDate && cnt[c.level] != null && c.source !== 'screen_candidate') cnt[c.level]++; });
   const t = o.market_temp || {}, ml = o.mainline || null;
   const dq = Array.isArray(o.data_quality) ? o.data_quality.filter(x => x && x.level && x.level !== 'ok') : [];
   const wlRows = o.watchlist || [];
