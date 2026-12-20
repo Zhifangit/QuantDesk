@@ -143,7 +143,7 @@ async function openDetail(code) {
     ${facRow("行业因子", iSeg ? +iSeg[1] : 0, iSeg ? iSeg[2] : "")}
     ${facRow("RS相对强度", rSeg ? +rSeg[3] : (f.rs_adj || 0), rSeg ? (`评级${rSeg[1]}，超额(20/50/120日) ${rSeg[2] || "—"}`) : (f.rs ? `评级${f.rs.rs_rating}（超额 ${f.rs.rs20}/${f.rs.rs50}/${f.rs.rs120}%）` : ""))}
   </table>`;
-  // v4.1：反转四维评分（v4.0 前端未改，只显示旧“辅助因子”；这里把当前引擎的评分明细补回）
+  // v4.2：反转四维评分（急跌收阳口径：超跌/超卖/放量/低位）
   let dimHtml = "";
   {
     const sd = ov?.score_detail || (f && f.score_detail) || null;
@@ -151,14 +151,14 @@ async function openDetail(code) {
       const r6 = num(f.rsi6 ?? 50), vr = num(f.vol_ratio ?? 1), pos = num(f.pos_in_60d ?? 0.5);
       const q = Math.max(0, Math.min(1, (35 - r6) / 35));
       const dev60 = (f.close && f.ma60) ? ((f.ma60 - f.close) / f.close * 100) : null;
-      dimHtml = `<div class="dsec-h">🧭 反转四维评分 <span class="hint" style="font-weight:400">（引擎 v4.1；合计 score_raw）</span></div>
+      dimHtml = `<div class="dsec-h">🧭 反转四维评分 <span class="hint" style="font-weight:400">（引擎 v4.2；合计 score_raw）</span></div>
         <table class="dtable">
           <tr><th style="width:110px">超跌趋势</th><td style="width:70px"><b>${fmt(sd.trend, 1)}</b> / 15</td><td>25×√q×0.6；q=(35−RSI6)/35=${fmt(q, 2)}；RSI6=${fmt(r6, 1)}，越超卖越高</td></tr>
           <tr><th>超卖动能</th><td><b>${fmt(sd.momentum, 1)}</b> / 25</td><td>25×q；RSI6 越低越高（当前 ${fmt(r6, 1)}）</td></tr>
-          <tr><th>缩量量能</th><td><b>${fmt(sd.volume, 1)}</b> / 25</td><td>12×clip((3−量比)/2.7,0,1)+12.5×q；量比=${fmt(vr, 2)}，缩量/超卖越高</td></tr>
+          <tr><th>放量量能</th><td><b>${fmt(sd.volume, 1)}</b> / 25</td><td>12×clip((量比−0.8)/1.2,0,1)+12.5×q；量比=${fmt(vr, 2)}，放量/超卖越高</td></tr>
           <tr><th>低位位置</th><td><b>${fmt(sd.position, 1)}</b> / 25</td><td>深度超跌 p_hi/15（MA60−close=${dev60 == null ? "—" : fmt(dev60, 1) + "%"}）+ MA20下方乖离 p_dev/5 + 60日位置低位 p_250/5（pos60=${fmt(pos * 100, 0)}%）；仓位与乖离按 q 放大</td></tr>
         </table>
-        <div class="hint" style="font-size:11.5px;margin:4px 0 8px">四维满分 100；v4.1 只改出场/仓位（止损 3.5N、止盈 close+6N），评分口径与 v4.0 相同。综合分 = 原始分 + 大盘/行业/RS 等辅助因子，只用于排序展示，不定档。</div>`;
+        <div class="hint" style="font-size:11.5px;margin:4px 0 8px">四维满分 100；v4.2 入场=急跌≥6%+收阳+ATR≥2.5，共振三条=超卖/低位/放量，出场止损 3.5N、止盈 close+6N。综合分 = 原始分 + 大盘/行业/RS 等辅助因子，只用于排序展示，不定档。</div>`;
     }
   }
   const resHtml = `<div class="info-banner" style="margin-top:12px">⚖️ 赔率/操作：现价赔率 <b>${fmt(ov?.rr_now)}</b> · 回踩赔率 <b>${fmt(ov?.rr_zone)}</b> · 建议 <b style="color:var(--blue)">${esc(plainAction(ov?.action || "—"))}</b></div>
@@ -202,7 +202,7 @@ async function openDetail(code) {
     const g = (ok, txt) => `<div class="derow"><span class="mk" style="color:${ok ? "var(--dn)" : "var(--up)"}">${ok ? "✓" : "✗"}</span><span>${txt}</span></div>`;
     const full = raw >= tFS && vw === "乐观" && conf >= tFC && rk <= 0.55 && rrn >= tFR && mkt > -6 && (_bandHi == null || _bandHi >= 85) && !overheat && regimeOk;
     const light = raw >= tLS && (rrn >= tLR || rrz >= 0.35) && (_bandHi == null || _bandHi >= 40) && vw !== "悲观" && !overheat && regimeOk;
-    derHtml = `<div class="dsec-h">🎨 四色推导（v4.1 口径）</div>` +
+    derHtml = `<div class="dsec-h">🎨 四色推导（v4.2 口径）</div>` +
       g(raw >= tLS, `分数闸：原始分 <b>${fmt(raw, 1)}</b> · 轻仓线${tLS} ${raw >= tLS ? "过" : "不过"} / 满仓线${tFS} ${raw >= tFS ? "过" : "不过"}`) +
       g(vw === "乐观" || (vw !== "悲观" && raw >= tLS), `观点闸：basalt=<b>${esc(vw)}</b>（满仓需乐观；轻仓不吃悲观）`) +
       g(conf >= tFC, `信心闸：<b>${Math.round(conf)}%</b> ≥${tFC}（仅满仓看）`) +
@@ -212,7 +212,7 @@ async function openDetail(code) {
       g(regimeOk, `regime闸：温度 <b>${mt == null ? "—" : fmt(mt, 1)}</b> ≥${tT} 且 炸板率 <b>${zb == null ? "—" : fmt(zb, 2)}</b> ≥${tZ}`) +
       g(!overheat, `风险/环境项：<b>${overheat ? (ov?.resonance?.over || []).map(esc).join("、") : "无"}</b>（命中任一 → 不给满仓/轻仓）`) +
       g(_bandHi == null || _bandHi >= 85, `机器档位：<b>${ov?.conf_band ? num(ov.conf_band[0]) + "~" + num(ov.conf_band[1]) : "—"}</b>（满仓需上限≥85；轻仓需下限≥40）`) +
-      `<div style="margin-top:8px;font-size:15px;font-weight:600">→ 终评：${esc(ov?.level || "—")}${full && ov?.level === "观望" ? "（满仓闸门已过，但被风控/环境降档→观望）" : full ? "（满仓档路径）" : light ? "（轻仓档路径）" : "（观望路径）"}${ov?.level === "满仓猛干" ? ` · 单票 ${T.pos_full_pct ?? 30}% 仓位` : ov?.level === "轻仓尝试" ? ` · 单票 ${T.pos_light_pct ?? 15}% 仓位` : " · 建议仓位 0%"}</div>`;
+      `<div style="margin-top:8px;font-size:15px;font-weight:600">→ 终评：${esc(ov?.level || "—")}${full && ov?.level === "观望" ? "（满仓闸门已过，但被风控/环境降档→观望）" : full ? "（满仓档路径）" : light ? "（轻仓档路径）" : "（观望路径）"}${ov?.level === "满仓猛干" ? ` · 单票 ${T.pos_full_pct ?? 20}% 仓位` : ov?.level === "轻仓尝试" ? ` · 单票 ${T.pos_light_pct ?? 30}% 仓位` : " · 建议仓位 0%"}</div>`;
   } catch (e) { derHtml = ""; }
   /* 价量背离 7 因子只读诊断（不进评分/不改档位）。失败静默，不影响详情主体。 */
   /* 价量背离诊断：慢请求，改为弹窗显示后异步填充，不阻塞 K线秒开。 */

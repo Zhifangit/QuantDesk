@@ -2,7 +2,7 @@
 """全市场筛选 v4.0：反转共振主榜 / 反转预备池（watchpool）/ 趋势池默认禁用
 
 v4.0 改造（2026-12 研究报告集结论）：
-- 策略方向：超跌反转（超卖 + 低位 + 缩量），不再追涨
+- 策略方向：急跌收阳反转（v4.2：当日跌幅≥6% + 收阳 + 三共振 超卖/低位/放量），不再追涨
 - regime 闸：market_temp.compute(db) 的 temp>=regime_temp_min(55) 且 zbr>=regime_zbr_min(23.9)
   不通过 → 仍生成并展示主榜候选排名，但终评全部降为「观望」、不开新仓（回测口径仍空仓）
   v4.1.1：不为空榜，方便用户看高位排名与四色判定；之前直接返回 [] 看不到票
@@ -85,7 +85,7 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
     # v4 regime 闸：环境不达标时不给买入档，但主榜仍生成候选排名（四色终评会全部为观望）。
     # v4.1.1：之前直接 return [] 导致用户看不到“排名高但只能观望”的股票；现在只降档、不清榜。
     regime_ok = True
-    if mode == 'main':
+    if mode == 'main' and getattr(engine, 'REGIME_GATE', False):
         ok, _t, _z, _note = _regime(db)
         regime_ok = bool(ok)
         if progress:
@@ -97,7 +97,7 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
     px_lo, px_hi = float(cfg['price_min']), float(cfg['price_max'])
     to_lo, to_hi = float(cfg['turnover_min']), float(cfg['turnover_max'])
     rows = db.execute(
-        "SELECT s.code,s.name,s.price,s.pct,s.amount FROM spot s "
+        "SELECT s.code,s.name,s.price,s.pct,s.amount,s.open FROM spot s "
         "JOIN ext_quote e ON s.code=e.code "
         "WHERE (s.code LIKE '00%' OR s.code LIKE '60%') "
         "AND s.name NOT LIKE '%ST%' AND s.name NOT LIKE '%退%' AND s.name NOT LIKE 'S%' "
@@ -114,11 +114,26 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
         list(ex.map(_sync_one, [c['code'] for c in cand]))
     ytd_lim = float(cfg.get('screen_ytd_max') or 0)
     # v4 入场阈值（settings 可调；默认与研究回测一致）
-    ent_rsi6 = qdb.get_number(db, 'ent_rsi6_max', engine.ENTRY_RSI6_MAX)
-    ent_pos60 = qdb.get_number(db, 'ent_pos60_max', engine.ENTRY_POS60_MAX)
-    ent_pct_hi = qdb.get_number(db, 'ent_pct_max', engine.ENTRY_PCT_MAX)
-    ent_pct_lo = qdb.get_number(db, 'ent_pct_min', engine.ENTRY_PCT_MIN)
+    ent_drop_min = qdb.get_number(db, 'ent_drop_min', engine.ENTRY_DROP_MIN)
+    ent_yang = int(qdb.get_number(db, 'ent_yang_required',
+                                  1 if engine.ENTRY_YANG_REQUIRED else 0))
+    ent_rsi6 = qdb.get_number(db, 'ent_rsi6_max', engine.ENTRY_RSI6_MAX)      # 共振项（非硬门槛）
+    ent_pos60 = qdb.get_number(db, 'ent_pos60_max', engine.ENTRY_POS60_MAX)   # 共振项（非硬门槛）
+    ent_pct_hi = qdb.get_number(db, 'ent_pct_max', engine.ENTRY_PCT_MAX)      # legacy 展示
+    ent_pct_lo = qdb.get_number(db, 'ent_pct_min', engine.ENTRY_PCT_MIN)      # legacy 展示
     ent_atr = qdb.get_number(db, 'ent_atr_min', engine.ENTRY_ATR_MIN)
+
+    def _entry_ok(f, eff_pct):
+        try:
+            if eff_pct > -float(ent_drop_min) or eff_pct <= -9.75:
+                return False
+            if (f.get('atr_pct') or 0) < ent_atr:
+                return False
+            if ent_yang and not (float(f.get('close') or 0) > float(f.get('open') or 0)):
+                return False
+            return True
+        except Exception:
+            return False
     # 预备池参数（反转预备：逼近超卖但未达标）
     wp_rsi_max = qdb.get_number(db, 'wp_rsi_max', 45.0)        # 超卖逼近线
     wp_pos_max = qdb.get_number(db, 'wp_pos60_max', 0.40)      # 低位逼近线
@@ -159,10 +174,15 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
                         _pctv = float(c['pct'])
                         _prev = _px / (1 + _pctv / 100.0) if _pctv > -99 else _px
                         _vol = int(c.get('amount') or 0) / max(_px, 0.01)  # 由成交额估算量
+                        try:
+                            _op = float(c.get('open') or 0)
+                        except Exception:
+                            _op = 0.0
+                        _op = _op if _op > 0 else _prev   # 无今开时退回昨收
                         kl = list(kl) + [dict(
                             code=c['code'], date=_today,
-                            open=round(_prev, 3), high=round(max(_prev, _px), 3),
-                            low=round(min(_prev, _px), 3), close=round(_px, 3),
+                            open=round(_op, 3), high=round(max(_op, _px), 3),
+                            low=round(min(_op, _px), 3), close=round(_px, 3),
                             volume=int(_vol), amount=float(c.get('amount') or 0),
                             is_synthetic=1, synced_at='live')]
                 except Exception:
@@ -230,14 +250,11 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
                 if f['score_raw'] < wp_score_min:
                     continue
                 # 已入主榜入场线的剔出观察池（主榜负责）
-                if (f['rsi6'] <= ent_rsi6 and f['pos_in_60d'] <= ent_pos60
-                        and ent_pct_lo <= _eff_pct <= ent_pct_hi and f['atr_pct'] >= ent_atr):
+                if _entry_ok(f, _eff_pct):
                     continue
             else:
-                # v4 主榜入场特征（与回测 mk() 同口径）
-                if not (f['rsi6'] <= ent_rsi6 and f['pos_in_60d'] <= ent_pos60
-                        and ent_pct_lo <= _eff_pct <= ent_pct_hi
-                        and f['atr_pct'] >= ent_atr):
+                # v4.2 主榜入场特征：急跌≥6% + 收阳 + ATR≥2.5（与回测 _signal_on 同口径）
+                if not _entry_ok(f, _eff_pct):
                     n_skip += 1
                     continue
                 # 老开关保留：screen_big_day_min>0 时仍要求 20 日大阳（默认 0 关闭）
@@ -273,7 +290,9 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
                 ma_bull=f['ma_bull'], macd_golden=f['macd_golden'], near_hi20=f['near_hi20'],
                 pos_in_60d=f['pos_in_60d'], ytd_ratio=f.get('ytd_ratio'),
                 rsi6=f['rsi6'], atr_pct=f.get('atr_pct'), chg20=f.get('chg20'),
-                action=(z['action'] if (mode != 'main' or regime_ok) else '观望（regime不通过，仅观察）'),
+                action=(z['action'] if (mode != 'main'
+                                        or (not getattr(engine, 'REGIME_GATE', False))
+                                        or regime_ok) else '观望（regime不通过，仅观察）'),
                 rr_now=z['rr_now'],
                 buy_lo=z['buy_lo'], buy_hi=z['buy_hi'], sl=z['sl'], tp1=z['tp1']))
         except Exception as e:
@@ -287,6 +306,6 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
         if n_stale:
             progress(f'跳过 {n_stale} 只（当日K线缺失或滞后）')
         if mode == 'main' and n_skip:
-            progress(f'入场特征不达标 {n_skip} 只（rsi6/pos60/pct/atr）')
+            progress(f'入场特征不达标 {n_skip} 只（急跌≥6%/收阳/ATR）')
         progress(f'筛选完成 top{top_n}: ' + ','.join(p['code'] for p in picks))
     return picks

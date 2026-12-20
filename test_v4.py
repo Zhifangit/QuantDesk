@@ -17,8 +17,8 @@ import quantdb as qdb
 
 
 def base_feat(**kw):
-    """三共振全中的基准特征（超卖+低位+缩量，无风险项）。"""
-    f = dict(rsi6=30.0, pos_in_60d=0.20, vol_ratio=1.0, pct_chg=-4.0, chg20=-10.0,
+    """三共振全中的基准特征（v4.2：超卖+低位+放量，无风险项）。"""
+    f = dict(rsi6=30.0, pos_in_60d=0.20, vol_ratio=1.5, pct_chg=-4.0, chg20=-10.0,
              close=10.0, ma60=10.2, ma20=10.5, atr_pct=4.0, atr20=0.40, hi20=10.6,
              ma5=10.1, ma10=10.2, prev_close=10.4,
              market_temp=60.0, zbr=30.0)
@@ -48,29 +48,39 @@ class TestResonanceBands(unittest.TestCase):
     def test_three_hits(self):
         r = engine.resonance(base_feat())
         self.assertEqual((r['n_hit'], r['total']), (3, 3))
-        self.assertEqual(r['hits'], ['超卖', '低位', '缩量'])
+        self.assertEqual(r['hits'], ['超卖', '低位', '放量'])
         self.assertEqual(r['over'], [])
         ab = engine.allowed_bands(base_feat())
         self.assertEqual((ab['lo'], ab['hi']), (85, 100))
         self.assertEqual(engine.confidence_band(base_feat())[:2], (85, 100))
 
     def test_two_hits_and_one_hit(self):
-        ab2 = engine.allowed_bands(base_feat(vol_ratio=2.0))     # 缺缩量
+        ab2 = engine.allowed_bands(base_feat(vol_ratio=1.0))     # 缺放量
         self.assertEqual((ab2['lo'], ab2['hi']), (70, 84))
-        ab1 = engine.allowed_bands(base_feat(vol_ratio=2.0, pos_in_60d=0.55))
+        ab1 = engine.allowed_bands(base_feat(vol_ratio=1.0, pos_in_60d=0.55))
         self.assertEqual((ab1['lo'], ab1['hi']), (40, 69))
 
     def test_risk_and_regime(self):
-        # 放量下跌 + 20日跌>30% → 风险≥2 → 0~39
-        ab = engine.allowed_bands(base_feat(vol_ratio=3.0, pct_chg=-5, chg20=-35, rsi6=20,
-                                           pos_in_60d=0.1, market_temp=70, zbr=40))
-        self.assertEqual((ab['lo'], ab['hi']), (0, 39))
-        # regime 不通过（温度<55）单条也 → 0~39
+        # v4.2.1：硬风险只剩「vr≥2.5 放量下跌」；20日跌>30%/MA60乖离/ATR/RSI6 改为软提示
+        f = base_feat(vol_ratio=3.0, pct_chg=-5, chg20=-35, rsi6=20,
+                      pos_in_60d=0.1, market_temp=70, zbr=40)
+        over, rs = engine.is_overheat(f)
+        self.assertTrue(over)
+        self.assertTrue(all('放量下跌' in x for x in rs))
+        self.assertEqual(engine.soft_risks(f), ['20日跌幅-35%'])
+        # 只命中软提示项时不再 is_overheat；四项均可提示
+        soft_only = base_feat(chg20=-35, rsi6=4.0, atr_pct=12.0, close=10.0, ma60=16.0)
+        self.assertFalse(engine.is_overheat(soft_only)[0])
+        self.assertEqual(len(engine.soft_risks(soft_only)), 4)
+        # 命中硬风险(vr) 时 band 仍三共振 85~100，但 final_level 不给满仓（overheat）
+        ab = engine.allowed_bands(f)
+        self.assertEqual((ab['lo'], ab['hi']), (85, 100))
+        # v4.2：regime 闸默认关闭（温度/炸板率不再否决档位，仅展示）
+        self.assertFalse(engine.REGIME_GATE)
         ab = engine.allowed_bands(base_feat(market_temp=50.0))
-        self.assertEqual((ab['lo'], ab['hi']), (0, 39))
-        # 炸板率<23.9 同样否决
+        self.assertEqual((ab['lo'], ab['hi']), (85, 100))
         ab = engine.allowed_bands(base_feat(zbr=20.0))
-        self.assertEqual((ab['lo'], ab['hi']), (0, 39))
+        self.assertEqual((ab['lo'], ab['hi']), (85, 100))
 
     def test_is_overheat_reasons(self):
         over, rs = engine.is_overheat(base_feat())
@@ -120,43 +130,62 @@ class TestFinalLevel(unittest.TestCase):
         self.assertEqual(self._full(band_hi=84.0), '轻仓尝试')       # 二共振档 → 轻仓
         self.assertEqual(self._full(band_hi=84.0, quant_score_v=10.0), '观望')
         self.assertEqual(self._full(band_hi=39.0), '观望')           # 0~39 档
-        self.assertEqual(self._full(temp=50.0), '观望')              # regime 不通过
-        self.assertEqual(self._full(zbr=20.0), '观望')
+        self.assertEqual(self._full(temp=50.0), '满仓猛干')          # v4.2：regime 闸关闭不影响档位
+        self.assertEqual(self._full(zbr=20.0), '满仓猛干')
         self.assertEqual(self._full(overheat=True), '轻仓尝试')      # 风险项→不给满仓
         self.assertEqual(self._full(rr_now=0.25), '轻仓尝试')        # rr_now<0.30 → 降轻仓
         self.assertEqual(self._full(rr_now=0.20, rr_zone=0.2), '观望')
         self.assertEqual(self._full(mkt_adj=-7.0), '轻仓尝试')       # 大盘<-6 → 不给满仓
         self.assertEqual(self._full(below_sl=True), '立即止损')
-        # v4.1：regime 缺失 fail-closed；settings 阈值可覆盖常量
-        self.assertEqual(self._full(temp=None), '观望')
-        self.assertEqual(self._full(zbr=None), '观望')
-        self.assertEqual(self._full(temp=57.0, regime_temp_min=60.0), '观望')
-        self.assertEqual(self._full(temp=57.0, zbr=30.0, regime_temp_min=55.0, regime_zbr_min=23.9), '满仓猛干')
+        # v4.2：regime 闸关闭时 temp/zbr 缺失不否决；开关打开时恢复 fail-closed 与阈值覆盖
+        self.assertEqual(self._full(temp=None), '满仓猛干')
+        self.assertEqual(self._full(zbr=None), '满仓猛干')
+        old_gate = engine.REGIME_GATE
+        engine.REGIME_GATE = True
+        try:
+            self.assertEqual(self._full(temp=50.0), '观望')
+            self.assertEqual(self._full(zbr=20.0), '观望')
+            self.assertEqual(self._full(temp=None), '观望')
+            self.assertEqual(self._full(zbr=None), '观望')
+            self.assertEqual(self._full(temp=57.0, regime_temp_min=60.0), '观望')
+            self.assertEqual(self._full(temp=57.0, zbr=30.0, regime_temp_min=55.0, regime_zbr_min=23.9), '满仓猛干')
+        finally:
+            engine.REGIME_GATE = old_gate
 
     def test_regime_thresholds_follow_settings(self):
-        f = base_feat(market_temp=57.0, zbr=30.0, regime_temp_min=60.0, regime_zbr_min=23.9)
-        self.assertEqual(engine.allowed_bands(f)['lo'], 0)
-        self.assertTrue(engine.is_overheat(f)[0])
-        self.assertFalse(engine.full_gates(f, 25.0, temp=57.0, zbr=30.0))
-        self.assertFalse(engine.full_gates(f, 25.0, temp=57.0, zbr=30.0, temp_min=60.0))
-        self.assertEqual(engine.apply_temp_cap('满仓猛干', 57.0, zbr=30.0, temp_min=60.0), '观望')
-        self.assertEqual(engine.regime_ok(57.0, 30.0, temp_min=60.0), False)
-        self.assertEqual(engine.regime_ok(57.0, 30.0), True)
-        # regime 字段缺失 → fail-closed
-        g = base_feat()
-        g.pop('market_temp'); g.pop('zbr')
-        self.assertEqual(engine.allowed_bands(g)['lo'], 0)
-        self.assertEqual(engine.regime_ok(None, 30.0), False)
-        self.assertEqual(engine.apply_temp_cap('满仓猛干', None), '观望')
+        old = engine.REGIME_GATE
+        engine.REGIME_GATE = True
+        try:
+            f = base_feat(market_temp=57.0, zbr=30.0, regime_temp_min=60.0, regime_zbr_min=23.9)
+            self.assertEqual(engine.allowed_bands(f)['lo'], 0)
+            self.assertTrue(engine.is_overheat(f)[0])
+            self.assertFalse(engine.full_gates(f, 25.0, temp=57.0, zbr=30.0))
+            self.assertFalse(engine.full_gates(f, 25.0, temp=57.0, zbr=30.0, temp_min=60.0))
+            self.assertEqual(engine.apply_temp_cap('满仓猛干', 57.0, zbr=30.0, temp_min=60.0), '观望')
+            self.assertEqual(engine.regime_ok(57.0, 30.0, temp_min=60.0), False)
+            self.assertEqual(engine.regime_ok(57.0, 30.0), True)
+            # regime 字段缺失 → fail-closed
+            g = base_feat()
+            g.pop('market_temp'); g.pop('zbr')
+            self.assertEqual(engine.allowed_bands(g)['lo'], 0)
+            self.assertEqual(engine.regime_ok(None, 30.0), False)
+            self.assertEqual(engine.apply_temp_cap('满仓猛干', None), '观望')
+        finally:
+            engine.REGIME_GATE = old
 
     def test_regime_helpers(self):
-        f = base_feat(conf_band=(85, 100, '三共振'), score_raw=45.0, mkt_adj=0.0)
-        self.assertTrue(engine.full_gates(f, 25.0, temp=60.0, zbr=30.0))
-        self.assertFalse(engine.full_gates(f, 25.0, temp=50.0, zbr=30.0))
-        self.assertEqual(engine.apply_temp_cap('满仓猛干', 50.0), '观望')
-        self.assertEqual(engine.apply_temp_cap('满仓猛干', 50.0, intraday=True), '轻仓尝试')
-        self.assertEqual(engine.apply_temp_cap('轻仓尝试', 50.0, intraday=True), '轻仓尝试')
-        self.assertEqual(engine.apply_temp_cap('满仓猛干', 60.0, zbr=20.0), '观望')
+        old = engine.REGIME_GATE
+        engine.REGIME_GATE = True
+        try:
+            f = base_feat(conf_band=(85, 100, '三共振'), score_raw=45.0, mkt_adj=0.0)
+            self.assertTrue(engine.full_gates(f, 25.0, temp=60.0, zbr=30.0))
+            self.assertFalse(engine.full_gates(f, 25.0, temp=50.0, zbr=30.0))
+            self.assertEqual(engine.apply_temp_cap('满仓猛干', 50.0), '观望')
+            self.assertEqual(engine.apply_temp_cap('满仓猛干', 50.0, intraday=True), '轻仓尝试')
+            self.assertEqual(engine.apply_temp_cap('轻仓尝试', 50.0, intraday=True), '轻仓尝试')
+            self.assertEqual(engine.apply_temp_cap('满仓猛干', 60.0, zbr=20.0), '观望')
+        finally:
+            engine.REGIME_GATE = old
         lv, notes = engine.intraday_level_guard('满仓猛干', base_feat(), 60.0)
         self.assertEqual(lv, '满仓猛干')
         lv, notes = engine.intraday_level_guard('满仓猛干', base_feat(vol_ratio=3.0, pct_chg=-2), 60.0)

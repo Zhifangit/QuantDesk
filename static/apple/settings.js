@@ -21,7 +21,7 @@ PAGES.settings = async function (app) {
     ['thr_light_score', '轻仓·量化分线'], ['thr_light_rr', '轻仓·赔率线'],
     ['screen_amount_min', '筛选·成交额下限(亿)'], ['screen_top_n', '筛选·深析数量'],
     ['screen_ytd_max', '筛选·年内涨幅上限(0=不限,2=翻倍剔除)'], ['screen_big_day_min', '筛选·20日内大阳门槛%(0=关闭)'], ['tp_score_min', '预备池·趋势池分数门槛'], ['tp_pos60_min', '预备池·趋势池60日位置下限'],
-    ['pos_full_pct', '仓位·满仓档%(单票全仓)'], ['pos_light_pct', '仓位·轻仓档%(单票半仓)'],
+    ['pos_full_pct', '仓位·满仓猛干档 单票%(信号强档，回测建议20)'], ['pos_light_pct', '仓位·轻仓尝试档 单票%(信号普通档，回测建议30)'],
     ['price_min', '筛选·股价下限(元)'], ['price_max', '筛选·股价上限(元)'],
     ['fmv_min', '流通市值下限(亿)'], ['fmv_max', '流通市值上限(亿)'],
     ['turnover_min', '换手率下限%'], ['turnover_max', '换手率上限%'],

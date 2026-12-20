@@ -5,8 +5,10 @@ PAGES.board = async function (app) {
   try { o = await api('/api/overview'); } catch (e) { app.innerHTML = `<div class="alert-banner">加载失败：${esc((e && e.message) || e)} <button class="btn sm ghost" onclick="go('board')">重试</button></div>`; return; }
   OVERVIEW = o;
   const concls = o.conclusions || [];
+  // KPI 与买入信号卡统一口径：只统计最新交易日，避免历史僵尸信号（掉池后未再分析）冒充当前可操作数
+  const kpiDate = String(o.latest_trade_date || '');
   const cnt = { '满仓猛干': 0, '轻仓尝试': 0, '观望': 0, '立即止损': 0 };
-  concls.forEach(c => { if (cnt[c.level] != null) cnt[c.level]++; });
+  concls.forEach(c => { if (String(c.date || '') === kpiDate && cnt[c.level] != null) cnt[c.level]++; });
   const t = o.market_temp || {}, ml = o.mainline || null;
   const dq = Array.isArray(o.data_quality) ? o.data_quality.filter(x => x && x.level && x.level !== 'ok') : [];
   const wlRows = o.watchlist || [];
@@ -20,8 +22,17 @@ PAGES.board = async function (app) {
   }).sort((a, b) => wlOrder.indexOf(a.code) - wlOrder.indexOf(b.code));
   const picked = (o.picks || []).map(p => { const c = conMap[p.code] || {}; return Object.assign({}, c, { code: p.code, name: p.name || c.code, score_raw: c.score_raw != null ? c.score_raw : (p.score_raw != null ? p.score_raw : p.score), level: c.level || '待深析' }); }).sort((a, b) => num(b.score_raw) - num(a.score_raw));
 
-  let html = `<div style="margin-bottom:24px"><h1 style="font-size:var(--text-heading);font-weight:600;letter-spacing:-.015em;margin:0">结论看板</h1><p class="hint" style="margin:6px 0 0">${concls.length}条结论${o.running ? ' · 跑批运行中' : ''} · <button class="btn sm" onclick="runNow('postmarket')">盘后跑一轮</button></p></div>`;
-  html += `<div class="kpi-row">` + Object.entries(cnt).map(([k, v]) => kpi(k, v, '', '')).join('') + `</div>`;
+  const todayN = concls.filter(c => String(c.date || '') === kpiDate).length;
+  let html = `<div style="margin-bottom:24px"><h1 style="font-size:var(--text-heading);font-weight:600;letter-spacing:-.015em;margin:0">结论看板</h1><p class="hint" style="margin:6px 0 0">${esc(kpiDate || '—')} · 今日 ${todayN} 条 / 累计 ${concls.length} 条${o.running ? ' · 跑批运行中' : ''} · <button class="btn sm" onclick="runNow('postmarket')">盘后跑一轮</button></p></div>`;
+  html += `<div class="bestplay">
+    <div class="bp-t"><span class="bp-tag">最优做法</span>照着做就行（回测 2020–2026，仅参考）</div>
+    <div>① <b>买什么</b>：当天大跌 6% 以上、收盘又拉回收红的票（别买跌停的）</div>
+    <div>② <b>何时买</b>：晚上筛出来 → 第二天 9:25 竞价确认 → 开盘价买</div>
+    <div>③ <b>买多少</b>：评分高的买 20%、一般的买 30%（按账户总钱数），最多 5 只；闲钱做逆回购/货基</div>
+    <div>④ <b>何时卖</b>：拿着 7 天收盘卖（最划算）；想多赚就 10 天（但回撤大）</div>
+    <div>⑤ <b>大概多少</b>：100 万 → 约 300 万（7 年）；中途最多浮亏约 53 万。历史不代表未来。</div>
+  </div>`;
+  html += `<div class="kpi-row">` + Object.entries(cnt).map(([k, v]) => kpi(k, v, '', kpiDate ? '截至 ' + esc(kpiDate) : '')).join('') + `</div>`;
 
   let env = '';
   if (t.level != null) env += `🌡️ ${fmt(t.score, 0)} ${esc(t.level)} · ${esc(t.advice || '')}`;

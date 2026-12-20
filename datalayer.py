@@ -48,7 +48,13 @@ def _synth_bar(db, code, today):
     row = db.execute('SELECT * FROM spot WHERE code=? AND price>0', (code,)).fetchone()
     if not row:
         return None
-    return dict(date=today, open=float(row['price']), high=float(row['price']),
+    _op = 0.0
+    try:
+        _op = float(row['open'] or 0)
+    except Exception:
+        _op = 0.0
+    _op = _op if _op > 0 else float(row['price'])
+    return dict(date=today, open=_op, high=float(row['price']),
                 low=float(row['price']), close=float(row['price']),
                 volume=float(row['amount'] or 0) / float(row['price']) if row['price'] else 0.0,
                 amount=float(row['amount'] or 0))
@@ -61,9 +67,17 @@ def _parse_spot_row(r):
     if not (len(code) == 6 and code.isdigit()):
         return None
     try:
+        _op = getattr(r, '今开', None)
+        try:
+            _op = float(_op)
+            if _op != _op:       # NaN
+                _op = None
+        except Exception:
+            _op = None
         return dict(code=code, price=float(getattr(r, '最新价', 0) or 0),
                     pct=float(getattr(r, '涨跌幅', 0) or 0),
-                    amount=float(getattr(r, '成交额', 0) or 0))
+                    amount=float(getattr(r, '成交额', 0) or 0),
+                    open=_op)
     except Exception:
         return None
 
@@ -708,9 +722,9 @@ def spot_snapshot(db, timeout=45, min_interval=0):
             continue
         rows.append(dict(code=p['code'], name=str(getattr(r, '名称', '')),
                          price=p['price'], pct=p['pct'], amount=p['amount'], ts=ts,
-                         data_date=data_date))
-    db.executemany('INSERT OR REPLACE INTO spot(code,name,price,pct,amount,ts,data_date) '
-                   'VALUES(:code,:name,:price,:pct,:amount,:ts,:data_date)', rows)
+                         data_date=data_date, open=p.get('open')))
+    db.executemany('INSERT OR REPLACE INTO spot(code,name,price,pct,amount,ts,data_date,open) '
+                   'VALUES(:code,:name,:price,:pct,:amount,:ts,:data_date,:open)', rows)
     try:   # 清掉非 6 位数字的历史幽灵码，避免污染候选池/统计
         db.execute("DELETE FROM spot WHERE code NOT GLOB '[0-9][0-9][0-9][0-9][0-9][0-9]'")
     except Exception:

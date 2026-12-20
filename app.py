@@ -57,10 +57,10 @@ def _vr_clamp(raw):
 
 def _build_detail(p, flags_vol=False):
     """榜单行 detail 拼装：反转四维分数 + 技术面旗标；flags_vol=True 额外追加量能/低位旗标。两处调用统一走这里。
-    v4.0：四维语义反转为 超跌/超卖/缩量/低位（score_detail 键名不变），旗标文案随之调整。"""
+    v4.2：四维语义 超跌/超卖/放量/低位（score_detail 键名不变），急跌收阳口径。"""
     sd = p.get('score_detail') or {}
     detail = (f"超跌{sd.get('trend', 0):g}/25 超卖{sd.get('momentum', 0):g}/25 "
-              f"缩量{sd.get('volume', 0):g}/25 低位{sd.get('position', 0):g}/25")
+              f"放量{sd.get('volume', 0):g}/25 低位{sd.get('position', 0):g}/25")
     flags = []
     if (p.get('rsi6') or 50) <= 35:
         flags.append(f"RSI6={p['rsi6']:.1f}超卖")
@@ -68,9 +68,9 @@ def _build_detail(p, flags_vol=False):
         flags.append(f"60日位置{(p.get('pos_in_60d') or 0) * 100:.0f}%低位")
     if flags_vol:
         _vr = p.get('vol_ratio')
-        if _vr is not None and _vr <= 1.2:
-            flags.append(f"量比{_vr:.1f}缩量")
-        elif _vr is not None and _vr >= 2.0:
+        if _vr is not None and _vr >= 2.5:
+            flags.append(f"量比{_vr:.1f}爆量")
+        elif _vr is not None and _vr >= 1.2:
             flags.append(f"量比{_vr:.1f}放量")
     if flags:
         detail += ' · ' + '、'.join(flags)
@@ -244,6 +244,7 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
         except Exception:
             pass
     _overheat, _oh_reasons = engine.is_overheat(f)
+    _soft_risks = engine.soft_risks(f)
     # 盘中重筛（激进放行）：昨日 regime（温度/炸板率）收盘才更新，盘中一律不看它——
     # 直接把 regime 闸的 temp/zbr 用"通过口径"代入，让 final_level 完全按个股自身条件定档。
     # 注意：只放开「昨日环境闸」，满仓的 8 道质量闸（band_hi>=85、分数、乐观、信心、
@@ -263,7 +264,7 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
     if level != '满仓猛干' and band[1] is not None and band[1] < 85 \
             and bj.get('view') == '乐观' and float(bj.get('confidence') or 0) >= thr_full_conf:
         band_veto = (f'机器档位{band[0]}~{band[1]}({band[2]})未达满仓线85，'
-                     f'信心不代表共振（需超卖+低位+缩量三条全中）')
+                     f'信心不代表共振（需超卖+低位+放量三条全中）')
     if level == '满仓猛干' and not fac.get('mkt_ok', True):
         level = '轻仓尝试'
         _log(f'{code}: 大盘数据缺失(罗盘无数据)，满仓降级轻仓')
@@ -293,7 +294,8 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
     # 操作建议：价格几何（zones.action）与评级合并成人话，避免出现"观望 + 现价可买"这种自相矛盾的展示
     # v4 regime 闸（市场温度 + 炸板率）已在 final_level 内生效，这里只补注记文案。
     _temp_note = ''
-    if _t0 is None or _zbr0 is None or _t0 < _tmin or _zbr0 < _zmin:
+    if getattr(engine, 'REGIME_GATE', False) and (
+            _t0 is None or _zbr0 is None or _t0 < _tmin or _zbr0 < _zmin):
         _temp_note = (f'市场温度{_t0:.0f}（{_mtv0.get("level", "")}）/炸板率'
                       f'{_zbr0 if _zbr0 is not None else 0:.1f}：regime不通过，不开新仓')
     action = z['action']
@@ -312,6 +314,8 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
         rationale = (rationale + ' [' + _view_note + ']')[:440]
     if _atr_note:
         rationale = (rationale + ' [' + _atr_note + ']')[:460]
+    if _soft_risks:
+        rationale = (rationale + ' [提示(不拦):' + '/'.join(_soft_risks) + ']')[:480]
     if overheat_note:
         rationale = (rationale + ' [' + overheat_note + ']')[:470]
     if _temp_note:
@@ -1692,9 +1696,9 @@ def _wp_live(db, r, temp_score, idx_pct):
 
 @app.get('/api/watchpool')
 def watchpool_api(refresh: int = 0, rescreen: int = 0):
-    """反转预备池（v4.0）：逼近超卖/低位/缩量但尚未达到主榜入场线的票——
+    """反转预备池（v4.2）：超卖/低位但尚未达到主榜入场线（急跌≥6%+收阳+ATR≥2.5）的票——
     蓄势池（反转预备：RSI6≤45、60日位置≤0.40、量比≤1.5）与趋势池（v4 默认禁用，返回空）。
-    与筛选主榜（入场线：rsi6≤35 & pos60≤0.30 & pct∈[-7,-3] & ATR≥2.5）互斥；仅观察，不做买入建议、不调LLM。
+    与筛选主榜互斥；仅观察，不做买入建议、不调LLM。
     rescreen=1：对池内全部票做盘中价格重估（实时价+时点量能+买区判定），行内加 live 字段。"""
     today = datetime.date.today().isoformat()
     base = None if refresh else _cache_get('watchpool')
@@ -1726,7 +1730,7 @@ def watchpool_api(refresh: int = 0, rescreen: int = 0):
             except Exception as e:
                 return JSONResponse(dict(rows=[], trend_rows=[], at='', date=today,
                                          err=str(e)[:200], cached=True))
-            rows = [_mk(p, '反转预备', '逼近超卖 · 等缩量下跌进入买区') for p in picks]
+            rows = [_mk(p, '反转预备', '逼近超卖/低位 · 等急跌收阳进入买区') for p in picks]
             trend_rows = []
             try:
                 trend_picks = screener.screen(db, mode='trendpool')
@@ -1828,18 +1832,31 @@ def eypai_api(refresh: int = 0):
             _MEM_CACHE.pop('basis_rt', None)
         basis_rt = _mem_cache_get('basis_rt', 60)
         if basis_rt is None:
+            # 性能优先：先读本地 ext_json.basis_conv（鳄鱼已分钟级同步落库，毫秒级），
+            # 外网请求仅作兜底且超时压到 3s——避免冷启动首屏卡在外部域名 4~12 秒。
+            try:
+                _bc = eypai_mod.get_ext(db, 'basis_conv') or {}
+                _syms = {k: dict(v_now=v.get('v_now'), delta_day=v.get('delta_day'),
+                                 asof=v.get('asof'), ok=v.get('ok'))
+                         for k, v in (_bc.get('by_sym') or {}).items() if v.get('ok')}
+                if _syms:
+                    basis_rt = dict(date=_bc.get('date'), updated=_bc.get('updated'), syms=_syms)
+            except Exception:
+                pass
+        if basis_rt is None:
             try:
                 import urllib.request as _ur
                 _req = _ur.Request('https://www.eypai.net/data/basis_conv.json',
                                    headers={'User-Agent': 'Mozilla/5.0'})
-                _bj = json.loads(_ur.urlopen(_req, timeout=12).read().decode('utf-8', 'ignore'))
+                _bj = json.loads(_ur.urlopen(_req, timeout=3).read().decode('utf-8', 'ignore'))
                 basis_rt = dict(date=_bj.get('date'), updated=_bj.get('updated'),
                                 syms={k: dict(v_now=v.get('v_now'), delta_day=v.get('delta_day'),
                                               asof=v.get('asof'), ok=v.get('ok'))
                                       for k, v in (_bj.get('by_sym') or {}).items() if v.get('ok')})
-                _mem_cache_put('basis_rt', basis_rt)
             except Exception:
                 pass
+        if basis_rt is not None:
+            _mem_cache_put('basis_rt', basis_rt)
     return JSONResponse(dict(row=row, matched=matched, emo=emo, emo_pct=emo_pct,
                              if_basis_chg=if_chg, mf_adj=mf_adj, mf_why=mf_why, gelh=gelh,
                              basis_rt=basis_rt))
@@ -1910,10 +1927,30 @@ def gelh_api(refresh: int = 0):
             except Exception:
                 pass
         cn_idx = None
+        cn_idx_stale = False
         try:
             cn_idx = gelhon_mod.cn_index_realtime()
         except Exception:
             pass
+        # A股指数走新浪实时接口，收盘后/冷启动偶发失败；失败时用上次成功快照兜底，
+        # 避免前端整行消失只剩美股。成功则落盘，供后续失败时读取。
+        if cn_idx:
+            try:
+                db.execute("INSERT OR REPLACE INTO ext_json(name,date,payload,updated) "
+                           "VALUES('cn_idx',?,?,?)",
+                           (datetime.date.today().isoformat(), json.dumps(cn_idx), ''))
+                db.commit()   # db_ctx 退出只 close 不 commit，此处必须显式提交才能让快照落盘
+            except Exception:
+                pass
+        else:
+            try:
+                _r = db.execute("SELECT payload FROM ext_json WHERE name='cn_idx' "
+                                "ORDER BY date DESC LIMIT 1").fetchone()
+                if _r and _r['payload']:
+                    cn_idx = json.loads(_r['payload'])
+                    cn_idx_stale = True
+            except Exception:
+                pass
     us_idx = None
     try:
         us_idx = gelhon_mod.global_idx_realtime()
@@ -1926,7 +1963,8 @@ def gelh_api(refresh: int = 0):
     except Exception:
         pass
     return JSONResponse(dict(arts=arts, ind=ind, us_views=us_views, us=us_rt,
-                             cn_idx=cn_idx, us_idx=us_idx, us_ext_stale=us_ext_stale,
+                             cn_idx=cn_idx, cn_idx_stale=cn_idx_stale,
+                             us_idx=us_idx, us_ext_stale=us_ext_stale,
                              news=news, news_llm=news_llm))
 
 

@@ -9,13 +9,26 @@ v4.0 改造要点（2026-12 研究报告集结论落地）：
   - 共振三条：超卖 / 低位 / 缩量；3/3 → 满仓档，2/3 → 轻仓档
   - 出场（v4.1 候选 B）：N=max(ATR20, close*1.5%)；止损=close-3.5N；止盈=close+6N（不封顶）
   - 价位语义为「触价」（盘中 low/high 触及即成交），非收盘确认
+
+v4.2 急跌收阳改造（2026-12-20，依据 47 策略扫描 + 同口径对照）：
+  - 入场由「缩量超卖回调（-7%~-3%、缩量）」改为「急跌收阳（当日跌幅≥6%、收盘>开盘、ATR20≥2.5%）」
+  - 共振三条改为：超卖(RSI6≤35) / 低位(60日位置≤0.30) / 放量(量比≥1.2)；3/3 → 满仓档，2/3 → 轻仓档
+  - 评分四维里的「缩量量能」改为「放量量能」（量比越高、超卖越深越高分）
+  - regime 闸默认关闭（REGIME_GATE=False）：急跌收阳多出现在情绪冰点日，regime 过滤恰好筛掉高超额样本
+
+v4.2.1 风险项精简（2026-12-20 探针 §8）：
+  - 硬风险项只剩「放量爆量下跌」vr≥2.5 且 pct<0（唯一负超额分组）
+  - 20日跌>30% / MA60乖离≤-35% / ATR>10% / RSI6≤5 移入 soft_risks()：仅提示，不再否决/降档
+    （C+ATR≥2.5 的 490 个信号里，命中这几项的 T+5 胜率 75~90%，旧口径把它们当“自由落体”误杀）
 """
 import math
 from quantdb import DEFAULT_SETTINGS as _DS
 
 import pandas as pd
 
-VERSION = 'v4.1'
+VERSION = 'v4.2.1'
+# v4.2：regime 闸是否参与决策（False=仅展示市场温度/炸板率，不再一票否决/封顶）
+REGIME_GATE = False
 
 # v4.1 赔率口径常量（审计后重定，研究候选 B / 3.5N-6N）：止损 3.5N、止盈 close+6N（去掉 15% 封顶）。
 # 改动理由：v4.0 的 2N 止盈 / 5N 止损让胜率 81.7% 却只有盈亏比 0.44（负偏），
@@ -39,7 +52,10 @@ ENTRY_POS60_MAX = 0.30
 ENTRY_PCT_MAX = -3.0
 ENTRY_PCT_MIN = -7.0
 ENTRY_ATR_MIN = 2.5
-# v4 共振三条阈值
+# v4.2 急跌收阳入场常量
+ENTRY_DROP_MIN = 6.0       # 当日跌幅至少 6%（pct_chg <= -6.0）
+ENTRY_YANG_REQUIRED = True # 收阳确认（close > open）
+# v4.2 共振三条阈值：超卖 / 低位 / 放量
 RES_RSI6 = 35.0
 RES_POS60 = 0.30
 RES_VR = 1.2
@@ -162,8 +178,10 @@ def compute_features(kline, min_bars=MIN_BARS):
     chg20 = ((close / _f(df['close'].iloc[-21], close) - 1) * 100) if len(df) > 21 else 0.0
     _dl, _dh = _f(last['low']), _f(last['high'])
     day_close_pos = _f((close - _dl) / max(1e-9, _dh - _dl), 0.5)
+    _open = _f(last['open'])
     f = dict(
-        date=str(last['date'])[:10], close=close,
+        date=str(last['date'])[:10], open=_r(_open), close=close,
+        is_yang=bool(close > _open),
         ma5=_r(last['ma5']), ma10=_r(last['ma10']),
         ma20=_r(last['ma20']), ma60=_r(last['ma60']),
         dif=_r(last['dif'], 3), dea=_r(last['dea'], 3), macd_hist=_r(last['macd_hist'], 3),
@@ -233,7 +251,7 @@ def quant_score(f):
     设计原则（与回测研究 exp32 build() 逐项同口径）：
       ① 超跌趋势 d_trend = round(25*sqrt(q)*0.6, 1)          —— 超跌越深、趋势修复空间越大（0~15）
       ② 超卖动能 d_mom   = round(25*q, 1)                       —— RSI6 越低越超卖（0~25）
-      ③ 缩量量能 d_vol   = clip(12*clip((3.0-vr)/2.7,0,1)+12.5*q, 0, 25).round(1) —— 缩量止跌（0~25）
+      ③ 放量量能 d_vol   = clip(12*clip((vr-0.8)/1.2,0,1)+12.5*q, 0, 25).round(1) —— v4.2 放量承接（0~25）
       ④ 低位位置 d_pos   = clip((p_hi+p_dev+p_250)*(1+clip(q-0.5,0,1)*0.6), 0, 25).round(1)
          p_hi  = 15*clip(dev60/12, 0, 1)   dev60=(ma60-close)/close*100（深度超跌）
          p_dev = 5*clip(((ma20-close)/close*100)/6, 0, 1)（MA20 下方乖离）
@@ -250,7 +268,7 @@ def quant_score(f):
 
     d_trend = round(25.0 * math.sqrt(q) * 0.6, 1)
     d_mom = round(25.0 * q, 1)
-    d_vol = round(max(0.0, min(25.0, 12.0 * max(0.0, min(1.0, (3.0 - vr) / 2.7)) + 12.5 * q)), 1)
+    d_vol = round(max(0.0, min(25.0, 12.0 * max(0.0, min(1.0, (vr - 0.8) / 1.2)) + 12.5 * q)), 1)
     dev60 = max(0.0, min(45.0, ((ma60 - close) / close * 100.0) if close > 0 else 0.0))
     p_hi = 15.0 * max(0.0, min(1.0, dev60 / 12.0))
     p_dev = 5.0 * max(0.0, min(1.0, (((ma20 - close) / close * 100.0) / 6.0) if close > 0 else 0.0))
@@ -297,47 +315,54 @@ def position_breakdown(f):
                 pos60=round(pos60, 3))
 
 
-def is_overheat(f):
-    """v4 风险/过热项（唯一口径）→ (bool, reasons[])
+def soft_risks(f):
+    """v4.2.1 软提示项（只展示，不否决/不降档）→ reasons[]
 
-    反转策略下「过热」= 追涨风险 + 环境不利，按回测口径的 over 列表：
-      - 放量下跌：vol_ratio≥2.5 且 pct_chg<0（杀跌未止）
-      - 20日跌幅>30%：chg20≤−30（自由落体，超跌陷阱）
-      - MA60 乖离>35%：close/ma60−1 ≤ −0.35（远离长期均线，修复极慢）
-      - ATR20>10%（波动失控）
-      - RSI6≤5（跌停级超卖，情绪失控）
-      - 市场温度<55（market_temp 注入；regime 闸）
-      - 炸板率<23.9（zbr 注入；regime 闸）
+    20日跌>30% / MA60乖离≤-35% / ATR>10% / RSI6≤5：v4.1 曾当硬风险项，
+    但 C+ATR≥2.5 探针（§8）里命中它们的 T+5 胜率 75~90%、超额 +4~+7%，属超跌反弹强信号，改为仅提示。
     """
-    reasons = []
-    vr = _f(f.get('vol_ratio'), 1.0)
-    pct = _f(f.get('pct_chg'), 0.0)
+    out = []
     chg20 = _f(f.get('chg20'), 0.0)
     close = _f(f.get('close'), 0.0)
     ma60 = _f(f.get('ma60'), 0.0)
     atr_pct = _f(f.get('atr_pct'), 0.0)
     rsi6 = _f(f.get('rsi6'), 50.0)
+    if chg20 <= -30:
+        out.append(f'20日跌幅{chg20:.0f}%')
+    if close > 0 and ma60 > 0 and (close / ma60 - 1) <= -0.35:
+        out.append(f'MA60乖离{(close / ma60 - 1) * 100:.0f}%')
+    if atr_pct > 10.0:
+        out.append(f'ATR{atr_pct:.1f}%')
+    if rsi6 <= 5:
+        out.append(f'RSI6={rsi6:.1f}')
+    return out
+
+
+def is_overheat(f):
+    """v4.2.1 硬风险项（唯一否决口径）→ (bool, reasons[])
+
+    硬风险项只剩一条：
+      - 放量爆量下跌：vol_ratio≥2.5 且 pct_chg<0（杀跌未止；探针里唯一 T+5 超额为负的分组）
+    其余旧风险项（20日跌>30% / MA60乖离≤-35% / ATR>10% / RSI6≤5）见 soft_risks()，仅提示不拦。
+    v4.2：市场温度/炸板率不再计入风险项（regime 闸默认关闭）；量比 1.2~2.5 = 放量承接（共振项），≥2.5 = 爆量风险项。
+    """
+    reasons = []
+    vr = _f(f.get('vol_ratio'), 1.0)
+    pct = _f(f.get('pct_chg'), 0.0)
     if vr >= 2.5 and pct < 0:
         reasons.append(f'放量下跌(量比{vr:.1f})')
-    if chg20 <= -30:
-        reasons.append(f'20日跌幅{chg20:.0f}%')
-    if close > 0 and ma60 > 0 and (close / ma60 - 1) <= -0.35:
-        reasons.append(f'MA60乖离{(close / ma60 - 1) * 100:.0f}%')
-    if atr_pct > 10.0:
-        reasons.append(f'ATR{atr_pct:.1f}%')
-    if rsi6 <= 5:
-        reasons.append(f'RSI6={rsi6:.1f}跌停级超卖')
-    tmin, zmin = _regime_limits(f)
-    mt = _safe_num(f.get('market_temp'))
-    if mt is None:
-        reasons.append('市场温度缺失')
-    elif mt < tmin:
-        reasons.append(f'市场温度{mt:.0f}<{tmin:.0f}')
-    zb = _safe_num(f.get('zbr'))
-    if zb is None:
-        reasons.append('炸板率缺失')
-    elif zb < zmin:
-        reasons.append(f'炸板率{zb:.1f}<{zmin:g}')
+    if REGIME_GATE:
+        tmin, zmin = _regime_limits(f)
+        mt = _safe_num(f.get('market_temp'))
+        if mt is None:
+            reasons.append('市场温度缺失')
+        elif mt < tmin:
+            reasons.append(f'市场温度{mt:.0f}<{tmin:.0f}')
+        zb = _safe_num(f.get('zbr'))
+        if zb is None:
+            reasons.append('炸板率缺失')
+        elif zb < zmin:
+            reasons.append(f'炸板率{zb:.1f}<{zmin:g}')
     return bool(reasons), reasons
 
 
@@ -346,7 +371,7 @@ def resonance(f):
 
     ① 超卖：RSI6 ≤ 35
     ② 低位：60日位置 ≤ 0.30
-    ③ 缩量：量比 ≤ 1.2
+    ③ 放量：量比 ≥ 1.2（v4.2；量比≥2.5 会同时命中「放量下跌」风险项）
     over = 风险/环境项（见 is_overheat），含 regime（v4.1：market_temp / zbr 缺失按不通过，fail-closed）
     """
     rsi6 = _f(f.get('rsi6'), 50.0)
@@ -355,7 +380,7 @@ def resonance(f):
     conds = (
         ('超卖', rsi6 <= RES_RSI6),
         ('低位', pos60 <= RES_POS60),
-        ('缩量', vr <= RES_VR),
+        ('放量', vr >= RES_VR),
     )
     r = is_overheat(f)
     over = r[1]
@@ -377,7 +402,7 @@ def allowed_bands(f):
     """
     r = resonance(f)
     hit, over = r['n_hit'], len(r['over'])
-    reg_bad = _regime_bad(f)
+    reg_bad = _regime_bad(f) if REGIME_GATE else []
     if over >= 2:
         bands = [[0, 39]]
         reason = '风险/环境项≥2：' + '、'.join(r['over'])
@@ -386,7 +411,7 @@ def allowed_bands(f):
         reason = 'regime不通过：' + '、'.join(reg_bad)
     elif hit >= 3:
         bands = [[85, 100]]
-        reason = '三条共振全中（超卖+低位+缩量）'
+        reason = '三条共振全中（超卖+低位+放量）'
     elif hit == 2:
         bands = [[70, 84]]
         reason = '共振两条'
@@ -471,7 +496,7 @@ def full_gates(f, thr_full_score=None, temp=None, zbr=None, temp_min=None, zbr_m
         tmin = _f(_DS2.get('regime_temp_min'), REGIME_TEMP_MIN)
     if zmin is None:
         zmin = _f(_DS2.get('regime_zbr_min'), REGIME_ZBR_MIN)
-    if mt is None or zb is None or mt < tmin or zb < zmin:
+    if REGIME_GATE and (mt is None or zb is None or mt < tmin or zb < zmin):
         return False
     band_hi = _band_hi(f)
     over, _ = is_overheat(f)
@@ -529,6 +554,8 @@ def apply_temp_cap(level, temp, intraday=False, zbr=None, temp_min=None, zbr_min
     - v4.1：temp/zbr 缺失（None）视为 regime 不通过（fail-closed），不再放行满仓。
     - 其余原样返回。
     """
+    if not REGIME_GATE:
+        return level                     # v4.2：regime 闸关闭（仅展示，不封顶）
     t = _safe_num(temp)
     zb = _safe_num(zbr)
     tmin, zmin = _temp_floor()
@@ -828,7 +855,7 @@ def final_level(quant_score_v, basalt_view, confidence, risk, below_sl,
     zmin = _safe_num(regime_zbr_min)
     tmin = REGIME_TEMP_MIN if tmin is None else tmin
     zmin = REGIME_ZBR_MIN if zmin is None else zmin
-    if t is None or z is None or t < tmin or z < zmin:
+    if REGIME_GATE and (t is None or z is None or t < tmin or z < zmin):
         return '观望'
     view = basalt_view or '中性'
     conf = _f(confidence, 0)

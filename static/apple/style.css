@@ -215,6 +215,13 @@ table.tbl td.nola { text-align: left !important; }
 .banner .row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
 .alert-banner { background: rgba(255,59,48,.07); border: 1px solid rgba(255,59,48,.25); color: var(--color-alert-red); border-radius: var(--radius-inputs); padding: 12px 18px; font-size: 13px; line-height: 1.8; margin-bottom: var(--spacing-16); }
 .info-banner { background: rgba(0,113,227,.06); border: 1px solid rgba(0,113,227,.20); border-radius: var(--radius-inputs); padding: 12px 18px; font-size: 13px; line-height: 1.8; margin-bottom: var(--spacing-16); }
+/* v4.2.1 结论看板：最优做法标注 */
+.bestplay { background: linear-gradient(180deg, rgba(0,113,227,.07), rgba(0,113,227,.02)); border: 1px solid rgba(0,113,227,.28); border-left: 4px solid #0071e3; border-radius: var(--radius-inputs); padding: 12px 18px; margin-bottom: var(--spacing-16); font-size: 13px; line-height: 1.9; }
+.bestplay .bp-t { font-weight: 600; margin-bottom: 2px; }
+.bestplay .bp-tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 6px; background: #0071e3; color: #fff; margin-right: 6px; }
+.bestplay .bp-k { display: inline-block; min-width: 46px; color: #6b7280; }
+.bestplay b { font-weight: 600; }
+@media (max-width: 640px) { .bestplay { font-size: 12px; padding: 10px 12px; } }
 
 /* ---------- 行业格子（暗盘魔方） ---------- */
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--spacing-8); }
@@ -416,7 +423,7 @@ table.tbl td.num, table.tbl th.num { font-variant-numeric: tabular-nums; }
 .phint { font-size: 12px; color: var(--muted); }
 
 /* 暗盘魔方：宫格磁贴式 */
-.pgrid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+.pgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .ptile { background: var(--surface-card-white); border: 1px solid var(--line-soft); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
 .ptile .pn { font-size: 16px; font-weight: 700; color: var(--txt); }
 .ptile .pv { font-size: 16px; font-weight: 700; }
@@ -569,3 +576,10 @@ table.tbl th.pbcell, table.tbl td.pbcell { white-space: nowrap; min-width: 96px;
 }
 .msec[open] > summary::before { transform: rotate(90deg); }
 .msec > summary:hover { color: var(--txt); }
+
+/* 暗盘魔方指数卡：强制一行三列（不受通用 kpi-row auto-fit 在窄屏挤成两列影响） */
+.gelh-kpi-row { grid-template-columns: repeat(3, 1fr) !important; gap: 10px; }
+.gelh-kpi-row .kpi { padding: 14px 12px; }
+.gelh-kpi-row .kpi .kv { font-size: clamp(18px, 5vw, 30px); }
+.gelh-kpi-row .kpi .kk, .gelh-kpi-row .kpi .ks { font-size: 11px; }
+@media (max-width: 480px) { .gelh-kpi-row { gap: 6px; } .gelh-kpi-row .kpi { padding: 12px 8px; } }

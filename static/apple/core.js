@@ -49,6 +49,7 @@ function plainText(s) {
     [/非满仓猛干/g, '不是重仓信号'],
     [/量能未知/g, '成交量数据不全'],
     [/缩量/g, '成交量萎缩'],
+    [/爆量/g, '成交量暴增'],
     [/放量/g, '成交量放大'],
   ];
   for (const [re, to] of R) t = t.replace(re, to);

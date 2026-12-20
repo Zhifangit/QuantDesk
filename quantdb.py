@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS kline(
   PRIMARY KEY(code, date));
 CREATE TABLE IF NOT EXISTS spot(
   code TEXT PRIMARY KEY, name TEXT, price REAL, pct REAL, amount REAL, ts TEXT,
-  data_date TEXT);
+  data_date TEXT, open REAL);
 CREATE TABLE IF NOT EXISTS conclusions(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   code TEXT, date TEXT, session TEXT, source TEXT DEFAULT 'watchlist',
@@ -129,10 +129,13 @@ DEFAULT_SETTINGS = {
     'regime_temp_min': '55',
     'regime_zbr_min': '23.9',
     # v4 反转入场特征阈值（screener 过滤口径，与研究回测一致）
-    'ent_rsi6_max': '35',
-    'ent_pos60_max': '0.30',
-    'ent_pct_max': '-3',
-    'ent_pct_min': '-7',
+    # v4.2 急跌收阳入场：当日跌幅 >= ent_drop_min（跌停/涨停剔除另算）、收阳（close>open）、ATR>=ent_atr_min
+    'ent_drop_min': '6',
+    'ent_yang_required': '1',
+    'ent_rsi6_max': '35',       # v4.2：改作共振项「超卖」阈值（不再是入场硬门槛）
+    'ent_pos60_max': '0.30',    # v4.2：改作共振项「低位」阈值（不再是入场硬门槛）
+    'ent_pct_max': '-6',        # legacy 兼容（v4.2 gate 用 ent_drop_min）
+    'ent_pct_min': '-9.75',
     'ent_atr_min': '2.5',
     'holdings': '603893,603236,603667',
     'auction_open_lo': '2.0',
@@ -165,6 +168,8 @@ SETTING_SPEC = {
     # v4 regime 闸 + 反转入场阈值
     'regime_temp_min': ('float', 0, 100),
     'regime_zbr_min': ('float', 0, 100),
+    'ent_drop_min': ('float', 3, 15),
+    'ent_yang_required': ('float', 0, 1),
     'ent_rsi6_max': ('float', 5, 60),
     'ent_pos60_max': ('float', 0, 1),
     'ent_pct_max': ('float', -20, 0),
@@ -370,7 +375,7 @@ def _migrate(c):
     # kline 合成 bar 标记
     _ensure_cols(c, 'kline', [('is_synthetic', 'INTEGER DEFAULT 0'), ('synced_at', 'TEXT')])
     # spot 数据日（v3：区分「写入时钟」与「行情数据日」）
-    _ensure_cols(c, 'spot', [('data_date', 'TEXT')])
+    _ensure_cols(c, 'spot', [('data_date', 'TEXT'), ('open', 'REAL')])
     # screen_picks 新列
     _ensure_cols(c, 'screen_picks', [('score_raw', 'REAL'), ('action', 'TEXT')])
     # eypai_daily 罗盘预警列（幂等 ALTER：旧库补列，新库建表已含）
