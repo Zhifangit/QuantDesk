@@ -6,9 +6,9 @@
  *  - 写操作(POST/PUT/DELETE)：永不缓存，直接透传
  * 说明：网关靠 cookie 鉴权，SW 内 fetch 同源自动带 cookie；不依赖 sharecode。
  */
-const SHELL_CACHE = 'qd-shell-v2';
+const SHELL_CACHE = 'qd-shell-v3';
 const API_CACHE = 'qd-api-v1';
-const STATIC_CACHE = 'qd-static-v18';
+const STATIC_CACHE = 'qd-static-v19';
 const SHELL_URLS = [
   '/',
   '/static/apple/style.css',
