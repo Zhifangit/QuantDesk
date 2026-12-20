@@ -69,10 +69,14 @@
 
 ### 2.1 选股（`screener.py` 主榜 v3.2）
 
-1. **前置池**：`spot JOIN ext_quote`，00/60 主板、非 ST/退、价格 0–99999、`abs(pct)<9.75`。
-   **v3.2 票池对齐**：`fmv_min=0`、`turnover_min=0`、`turnover_max=100`（关闭流通市值≥100亿与换手 0.5–20% 硬限制）。
-   - 原因：实盘 `turnover 0.5–20` 约束是研究/实盘差异主因。用当前快照近似 live 池，严格池下基准 rank1 只有 +0.91%/笔、Sharpe 0.88；关闭换手限制后回到 +1.34%/笔、Sharpe 1.42，≈研究全池 +1.30%/1.39；关闭 fmv_min 进一步 +1.83%/2.21（S2 口径）。研究 357 笔中约 94 笔（26%）会被严格 live 池排除（多为小市值）。
-   - 该 live 池近似使用了当前快照，属于诊断性 lookahead 近似；研究主口径仍是全体 00/60（U0）。
+1. **前置池与票池冻结**：`spot JOIN ext_quote`，00/60 主板、非 ST/退、价格 0–99999、`abs(pct)<9.75`；
+   **v3.2 票池冻结为随包 `v32_universe.txt` 的 1,073 只 00/60 股票**（= 候选数据集/回测研究覆盖的全部股票），
+   `screener.v32_universe()` 读取；清单缺失时回退全池。
+   - 原因 A（口径）：研究/回测的 1,073 只来自云端库 kline 覆盖；若实盘用 spot 全部 3,000+ 只，会引入大量研究从未覆盖的小市值/新上市/边缘票，信号与回测不可比。冻结后 live 与 S2 回测同一票池（实盘预筛约 1,055 只 00/60 非 ST 股票）。
+   - 原因 B（工程）：放宽 SQL 后首次 `POST /api/run` 对 2,998 只候选并发补 K 线，耗时约 11 分钟、`kline` 1076→3017 只、DB 621MB→1.46GB；冻结票池后仅对约 1,055 只已覆盖股票做增量同步，后续跑批恢复分钟级。
+   - **v3.2 放宽 SQL 限制**：`fmv_min=0`、`turnover_min=0`、`turnover_max=100`（关闭流通市值≥100亿与换手 0.5–20% 硬限制）。
+     研究/实盘差异主因是 `turnover 0.5–20`：严格池下基准 rank1 仅 +0.91%/笔、Sharpe 0.88；关闭换手限制后回到 +1.34%/笔、Sharpe 1.42 ≈ 研究全池 +1.30%/1.39；关闭 fmv_min 进一步 +1.83%/2.21（S2 口径）。研究 357 笔中约 94 笔（26%）会被严格 live 池排除（多为小市值）。
+   - 该 live 池近似使用了当前快照，属于诊断性 lookahead 近似；研究主口径仍是 1,073 只全池（U0）。新增股票需先更新 `v32_universe.txt` 并重新验证。
 2. **拉 K 线、算特征**：同原流程（并发增量同步；`engine.compute_features`）。**v3.2 移除 EPS +1 软加分**：`score_raw = quant_score` 四维合计，与研究/回测同口径（EPS 保留展示）。
 3. **公式可买档（无 LLM）**：`engine.preliminary_level(f, temp, mkt_adj)`，与 `backtest_auction._signal_on` 同口径：
    - `temp>=30`；`big_day_20`（20 日内有单日≥5%大阳）；`band_hi>=40`；
@@ -218,12 +222,33 @@ curl http://127.0.0.1:4917/api/ledger
 MDD -9.17%、Sharpe 2.01、Calmar 1.49；train CAGR 9.71% / Sharpe 1.74；OOS CAGR 19.43% /
 Sharpe 2.35。与 fullpool 组 S2 数字逐项一致。
 
-服务验证（2026-12-20 15:5x）：`/api/settings` 回读 `screen_vr_min=2, screen_vr_max=3,
-screen_pos60_max=0.9, screen_amt_pct_min=50, screen_ret60_max=20, screen_atr_pct_max=0,
-fmv_min=0, turnover_min=0, turnover_max=100, screen_top_n=10, pos_full_pct=50,
-pos_light_pct=50`；`/api/ledger` stats 含 `t1/t3/t5`；手动触发 `POST /api/run` 时 Windows
-子进程 `run_paper_batch.py` 正常跑批，主服务 `/healthz` 持续 200（此前同进程线程模式会因
-py_mini_racer V8 abort 整个服务）；跑批自动回填了 12-09~12-14 主榜信号的 T1/T3/T5 台账行。
+服务验证（2026-12-20 15:5x–16:04）：
+
+- `/api/settings` 回读 `screen_vr_min=2, screen_vr_max=3, screen_pos60_max=0.9,
+  screen_amt_pct_min=50, screen_ret60_max=20, screen_atr_pct_max=0, fmv_min=0,
+  turnover_min=0, turnover_max=100, screen_top_n=10, pos_full_pct=50, pos_light_pct=50`。
+- `/api/ledger` stats 含 `t1/t3/t5`；首次跑批自动回填 17 行（6 个 12-09/12-10/12-14 主榜信号 × T1/T3/T5，
+  其中 T3 共 6 行、均收益 -0.77%），无需再手动点“验真竞价”。
+- **Windows 跑批崩溃修复验证**：同进程线程模式第一次 `POST /api/run` 在 akshare 调 py_mini_racer(V8) 时
+  触发 `[FATAL:partition_address_space.cc] Check failed: !IsConfigurablePoolInitialized()`，整个 app 进程
+  被 abort（已保留 `data/stderr.log` 现场，`task_runs` 的 id=30 标记为 error/aborted）。改为
+  `run_paper_batch.py` 独立子进程后，`POST /api/run` 返回 200，子进程完整运行并 exit=0
+  （`task_runs` id=31：15:51:44→16:04:39，status=done，n=35），期间主服务 `/healthz` 一直 200；
+  `data/batch_stderr.log` 无 FATAL/异常；`/healthz` last_task=done。
+- 首轮全量补 K 线耗时约 11 分钟（放宽票池后 spot 00/60 约 2998 只，其中约 1900 只本地从未同步过完整日K）；
+  该轮同步后 `kline` 由 1076 只 → 3017 只（约 1237 万行；DB 621MB→约 1.46GB）。
+  **随后已将主榜票池冻结为 `v32_universe.txt` 的 1,073 只**（研究覆盖票池）：screener 只筛这 1,073 只中的约 1,055 只 00/60 非 ST 股票（dry-run 10 秒完成）；这样既保持 live 与回测同一票池，也避免每轮对未覆盖的 1,900+ 只小票做全量 K 线同步。已同步的额外历史数据留在库里不影响主策略（供其它模块/研究使用）。
+  - 说明：也曾尝试在扩展后的 3,017 只全库上重跑回测，但 `AuctionBacktester._load` 加载 + 全循环成本过高（8 分钟仍未完成加载），未纳入本报告结论；主结果严格基于 1,073 只研究票池。若未来要启用全市场池，需先完整重跑并重新评估（见 §7）。
+- 跑批后主榜：公式可买档 109 只，top10 候选 10 只，但 12-18 全市场成交额分位仅 **1.6%**（<50），
+  质量过滤后 **0 只**——符合报告 §25.4“市场量能一年底部时不开新仓”；`screen_picks` 最新仍为 12-17，
+  但 `auction.check_auction` 已只认 12-18（信号日）为空，不会误用 12-17 旧榜；`/api/auction` 返回 0 行。
+- `dataquality` 100/100；GET `/` 200；`/api/overview` 200（其中 `picks=10` 是旧 12-17 存量榜展示，
+  不进入竞价信号；本轮未改前端/overview 展示口径）。
+- **冻结票池后的第二次跑批**（16:12:22→16:15:56，`task_runs` id=32，status=done，n=36，exit=0）：
+  总耗时 **3 分 34 秒**（其中数据同步/情绪等约 68 秒、筛选 1055 只打分约 18 秒、余为 36 只分析），
+  远快于首轮 13 分钟；主服务全程 `/healthz` 200；`/api/ledger` 17 行（T1=6 / T3=6 / T5=5）；
+  `/api/auction` 0 行（无 12-18 新榜单，不用 12-17 旧榜）；`batch_stderr.log` 无 FATAL/异常；
+  当前 app PID 50124、watchdog PID 47080。
 
 ---
 
@@ -247,7 +272,8 @@ py_mini_racer V8 abort 整个服务）；跑批自动回填了 12-09~12-14 主�
 
 1. **过拟合风险**：S2 是在看过 2015–2026 全样本后选出的，相对基准的置换 p 值不显著（full 0.409、OOS 0.534）；`ret60` 平台宽但 `vr<=3` 上限属于同一样本内的风险过滤。真正的干净验证是未来 6–12 个月前瞻。
 2. **样本小且依赖 2020 后行情**：184 笔 OOS 84 笔；2022 年 7 笔、2024 年 14 笔、2026 年 18 笔；2015–2019 年化 5.65%（旧基准 -4.02%），不是全天候。
-3. **幸存者偏差/票池**：仅当前仍在库 00/60；无退市/ST/停牌可成交性模拟；放宽 fmv/turnover 后包含更多中小盘/高换手，实盘冲击成本可能高于回测。
+3. **幸存者偏差/票池**：研究票池为 1,073 只当前仍在库 00/60 股票（由 `v32_universe.txt` 冻结）；无退市/ST/停牌可成交性模拟；放宽 fmv/turnover 后包含更多中小盘/高换手，实盘冲击成本可能高于回测。新增/未覆盖股票暂不进入主策略；全市场扩展池的独立回测未完成。
+   该静态清单需要定期人工复核（如每年/每半年按“本地有≥260根日K的 00/60 非ST股票”重建并重新验证），否则会漏掉新上市优质标的、并保留已退市/长期停牌的代码（实盘 SQL/同步会自动跳过无数据票）。
 4. **成交假设**：T+1 开盘价买入；日K无法验证 9:25 真实竞价量与成交价；9:25 观察后同价成交有执行前视；T+3 收盘卖假设可成交；未计滑点/最低 5 元佣金/涨跌停无法成交。
 5. **温度代理 vs 实盘 7 项温度**：已统一使用 5 项代理；若后续希望用 7 项温度，需重建带 ext_json 情绪历史的回测，否则又会口径漂移。
 6. **后续建议**：

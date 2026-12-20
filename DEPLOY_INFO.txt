@@ -64,6 +64,9 @@ T+1 竞价沿用现行规则（open 在买区上半部 zone_pos>=0.5 且 gap>0�
 设置（DB + DEFAULT_SETTINGS）：screen_vr_min=2、screen_vr_max=3、screen_pos60_max=0.9、
 screen_amt_pct_min=50、screen_ret60_max=20、screen_atr_pct_max=0（关闭）、screen_top_n=10；
 fmv_min=0、turnover_min=0、turnover_max=100（票池对齐研究）；pos_full_pct=50、pos_light_pct=50。
+票池：v32_universe.txt 冻结为研究/回测验证过的 1,073 只 00/60 股票（screener 自动读取；缺失时回退全池）；
+首轮放宽后全量补K线曾把 kline 扩到 3017 只（DB 1.46GB），随后冻结票池避免每轮再同步未覆盖小票；
+全市场扩展池回测未完成，结论均基于 1,073 只研究票池。
 绩效（2015-01-05~2026-12-18，研究全池，净费；backtest_strategy.py 可复现）：
 - 逐笔 rank1：184 笔，胜率 55.4%（旧 51.5%）、均值 +1.805%（旧 +1.301%）、中位 +0.645%、盈亏比 1.91、PF 2.37（旧 1.76）、t=4.01；
   Train 100 笔 56.0%/+1.483%/PF2.13；OOS 84 笔 54.8%/+2.189%/PF2.66；2015–19 43 笔 +1.529%。

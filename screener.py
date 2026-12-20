@@ -10,6 +10,7 @@ v3.2（2026-12-20）主榜口径（与回测研究对齐）：
 这与旧版“先过滤再按 score 取 top10”不同：旧顺序在全候选池上只有 +0.51%/笔、PF1.25，
 新顺序复现研究基准并叠加风险过滤（见 research_opt/fullpool/REPORT.md 与 docs/OPT_20261220.md）。
 """
+import os
 from concurrent.futures import ThreadPoolExecutor
 
 import engine
@@ -17,6 +18,24 @@ import factors
 import quantdb as qdb
 
 EXCLUDE_KEYWORDS = ('ST', 'st', '退', '*ST', 'S')
+
+# v3.2：主榜票池冻结为研究/回测验证过的 1073 只 00/60 股票（随包发布 v32_universe.txt）。
+# 目的：1) 实盘与 2015–2026 S2 回测同一股票池；2) 避免每轮对 spot 里从未覆盖的 1900+ 只
+# 小市值/新上市/ST 边缘票做全量补 K 线（首轮曾耗时 11 分钟、DB 从 621MB 涨到 1.46GB）。
+# 清单缺失时回退为全池（兼容无该文件的环境）；新增标的需要先更新清单并重新验证。
+_V32_UNIVERSE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'v32_universe.txt')
+_V32_UNIVERSE = None
+
+
+def v32_universe():
+    global _V32_UNIVERSE
+    if _V32_UNIVERSE is None:
+        try:
+            with open(_V32_UNIVERSE_FILE, encoding='utf-8') as f:
+                _V32_UNIVERSE = {ln.strip() for ln in f if ln.strip()}
+        except Exception:
+            _V32_UNIVERSE = set()
+    return _V32_UNIVERSE
 
 
 def _sync_one(code):
@@ -98,8 +117,11 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
         (fmv_lo, fmv_hi, to_lo, to_hi, px_lo, px_hi)).fetchall()
     cand = [dict(r) for r in rows
             if not any(k in (r['name'] or '') for k in EXCLUDE_KEYWORDS)]
+    _uni = v32_universe()
+    if _uni:
+        cand = [c for c in cand if c['code'] in _uni]
     if progress:
-        progress(f'预筛候选 {len(cand)} 只，开始拉K线打分...')
+        progress(f'预筛候选 {len(cand)} 只（v3.2 票池 {len(_uni) if _uni else "全池"}），开始拉K线打分...')
     with ThreadPoolExecutor(max_workers=8) as ex:
         list(ex.map(_sync_one, [c['code'] for c in cand]))
     ytd_lim = float(cfg.get('screen_ytd_max') or 0)

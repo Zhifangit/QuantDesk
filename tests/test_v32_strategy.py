@@ -57,6 +57,12 @@ class TestV32Strategy(unittest.TestCase):
         for k in ('screen_vr_max', 'screen_ret60_max', 'screen_atr_pct_max'):
             self.assertIn(k, qdb.SETTING_SPEC)
 
+    def test_universe_file(self):
+        u = screener.v32_universe()
+        self.assertEqual(len(u), 1073)
+        self.assertIn('600776', u)
+        self.assertIn('000001', u)
+
     def test_ret60_and_preliminary_level(self):
         if self.con is None:
             self.skipTest('no DB')

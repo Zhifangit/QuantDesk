@@ -75,8 +75,21 @@ def _filters_pass(fr, amt_pct):
         return False
 
 
+def _load_universe():
+    """v3.2 主榜票池（与实盘 screener.v32_universe 同一份 v32_universe.txt）。"""
+    try:
+        p = os.path.join(ROOT, 'v32_universe.txt')
+        with open(p, encoding='utf-8') as f:
+            return {ln.strip() for ln in f if ln.strip()}
+    except Exception:
+        return set()
+
+
 def run_backtest(db, start='2015-01-01', end='2026-12-18'):
     bt = AuctionBacktester(db, start=start, end=end)
+    _uni = _load_universe()
+    if _uni:
+        bt.feat = {k: v for k, v in bt.feat.items() if k in _uni}
     # compute_features_frame 无 ret60：在加载好的特征帧上补（close/close.shift(60)-1）*100
     for code, ff in bt.feat.items():
         try:
