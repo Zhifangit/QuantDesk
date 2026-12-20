@@ -167,20 +167,8 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
         f['conf_bands'] = bj.get('conf_bands')
     fac = compute_factors(db, code, mode='intraday' if intraday else 'postmarket')
     f['score_raw'] = f['score']
-    # EPS 软加分：EPS>0 加 1 分，与 screener 同规则。
-    try:
-        _eps = qdb.get_eps(db, code)
-        if _eps is not None and _eps > 0:
-            # 加分后封顶 100
-            f['score_raw'] = min(100.0, (f.get('score_raw') or 0) + 1.0)
-            f['score'] = f['score_raw']
-            # v8：记录 EPS 软加分，保证 四维合计+EPS = score_raw（看板/复盘可对账）
-            f['eps_bonus'] = 1.0
-            if isinstance(f.get('score_detail'), dict):
-                f['score_detail']['eps_bonus'] = 1.0
-    except Exception:
-        pass
-    # 综合分基于 score_raw（含 EPS 软加分），与 screener 同口径。
+    # v3.2（2026-12-20）：移除 EPS +1 软加分。研究/回测的 score_raw = 四维合计（engine.quant_score），
+    # 与实盘同一分数口径；EPS 仍保留在 get_eps 供展示，不再参与门槛与排序。
     f['score_adj'] = round(min(100.0, max(0.0, f['score_raw'] + fac['score_adj'])), 1)
     f['factors'] = fac
     f['resonance'] = engine.resonance(f)          # 量价共振 2/3 明细（机器可算）
@@ -267,16 +255,19 @@ def score_and_level(db, code, name, category='stock', view=None, session='postma
     _temp_note = ''
     try:
         import market_temp as _mt
+        import market_regime as _mr
         _mtv = _mt.compute(db)
-        _t = _mtv.get('score')
-        if _t is not None:
-            f['market_temp'] = _t
-            # 盘中重筛/重估用盘中口径：temperature 是昨日收盘值，只做"不给满仓"，
-            # 不拿昨日冰点(<30)把今天已通过实时因子的轻仓票打成观望。
-            _lv2 = engine.apply_temp_cap(level, _t, intraday=intraday)
-            if _lv2 != level:
-                _temp_note = f'市场温度{_t:.0f}（{_mtv.get("level", "")}）：{level}\u2192{_lv2}'
-                level = _lv2
+        _live_t = _mtv.get('score')
+        if _live_t is not None:
+            f['market_temp'] = _live_t          # 仅展示（7 项、260 日滚动、含 ext_json 情绪）
+        # v3.2：档位闸门与回测共用 market_regime 历史代理（5 项、expanding 分位，逐日只用到当日）；
+        # 实盘 7 项温度与回测代理差异很大（12-18: 28.8 vs 49.8），若用 live 温度闸门会大量误杀。
+        _t, _ = _mr.proxy_for_date(db, f.get('date'))
+        f['market_temp_proxy'] = _t
+        _lv2 = engine.apply_temp_cap(level, _t, intraday=intraday)
+        if _lv2 != level:
+            _temp_note = f'市场温度代理{_t:.0f}：{level}\u2192{_lv2}'
+            level = _lv2
     except Exception:
         pass
     action = z['action']
@@ -604,7 +595,7 @@ def run_pipeline(session='postmarket', do_screen=True):
         dq, dq_score = data_quality_check(db)
         _log(f'数据体检: {dq_score}/100（{sum(1 for i in dq if i["level"]!="ok")} 项异常）')
         n_led = ledger_mod.check_day(db, qdb.latest_trade_date(db))
-        _log(f'台账核对: 新增 {n_led} 行（T+1/T+5 固定周期）')
+        _log(f'台账核对: 新增 {n_led} 行（T+1/T+3/T+5；主策略 T+3）')
         # v2.2 修：picks / superseded 必须挂在「数据日」而不是「日历今天」。
         # 跨零点跑盘后批时（例如 12-10 凌晨分析 12-09 数据），旧代码会把 picks 记到 12-10，
         # 与 conclusions 的 12-09 脱节，且 superseded 标记永远命中 0 行。
@@ -704,6 +695,39 @@ def run_pipeline(session='postmarket', do_screen=True):
 def _run_bg(session, do_screen):
     STATE['running'] = True
     STATE['started_at'] = datetime.datetime.now().isoformat(timespec='seconds')
+    # v3.2（Windows 安全跑批）：akshare 的 py_mini_racer(V8) 在服务进程工作线程里重复初始化会
+    # 触发 [FATAL:partition_address_space.cc] 直接 abort 整个 app.py。Windows 上改为独立子进程
+    # （主线程跑 run_pipeline），服务进程不倒；父进程用 watcher 线程同步 STATE['running']。
+    if sys.platform.startswith('win') and os.environ.get('QD_INPROCESS_BATCH') != '1':
+        try:
+            import subprocess
+            os.makedirs(os.path.join(BASE, 'data'), exist_ok=True)
+            out_p = os.path.join(BASE, 'data', 'batch_stdout.log')
+            err_p = os.path.join(BASE, 'data', 'batch_stderr.log')
+            cmd = [sys.executable, '-X', 'utf8', os.path.join(BASE, 'run_paper_batch.py'),
+                   session, '1' if do_screen else '0']
+            env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUTF8='1')
+            CREATE_NO_WINDOW = 0x08000000
+            fo = open(out_p, 'ab')
+            fe = open(err_p, 'ab')
+            proc = subprocess.Popen(cmd, cwd=BASE, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=fo, stderr=fe, creationflags=CREATE_NO_WINDOW)
+            fo.close()
+            fe.close()
+
+            def _watch():
+                rc = None
+                try:
+                    rc = proc.wait()
+                finally:
+                    _log(f'跑批子进程结束 exit={rc}')
+                    STATE['running'] = False
+                    STATE['started_at'] = None
+            threading.Thread(target=_watch, name='qd-batch-watch', daemon=True).start()
+            _log(f'跑批已启动子进程 pid={proc.pid} session={session} log=data/batch_stderr.log')
+            return
+        except Exception as e:
+            _log(f'子进程跑批启动失败，回退线程模式: {str(e)[:80]}')
     threading.Thread(target=run_pipeline, args=(session, do_screen), daemon=True).start()
 
 

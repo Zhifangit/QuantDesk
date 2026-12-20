@@ -1,0 +1,13 @@
+{
+ "research_all_rows": 357,
+ "research_days": 305,
+ "research_all_rows_in_strict_live": 263,
+ "research_all_rows_in_strict_live_pct": 73.7,
+ "research_rk1_n": 305,
+ "research_rk1_in_strict_live": 221,
+ "research_rk1_in_strict_live_pct": 72.5,
+ "snapshot_rows": 3193,
+ "strict_live_codes": 787,
+ "mv100_to_codes": 1015,
+ "all_codes": 2998
+}

@@ -109,23 +109,30 @@ DEFAULT_SETTINGS = {
     'screen_big_day_min': '5',  # 主榜：20日内须有单日≥5%大阳（12-11 恢复；未启动的票归蓄势池）
     # v3 优化（2026-12-20）：主榜信号质量过滤（回测：T+5 胜率46%→54%、盈亏比1.23→1.82、PF1.02→2.13）
     'screen_vr_min': '2',       # 信号日量比下限（≥2 倍；0=关闭）
+    'screen_vr_max': '3',       # v3.2：量比上限（≤3 剔除爆量/过热；0=关闭）；fullpool S2 主推
     'screen_pos60_max': '0.9',  # 60日位置上限（≤0.9 不追60日顶；1=关闭）
     'screen_amt_pct_min': '50', # 信号日成交额近250日分位下限%（≥50=近一年上半区；0=关闭）
+    'screen_ret60_max': '20',   # v3.2：60日涨幅上限%（≤20 避免追已加速上涨；0=关闭）
+    'screen_atr_pct_max': '0',  # v3.2：ATR20%上限（0=关闭；fullpool 备选 S4 可设 5，默认不启用）
     'tp_score_min': '62',       # 未启动池·趋势池：技术面分数门槛
     'tp_pos60_min': '0.85',     # 未启动池·趋势池：60日位置下限（高位慢牛）
-    'pos_full_pct': '100',      # 满仓档 = 单票全仓（只买这一支）
-    'pos_light_pct': '50',      # 轻仓档 = 单票半仓
+    # v3.2：主策略每日只买 1 只、每只 50% 资金（满仓/轻仓档同权；与 DB 实际值/研究一致；
+    # 仅作展示/建议仓位，不自动下单。闲置现金建议国债逆回购/货基，按 2% 年化计 treasury 收益）
+    'pos_full_pct': '50',       # 满仓档建议单票 50%
+    'pos_light_pct': '50',      # 轻仓档建议单票 50%
                                 # 与 RS/趋势因子方向冲突，默认放行，交给 overheat 与 LLM 软降级
     'holdings': '603893,603236,603667',
     'auction_open_lo': '2.0',
     'auction_open_hi': '7.0',
     'auction_vol_ratio': '1.0',
-    'turnover_min': '0.5',
-    'turnover_max': '20',
+    # v3.2：主榜票池与研究对齐——去掉换手率 0.5~20% 与流通市值≥100亿 的前置硬限制
+    # （研究票池为全部 00/60 主板；拆解显示 turnover 约束是实盘与回测差异主因）
+    'turnover_min': '0',
+    'turnover_max': '100',
     'reassess_vr_thr': '1.0',
     'price_min': '0',
     'price_max': '99999',
-    'fmv_min': '100',
+    'fmv_min': '0',
     'fmv_max': '99999',
     'sim_init_cash': '110000',
     'sim_cash_override': '0',   # >0=实盘同步现金基准（覆盖流水账）；0=用初始资金+历史买卖算
@@ -149,8 +156,11 @@ SETTING_SPEC = {
     'screen_ytd_max': ('float', 0, 100),
     'screen_big_day_min': ('float', 0, 20),
     'screen_vr_min': ('float', 0, 10),
+    'screen_vr_max': ('float', 0, 20),
     'screen_pos60_max': ('float', 0.1, 1.0),
     'screen_amt_pct_min': ('float', 0, 100),
+    'screen_ret60_max': ('float', 0, 500),
+    'screen_atr_pct_max': ('float', 0, 50),
     'tp_score_min': ('float', 0, 100),
     'tp_pos60_min': ('float', 0.5, 1.0),
     'pos_full_pct': ('float', 0, 100),
@@ -856,24 +866,25 @@ def latest_conclusions(db, only_current=True, engine_version=None):
 
 
 def mark_superseded(db, date, keep_codes, session='postmarket', source='screen'):
-    """把已不在榜单里的 screen 结论标记 superseded（不删数据，看板/决策不再引用）
+    """把指定日期已不在榜单里的 screen 结论标记 superseded（不删数据，看板/决策不再引用）
 
-    按代码维度标记（不限定 date）。date 参数保留仅为签名兼容。
+    v3.2 修复：按 `date=?` 限定，只改本次跑批信号日的行，绝不跨日期改历史结论。
     """
+    d = str(date)[:10]
     keep = [str(c) for c in (keep_codes or [])]
     ph = ','.join('?' * len(keep)) if keep else None
     if ph:
         cur = db.execute(
-            f"UPDATE conclusions SET superseded=1 WHERE session=? AND source=? "
+            f"UPDATE conclusions SET superseded=1 WHERE date=? AND session=? AND source=? "
             f"AND COALESCE(superseded,0)=0 AND code NOT IN ({ph})",
-            [session, source] + keep)
+            [d, session, source] + keep)
         db.execute(
-            f"UPDATE conclusions SET superseded=0 WHERE session=? AND source=? "
-            f"AND code IN ({ph})", [session, source] + keep)
+            f"UPDATE conclusions SET superseded=0 WHERE date=? AND session=? AND source=? "
+            f"AND code IN ({ph})", [d, session, source] + keep)
     else:
         cur = db.execute(
-            "UPDATE conclusions SET superseded=1 WHERE session=? AND source=? "
-            "AND COALESCE(superseded,0)=0", (session, source))
+            "UPDATE conclusions SET superseded=1 WHERE date=? AND session=? AND source=? "
+            "AND COALESCE(superseded,0)=0", (d, session, source))
     db.commit()
     return cur.rowcount
 

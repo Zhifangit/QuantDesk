@@ -1,0 +1,122 @@
+{
+ "U0_research_full": {
+  "universe": "U0_research_full",
+  "n_rows": 357,
+  "n_rules": 569,
+  "n_eligible": 400,
+  "reps": 2000,
+  "full": {
+   "obs_max_delta_pp": 1.683,
+   "winner": "ret60<=20 & pos250>=0.7",
+   "family": "combo",
+   "p_max": 0.0285,
+   "perm_mean_max": 1.165,
+   "perm_p95_max": 1.603
+  },
+  "train": {
+   "obs_max_delta_pp": 1.781,
+   "winner": "atr<=5 & pos250>=0.7",
+   "family": "combo",
+   "p_max": 0.276,
+   "perm_mean_max": 1.602,
+   "perm_p95_max": 2.293
+  },
+  "oos": {
+   "obs_max_delta_pp": 2.101,
+   "winner": "ret60<=20 & pos250>=0.7",
+   "family": "combo",
+   "p_max": 0.159,
+   "perm_mean_max": 1.691,
+   "perm_p95_max": 2.464
+  },
+  "1519": {
+   "obs_max_delta_pp": 2.589,
+   "winner": "atr_pct in [3,4]",
+   "family": "atr_pct",
+   "p_max": null,
+   "perm_mean_max": null,
+   "perm_p95_max": null
+  },
+  "train_winner": {
+   "name": "atr<=5 & pos250>=0.7",
+   "family": "combo",
+   "train_delta": 1.781,
+   "oos_delta": 0.756,
+   "n": 138,
+   "n_train": 67,
+   "n_oos": 71
+  },
+  "oos_winner": {
+   "name": "ret60<=20 & pos250>=0.7",
+   "family": "combo",
+   "oos_delta": 2.101,
+   "train_delta": 1.182,
+   "n": 103,
+   "n_train": 50,
+   "n_oos": 53
+  },
+  "n_eligible_train_pos": 252,
+  "n_eligible_both_pos": 105,
+  "n_eligible_all3_pos": 92
+ },
+ "U1_live_strict_current": {
+  "universe": "U1_live_strict_current",
+  "n_rows": 329,
+  "n_rules": 571,
+  "n_eligible": 382,
+  "reps": 1000,
+  "full": {
+   "obs_max_delta_pp": 1.255,
+   "winner": "atr<=5 & pos250>=0.7",
+   "family": "combo",
+   "p_max": 0.378,
+   "perm_mean_max": 1.205,
+   "perm_p95_max": 1.669
+  },
+  "train": {
+   "obs_max_delta_pp": 2.081,
+   "winner": "atr<=5 & pos250>=0.7",
+   "family": "combo",
+   "p_max": 0.138,
+   "perm_mean_max": 1.672,
+   "perm_p95_max": 2.407
+  },
+  "oos": {
+   "obs_max_delta_pp": 2.629,
+   "winner": "rsi6<=72",
+   "family": "rsi",
+   "p_max": 0.025,
+   "perm_mean_max": 1.744,
+   "perm_p95_max": 2.445
+  },
+  "1519": {
+   "obs_max_delta_pp": 3.168,
+   "winner": "hs_vol20 in [12,20]",
+   "family": "hs_vol20",
+   "p_max": null,
+   "perm_mean_max": null,
+   "perm_p95_max": null
+  },
+  "train_winner": {
+   "name": "atr<=5 & pos250>=0.7",
+   "family": "combo",
+   "train_delta": 2.081,
+   "oos_delta": 0.422,
+   "n": 118,
+   "n_train": 56,
+   "n_oos": 62
+  },
+  "oos_winner": {
+   "name": "rsi6<=72",
+   "family": "rsi",
+   "oos_delta": 2.629,
+   "train_delta": -1.032,
+   "n": 105,
+   "n_train": 56,
+   "n_oos": 49
+  },
+  "n_eligible_train_pos": 301,
+  "n_eligible_both_pos": 90,
+  "n_eligible_all3_pos": 70
+ }
+}

@@ -1,0 +1,1095 @@
+{
+ "task": "task-6 全候选池选股与实盘对齐研究",
+ "generated": "2026-12-20",
+ "data": "C:\\QuantDesk\\research_opt\\data\\candidates.csv.gz",
+ "scope_note": "数据库只读；未改生产代码；仅写 research_opt/fullpool。",
+ "final_primary_strategy": {
+  "name": "top10-buyable → 竞价确认 → 原三道过滤 + ret60<=20 & 2<=vol_ratio<=3 → 每日 pick 顺序第一只（rank1）；T+3 收盘卖",
+  "code_key": "S2_ret60<=20_vr<=3",
+  "steps_in_order": [
+   "1) T 日收盘后：对最终档位为可买档（满仓猛干/轻仓尝试）的全部候选，按 (满仓优先, score 降序, code 升序) 排序，取前 K=10（即 candidates.pick_rank<=10 / in_top10）。",
+   "2) T+1 竞价：仅当 auction_verdict ∈ {出手, 谨慎出手}（open 在买区上半部且 gap>0；沿用现状）才可买。",
+   "3) 三道既有过滤保持：vol_ratio>=2 且 pos_in_60d<=0.9 且 amt_pct>=50（amt_pct = emo_daily.amt 近250日历史分位，含当日，min_periods=60）。",
+   "4) 新增风险过滤：ret60<=20 且 vol_ratio<=3（ret60=(close_T/close_{T-60}-1)*100，仅用 T 日及以前；vol_ratio=volume_T/mean(volume_{T-5..T-1})，与 engine.compute_features 同口径）。",
+   "5) 同日有多只通过时只取 pick 顺序最靠前的一只（每日最多 1 只；组合模拟 50/50、5 槽、T+3、净费 0.127%、先买后卖）。"
+  ],
+  "formula": {
+   "ret60": "(close_T / close_{T-60} - 1) * 100 <= 20",
+   "vol_ratio_band": "2 <= vol_T / mean(vol_{T-5..T-1}) <= 3",
+   "pos_in_60d": "(close_T - lo60_T) / (hi60_T - lo60_T) <= 0.9（原三滤保持不变）",
+   "amt_pct": "emo_daily.amt 近250日（含T）历史分位 >= 50（原三滤保持不变）",
+   "data_dependencies": "engine.compute_features 已返回 ret60 / vol_ratio / pos_in_60d / atr_pct；amt_pct 来自 emo_daily.amt；无需新增数据源。"
+  },
+  "settings_recommended": {
+   "screen_top_n": 10,
+   "screen_vr_min": 2.0,
+   "screen_vr_max": 3.0,
+   "screen_pos60_max": 0.9,
+   "screen_amt_pct_min": 50.0,
+   "screen_ret60_max": 20.0,
+   "screen_atr_pct_max": 0.0,
+   "fmv_min": 0.0,
+   "fmv_max": 99999.0,
+   "turnover_min": 0.0,
+   "turnover_max": 100.0,
+   "price_min": 0.0,
+   "price_max": 99999.0,
+   "keep_abs_spot_pct_lt": 9.75,
+   "keep_name_ST_exclusions": true,
+   "note": "2026-12-20 工作区 screener.py 已被其他代理/lead 更新为 v3.2（topN 可买档→过滤）；当时 quantdb.DEFAULT_SETTINGS 默认是 vr_max=4, atr_max=5, ret60=20, fmv_min=0, turnover 0–100。本报告建议将 screen_vr_max 4→3、screen_atr_pct_max 5→0（或保留5作为后备 S4c）；其余已对齐。本代理未修改任何生产文件。"
+  },
+  "metrics_research_full_rk1": {
+   "trade": {
+    "full": {
+     "n": 184,
+     "win": 55.4,
+     "mean": 1.805,
+     "median": 0.645,
+     "avgwin": 5.628,
+     "avgloss": -2.95,
+     "pl": 1.91,
+     "pf": 2.37,
+     "t": 4.01
+    },
+    "train_2015_2021": {
+     "n": 100,
+     "win": 56.0,
+     "mean": 1.483,
+     "median": 0.688,
+     "avgwin": 4.993,
+     "avgloss": -2.985,
+     "pl": 1.67,
+     "pf": 2.13,
+     "t": 2.74
+    },
+    "oos_2022_2026": {
+     "n": 84,
+     "win": 54.8,
+     "mean": 2.189,
+     "median": 0.61,
+     "avgwin": 6.4,
+     "avgloss": -2.91,
+     "pl": 2.2,
+     "pf": 2.66,
+     "t": 2.93
+    },
+    "2015_2019": {
+     "n": 43,
+     "win": 58.1,
+     "mean": 1.529,
+     "median": 0.839,
+     "avgwin": 4.745,
+     "avgloss": -2.938,
+     "pl": 1.62,
+     "pf": 2.24,
+     "t": 2.12
+    },
+    "2020_2026": {
+     "n": 141,
+     "win": 54.6,
+     "mean": 1.889,
+     "median": 0.427,
+     "avgwin": 5.914,
+     "avgloss": -2.953,
+     "pl": 2.0,
+     "pf": 2.41,
+     "t": 3.46
+    },
+    "2024_2026": {
+     "n": 61,
+     "win": 54.1,
+     "mean": 2.248,
+     "median": 0.427,
+     "avgwin": 6.704,
+     "avgloss": -3.004,
+     "pl": 2.23,
+     "pf": 2.63,
+     "t": 2.43
+    }
+   },
+   "portfolio": {
+    "full": {
+     "final": 436.7,
+     "cagr": 13.63,
+     "mdd": -9.17,
+     "sharpe": 2.01,
+     "calmar": 1.49,
+     "n": 182
+    },
+    "train_2015_2021": {
+     "final": 187.2,
+     "cagr": 9.71,
+     "mdd": -9.17,
+     "sharpe": 1.74,
+     "calmar": 1.06,
+     "n": 99
+    },
+    "oos_2022_2026": {
+     "final": 233.2,
+     "cagr": 19.43,
+     "mdd": -7.05,
+     "sharpe": 2.35,
+     "calmar": 2.75,
+     "n": 83
+    },
+    "2015_2019": {
+     "final": 130.4,
+     "cagr": 5.65,
+     "mdd": -9.17,
+     "sharpe": 1.55,
+     "calmar": 0.62,
+     "n": 42
+    },
+    "2020_2026": {
+     "final": 335.5,
+     "cagr": 19.81,
+     "mdd": -8.35,
+     "sharpe": 2.33,
+     "calmar": 2.37,
+     "n": 140
+    },
+    "2024_2026": {
+     "final": 184.9,
+     "cagr": 24.07,
+     "mdd": -7.05,
+     "sharpe": 2.5,
+     "calmar": 3.41,
+     "n": 60
+    }
+   }
+  },
+  "metrics_live_strict_rk1": {
+   "trade": {
+    "full": {
+     "n": 165,
+     "win": 52.1,
+     "mean": 1.5,
+     "median": 0.172,
+     "avgwin": 5.853,
+     "avgloss": -3.238,
+     "pl": 1.81,
+     "pf": 1.97,
+     "t": 2.97
+    },
+    "train_2015_2021": {
+     "n": 93,
+     "win": 49.5,
+     "mean": 0.992,
+     "median": -0.127,
+     "avgwin": 5.302,
+     "avgloss": -3.226,
+     "pl": 1.64,
+     "pf": 1.61,
+     "t": 1.67
+    },
+    "oos_2022_2026": {
+     "n": 72,
+     "win": 55.6,
+     "mean": 2.156,
+     "median": 0.499,
+     "avgwin": 6.486,
+     "avgloss": -3.256,
+     "pl": 1.99,
+     "pf": 2.49,
+     "t": 2.5
+    },
+    "2015_2019": {
+     "n": 42,
+     "win": 52.4,
+     "mean": 0.957,
+     "median": 0.487,
+     "avgwin": 5.172,
+     "avgloss": -3.678,
+     "pl": 1.41,
+     "pf": 1.55,
+     "t": 1.14
+    },
+    "2020_2026": {
+     "n": 123,
+     "win": 52.0,
+     "mean": 1.685,
+     "median": 0.147,
+     "avgwin": 6.087,
+     "avgloss": -3.089,
+     "pl": 1.97,
+     "pf": 2.14,
+     "t": 2.75
+    },
+    "2024_2026": {
+     "n": 52,
+     "win": 57.7,
+     "mean": 2.282,
+     "median": 0.499,
+     "avgwin": 6.489,
+     "avgloss": -3.454,
+     "pl": 1.88,
+     "pf": 2.56,
+     "t": 2.14
+    }
+   },
+   "portfolio": {
+    "full": {
+     "final": 317.5,
+     "cagr": 10.53,
+     "mdd": -9.82,
+     "sharpe": 1.61,
+     "calmar": 1.07,
+     "n": 163
+    },
+    "train_2015_2021": {
+     "final": 160.2,
+     "cagr": 7.21,
+     "mdd": -9.82,
+     "sharpe": 1.29,
+     "calmar": 0.73,
+     "n": 92
+    },
+    "oos_2022_2026": {
+     "final": 198.2,
+     "cagr": 15.42,
+     "mdd": -8.12,
+     "sharpe": 1.98,
+     "calmar": 1.9,
+     "n": 71
+    },
+    "2015_2019": {
+     "final": 126.1,
+     "cagr": 4.9,
+     "mdd": -8.82,
+     "sharpe": 1.18,
+     "calmar": 0.56,
+     "n": 42
+    },
+    "2020_2026": {
+     "final": 251.9,
+     "cagr": 14.79,
+     "mdd": -9.82,
+     "sharpe": 1.86,
+     "calmar": 1.51,
+     "n": 121
+    },
+    "2024_2026": {
+     "final": 166.9,
+     "cagr": 19.71,
+     "mdd": -8.12,
+     "sharpe": 2.18,
+     "calmar": 2.43,
+     "n": 51
+    }
+   }
+  },
+  "metrics_research_full_all_signals": {
+   "trade_full": {
+    "n": 210,
+    "win": 54.3,
+    "mean": 1.665,
+    "median": 0.607,
+    "avgwin": 5.588,
+    "avgloss": -2.993,
+    "pl": 1.87,
+    "pf": 2.22,
+    "t": 4.03
+   },
+   "portfolio": {
+    "full": {
+     "final": 485.6,
+     "cagr": 14.68,
+     "mdd": -9.27,
+     "sharpe": 2.04,
+     "calmar": 1.58,
+     "n": 192
+    },
+    "train_2015_2021": {
+     "final": 207.6,
+     "cagr": 11.4,
+     "mdd": -9.27,
+     "sharpe": 1.81,
+     "calmar": 1.23,
+     "n": 106
+    },
+    "oos_2022_2026": {
+     "final": 233.9,
+     "cagr": 19.5,
+     "mdd": -7.77,
+     "sharpe": 2.33,
+     "calmar": 2.51,
+     "n": 86
+    },
+    "2015_2019": {
+     "final": 138.2,
+     "cagr": 6.92,
+     "mdd": -9.17,
+     "sharpe": 1.62,
+     "calmar": 0.76,
+     "n": 47
+    },
+    "2020_2026": {
+     "final": 352.1,
+     "cagr": 20.67,
+     "mdd": -9.27,
+     "sharpe": 2.33,
+     "calmar": 2.23,
+     "n": 145
+    },
+    "2024_2026": {
+     "final": 177.0,
+     "cagr": 22.19,
+     "mdd": -7.77,
+     "sharpe": 2.36,
+     "calmar": 2.86,
+     "n": 61
+    }
+   }
+  },
+  "metrics_live_strict_all_signals": {
+   "trade_full": {
+    "n": 191,
+    "win": 51.3,
+    "mean": 1.378,
+    "median": 0.147,
+    "avgwin": 5.743,
+    "avgloss": -3.222,
+    "pl": 1.78,
+    "pf": 1.88,
+    "t": 3.04
+   },
+   "portfolio": {
+    "full": {
+     "final": 332.2,
+     "cagr": 10.97,
+     "mdd": -10.72,
+     "sharpe": 1.62,
+     "calmar": 1.02,
+     "n": 176
+    },
+    "train_2015_2021": {
+     "final": 170.7,
+     "cagr": 8.22,
+     "mdd": -10.72,
+     "sharpe": 1.38,
+     "calmar": 0.77,
+     "n": 97
+    },
+    "oos_2022_2026": {
+     "final": 194.6,
+     "cagr": 14.98,
+     "mdd": -8.11,
+     "sharpe": 1.92,
+     "calmar": 1.85,
+     "n": 79
+    },
+    "2015_2019": {
+     "final": 128.0,
+     "cagr": 5.23,
+     "mdd": -8.82,
+     "sharpe": 1.23,
+     "calmar": 0.59,
+     "n": 44
+    },
+    "2020_2026": {
+     "final": 259.6,
+     "cagr": 15.31,
+     "mdd": -10.72,
+     "sharpe": 1.87,
+     "calmar": 1.43,
+     "n": 132
+    },
+    "2024_2026": {
+     "final": 158.7,
+     "cagr": 17.6,
+     "mdd": -8.11,
+     "sharpe": 2.0,
+     "calmar": 2.17,
+     "n": 56
+    }
+   }
+  },
+  "benchmark_research_full_rk1": {
+   "trade": {
+    "full": {
+     "n": 305,
+     "win": 51.5,
+     "mean": 1.301,
+     "median": 0.149,
+     "avgwin": 5.87,
+     "avgloss": -3.546,
+     "pl": 1.66,
+     "pf": 1.76,
+     "t": 3.18
+    },
+    "train_2015_2021": {
+     "n": 162,
+     "win": 51.9,
+     "mean": 1.02,
+     "median": 0.198,
+     "avgwin": 5.636,
+     "avgloss": -3.952,
+     "pl": 1.43,
+     "pf": 1.54,
+     "t": 1.76
+    },
+    "oos_2022_2026": {
+     "n": 143,
+     "win": 51.0,
+     "mean": 1.619,
+     "median": 0.147,
+     "avgwin": 6.138,
+     "avgloss": -3.094,
+     "pl": 1.98,
+     "pf": 2.07,
+     "t": 2.82
+    },
+    "2015_2019": {
+     "n": 76,
+     "win": 52.6,
+     "mean": -0.183,
+     "median": 0.369,
+     "avgwin": 4.293,
+     "avgloss": -5.156,
+     "pl": 0.83,
+     "pf": 0.93,
+     "t": -0.24
+    },
+    "2020_2026": {
+     "n": 229,
+     "win": 51.1,
+     "mean": 1.793,
+     "median": 0.073,
+     "avgwin": 6.408,
+     "avgloss": -3.028,
+     "pl": 2.12,
+     "pf": 2.21,
+     "t": 3.73
+    },
+    "2024_2026": {
+     "n": 95,
+     "win": 51.6,
+     "mean": 1.688,
+     "median": 0.147,
+     "avgwin": 6.297,
+     "avgloss": -3.222,
+     "pl": 1.95,
+     "pf": 2.08,
+     "t": 2.34
+    }
+   },
+   "portfolio": {
+    "full": {
+     "final": 416.8,
+     "cagr": 13.17,
+     "mdd": -29.12,
+     "sharpe": 1.39,
+     "calmar": 0.45,
+     "n": 297
+    },
+    "train_2015_2021": {
+     "final": 175.5,
+     "cagr": 8.67,
+     "mdd": -29.12,
+     "sharpe": 0.95,
+     "calmar": 0.3,
+     "n": 156
+    },
+    "oos_2022_2026": {
+     "final": 237.5,
+     "cagr": 19.88,
+     "mdd": -10.94,
+     "sharpe": 2.02,
+     "calmar": 1.82,
+     "n": 141
+    },
+    "2015_2019": {
+     "final": 82.0,
+     "cagr": -4.02,
+     "mdd": -29.12,
+     "sharpe": -0.58,
+     "calmar": -0.14,
+     "n": 74
+    },
+    "2020_2026": {
+     "final": 509.3,
+     "cagr": 27.51,
+     "mdd": -10.94,
+     "sharpe": 2.35,
+     "calmar": 2.51,
+     "n": 223
+    },
+    "2024_2026": {
+     "final": 184.2,
+     "cagr": 23.92,
+     "mdd": -10.41,
+     "sharpe": 2.08,
+     "calmar": 2.3,
+     "n": 93
+    }
+   }
+  },
+  "benchmark_live_strict_rk1": {
+   "trade": {
+    "full": {
+     "n": 277,
+     "win": 46.9,
+     "mean": 0.908,
+     "median": -0.308,
+     "avgwin": 6.202,
+     "avgloss": -3.773,
+     "pl": 1.64,
+     "pf": 1.45,
+     "t": 2.02
+    },
+    "train_2015_2021": {
+     "n": 150,
+     "win": 47.3,
+     "mean": 0.6,
+     "median": -0.205,
+     "avgwin": 5.866,
+     "avgloss": -4.132,
+     "pl": 1.42,
+     "pf": 1.28,
+     "t": 0.96
+    },
+    "oos_2022_2026": {
+     "n": 127,
+     "win": 46.5,
+     "mean": 1.272,
+     "median": -0.413,
+     "avgwin": 6.606,
+     "avgloss": -3.356,
+     "pl": 1.97,
+     "pf": 1.71,
+     "t": 1.96
+    },
+    "2015_2019": {
+     "n": 70,
+     "win": 48.6,
+     "mean": -0.651,
+     "median": -0.127,
+     "avgwin": 4.485,
+     "avgloss": -5.503,
+     "pl": 0.82,
+     "pf": 0.77,
+     "t": -0.79
+    },
+    "2020_2026": {
+     "n": 207,
+     "win": 46.4,
+     "mean": 1.435,
+     "median": -0.329,
+     "avgwin": 6.809,
+     "avgloss": -3.212,
+     "pl": 2.12,
+     "pf": 1.83,
+     "t": 2.7
+    },
+    "2024_2026": {
+     "n": 84,
+     "win": 48.8,
+     "mean": 1.381,
+     "median": -0.156,
+     "avgwin": 6.684,
+     "avgloss": -3.675,
+     "pl": 1.82,
+     "pf": 1.73,
+     "t": 1.67
+    }
+   },
+   "portfolio": {
+    "full": {
+     "final": 244.6,
+     "cagr": 8.06,
+     "mdd": -28.9,
+     "sharpe": 0.88,
+     "calmar": 0.28,
+     "n": 273
+    },
+    "train_2015_2021": {
+     "final": 137.5,
+     "cagr": 4.82,
+     "mdd": -28.9,
+     "sharpe": 0.55,
+     "calmar": 0.17,
+     "n": 147
+    },
+    "oos_2022_2026": {
+     "final": 177.9,
+     "cagr": 12.83,
+     "mdd": -15.34,
+     "sharpe": 1.33,
+     "calmar": 0.84,
+     "n": 126
+    },
+    "2015_2019": {
+     "final": 79.9,
+     "cagr": -4.54,
+     "mdd": -28.9,
+     "sharpe": -0.63,
+     "calmar": -0.16,
+     "n": 70
+    },
+    "2020_2026": {
+     "final": 306.3,
+     "cagr": 18.19,
+     "mdd": -16.5,
+     "sharpe": 1.62,
+     "calmar": 1.1,
+     "n": 203
+    },
+    "2024_2026": {
+     "final": 164.5,
+     "cagr": 19.08,
+     "mdd": -15.34,
+     "sharpe": 1.67,
+     "calmar": 1.24,
+     "n": 83
+    }
+   }
+  }
+ },
+ "backup_larger_sample_triple": {
+  "code_key": "S4_ret60<=20_atr<=5_vr<=4",
+  "definition": "top10-buyable → 竞价确认 → 原三滤 + ret60<=20 & atr_pct<=5 & vol_ratio<=4 → 每日 rank1；T+3",
+  "note": "lead 初筛/当前工作区 v3.2 默认；样本更大(216 vs184)，研究全池组合 CAGR/Sharpe 更高(15.33/2.16)，但 live 严格池均值/PF/Sharpe 低于 S2(1.267/1.81/1.49 vs 1.500/1.97/1.61)，且 atr<=5 阈值局部尖峰（见敏感性）。可接受的后备，不是首选。",
+  "metrics_research_full_rk1": {
+   "trade": {
+    "full": {
+     "n": 216,
+     "win": 55.1,
+     "mean": 1.768,
+     "median": 0.645,
+     "avgwin": 5.486,
+     "avgloss": -2.793,
+     "pl": 1.96,
+     "pf": 2.41,
+     "t": 4.43
+    },
+    "train_2015_2021": {
+     "n": 118,
+     "win": 55.1,
+     "mean": 1.428,
+     "median": 0.688,
+     "avgwin": 5.091,
+     "avgloss": -3.063,
+     "pl": 1.66,
+     "pf": 2.04,
+     "t": 2.79
+    },
+    "oos_2022_2026": {
+     "n": 98,
+     "win": 55.1,
+     "mean": 2.177,
+     "median": 0.61,
+     "avgwin": 5.962,
+     "avgloss": -2.468,
+     "pl": 2.42,
+     "pf": 2.96,
+     "t": 3.47
+    },
+    "2015_2019": {
+     "n": 54,
+     "win": 55.6,
+     "mean": 1.086,
+     "median": 0.794,
+     "avgwin": 4.603,
+     "avgloss": -3.312,
+     "pl": 1.39,
+     "pf": 1.74,
+     "t": 1.66
+    },
+    "2020_2026": {
+     "n": 162,
+     "win": 54.9,
+     "mean": 1.996,
+     "median": 0.499,
+     "avgwin": 5.783,
+     "avgloss": -2.623,
+     "pl": 2.21,
+     "pf": 2.69,
+     "t": 4.11
+    },
+    "2024_2026": {
+     "n": 67,
+     "win": 58.2,
+     "mean": 2.551,
+     "median": 0.956,
+     "avgwin": 6.116,
+     "avgloss": -2.415,
+     "pl": 2.53,
+     "pf": 3.53,
+     "t": 3.21
+    }
+   },
+   "portfolio": {
+    "full": {
+     "final": 518.3,
+     "cagr": 15.33,
+     "mdd": -10.96,
+     "sharpe": 2.16,
+     "calmar": 1.4,
+     "n": 212
+    },
+    "train_2015_2021": {
+     "final": 205.1,
+     "cagr": 11.2,
+     "mdd": -10.96,
+     "sharpe": 1.79,
+     "calmar": 1.02,
+     "n": 116
+    },
+    "oos_2022_2026": {
+     "final": 252.8,
+     "cagr": 21.46,
+     "mdd": -6.23,
+     "sharpe": 2.61,
+     "calmar": 3.45,
+     "n": 96
+    },
+    "2015_2019": {
+     "final": 125.5,
+     "cagr": 4.8,
+     "mdd": -10.96,
+     "sharpe": 1.16,
+     "calmar": 0.44,
+     "n": 53
+    },
+    "2020_2026": {
+     "final": 414.1,
+     "cagr": 23.63,
+     "mdd": -7.53,
+     "sharpe": 2.67,
+     "calmar": 3.14,
+     "n": 159
+    },
+    "2024_2026": {
+     "final": 204.7,
+     "cagr": 28.6,
+     "mdd": -6.23,
+     "sharpe": 2.99,
+     "calmar": 4.59,
+     "n": 65
+    }
+   }
+  },
+  "metrics_live_strict_rk1": {
+   "trade": {
+    "full": {
+     "n": 193,
+     "win": 50.3,
+     "mean": 1.267,
+     "median": 0.017,
+     "avgwin": 5.623,
+     "avgloss": -3.134,
+     "pl": 1.79,
+     "pf": 1.81,
+     "t": 2.82
+    },
+    "train_2015_2021": {
+     "n": 107,
+     "win": 50.5,
+     "mean": 0.933,
+     "median": 0.017,
+     "avgwin": 5.15,
+     "avgloss": -3.362,
+     "pl": 1.53,
+     "pf": 1.56,
+     "t": 1.66
+    },
+    "oos_2022_2026": {
+     "n": 86,
+     "win": 50.0,
+     "mean": 1.682,
+     "median": 0.025,
+     "avgwin": 6.216,
+     "avgloss": -2.852,
+     "pl": 2.18,
+     "pf": 2.18,
+     "t": 2.31
+    },
+    "2015_2019": {
+     "n": 50,
+     "win": 54.0,
+     "mean": 0.789,
+     "median": 0.794,
+     "avgwin": 4.935,
+     "avgloss": -4.077,
+     "pl": 1.21,
+     "pf": 1.42,
+     "t": 1.02
+    },
+    "2020_2026": {
+     "n": 143,
+     "win": 49.0,
+     "mean": 1.434,
+     "median": -0.127,
+     "avgwin": 5.888,
+     "avgloss": -2.837,
+     "pl": 2.08,
+     "pf": 1.99,
+     "t": 2.63
+    },
+    "2024_2026": {
+     "n": 58,
+     "win": 56.9,
+     "mean": 2.079,
+     "median": 0.308,
+     "avgwin": 6.042,
+     "avgloss": -3.152,
+     "pl": 1.92,
+     "pf": 2.53,
+     "t": 2.2
+    }
+   },
+   "portfolio": {
+    "full": {
+     "final": 311.1,
+     "cagr": 10.34,
+     "mdd": -10.84,
+     "sharpe": 1.49,
+     "calmar": 0.95,
+     "n": 190
+    },
+    "train_2015_2021": {
+     "final": 164.8,
+     "cagr": 7.66,
+     "mdd": -10.84,
+     "sharpe": 1.26,
+     "calmar": 0.71,
+     "n": 105
+    },
+    "oos_2022_2026": {
+     "final": 188.8,
+     "cagr": 14.26,
+     "mdd": -7.45,
+     "sharpe": 1.77,
+     "calmar": 1.91,
+     "n": 85
+    },
+    "2015_2019": {
+     "final": 125.2,
+     "cagr": 4.76,
+     "mdd": -10.62,
+     "sharpe": 1.05,
+     "calmar": 0.45,
+     "n": 50
+    },
+    "2020_2026": {
+     "final": 248.5,
+     "cagr": 14.56,
+     "mdd": -9.82,
+     "sharpe": 1.75,
+     "calmar": 1.48,
+     "n": 140
+    },
+    "2024_2026": {
+     "final": 169.3,
+     "cagr": 20.3,
+     "mdd": -7.45,
+     "sharpe": 2.17,
+     "calmar": 2.72,
+     "n": 57
+    }
+   }
+  }
+ },
+ "backup_if_keep_atr": {
+  "code_key": "S4c_ret60<=20_atr<=5_vr<=3",
+  "note": "三条件版中最佳：n178/OOS80，研究均值1.941 PF2.63，live严格池1.534 PF2.04；但 atr 阈值仍尖峰，且样本小于 S2。"
+ },
+ "aggressive_observation_only": {
+  "code_key": "S7_ret60<=20_pos250>=0.7",
+  "definition": "在 S1(ret60<=20) 基础上加 pos_in_250d>=0.7；其余同上。",
+  "metrics_research_full_rk1": {
+   "trade": {
+    "n": 103,
+    "win": 61.2,
+    "mean": 2.983,
+    "median": 1.587,
+    "avgwin": 6.717,
+    "avgloss": -2.898,
+    "pl": 2.32,
+    "pf": 3.65,
+    "t": 4.22
+   },
+   "portfolio": {
+    "final": 427.9,
+    "cagr": 13.43,
+    "mdd": -8.02,
+    "sharpe": 2.13,
+    "calmar": 1.67,
+    "n": 101
+   }
+  },
+  "metrics_live_strict_rk1": {
+   "trade": {
+    "n": 89,
+    "win": 58.4,
+    "mean": 2.662,
+    "median": 0.922,
+    "avgwin": 6.899,
+    "avgloss": -3.293,
+    "pl": 2.1,
+    "pf": 2.94,
+    "t": 3.25
+   },
+   "portfolio": {
+    "final": 293.8,
+    "cagr": 9.79,
+    "mdd": -13.8,
+    "sharpe": 1.61,
+    "calmar": 0.71,
+    "n": 88
+   }
+  },
+  "warning": "n=103 (OOS53, 2015–19仅20笔), live严格池 n=89；bootstrap全样本p≈0.034但OOS p≈0.057、train p≈0.31；2015–19均值仅+0.518、2015–19组合CAGR仅1.0%；仅观察，不默认启用。"
+ },
+ "multiple_testing_bootstrap": {
+  "research_S2_vs_base_full": {
+   "delta_pp": 0.504,
+   "boot_lo": -0.696,
+   "boot_hi": 1.688,
+   "perm_p_two": 0.409
+  },
+  "research_S2_vs_base_oos": {
+   "delta_pp": 0.569,
+   "boot_lo": -1.21,
+   "boot_hi": 2.412,
+   "perm_p_two": 0.534
+  },
+  "maxstat_research": {
+   "universe": "U0_research_full",
+   "n_rows": 357,
+   "n_rules": 569,
+   "n_eligible": 400,
+   "reps": 2000,
+   "full": {
+    "obs_max_delta_pp": 1.683,
+    "winner": "ret60<=20 & pos250>=0.7",
+    "family": "combo",
+    "p_max": 0.0285,
+    "perm_mean_max": 1.165,
+    "perm_p95_max": 1.603
+   },
+   "train": {
+    "obs_max_delta_pp": 1.781,
+    "winner": "atr<=5 & pos250>=0.7",
+    "family": "combo",
+    "p_max": 0.276,
+    "perm_mean_max": 1.602,
+    "perm_p95_max": 2.293
+   },
+   "oos": {
+    "obs_max_delta_pp": 2.101,
+    "winner": "ret60<=20 & pos250>=0.7",
+    "family": "combo",
+    "p_max": 0.159,
+    "perm_mean_max": 1.691,
+    "perm_p95_max": 2.464
+   },
+   "1519": {
+    "obs_max_delta_pp": 2.589,
+    "winner": "atr_pct in [3,4]",
+    "family": "atr_pct",
+    "p_max": null,
+    "perm_mean_max": null,
+    "perm_p95_max": null
+   },
+   "train_winner": {
+    "name": "atr<=5 & pos250>=0.7",
+    "family": "combo",
+    "train_delta": 1.781,
+    "oos_delta": 0.756,
+    "n": 138,
+    "n_train": 67,
+    "n_oos": 71
+   },
+   "oos_winner": {
+    "name": "ret60<=20 & pos250>=0.7",
+    "family": "combo",
+    "oos_delta": 2.101,
+    "train_delta": 1.182,
+    "n": 103,
+    "n_train": 50,
+    "n_oos": 53
+   },
+   "n_eligible_train_pos": 252,
+   "n_eligible_both_pos": 105,
+   "n_eligible_all3_pos": 92
+  },
+  "maxstat_live_strict": {
+   "universe": "U1_live_strict_current",
+   "n_rows": 329,
+   "n_rules": 571,
+   "n_eligible": 382,
+   "reps": 1000,
+   "full": {
+    "obs_max_delta_pp": 1.255,
+    "winner": "atr<=5 & pos250>=0.7",
+    "family": "combo",
+    "p_max": 0.378,
+    "perm_mean_max": 1.205,
+    "perm_p95_max": 1.669
+   },
+   "train": {
+    "obs_max_delta_pp": 2.081,
+    "winner": "atr<=5 & pos250>=0.7",
+    "family": "combo",
+    "p_max": 0.138,
+    "perm_mean_max": 1.672,
+    "perm_p95_max": 2.407
+   },
+   "oos": {
+    "obs_max_delta_pp": 2.629,
+    "winner": "rsi6<=72",
+    "family": "rsi",
+    "p_max": 0.025,
+    "perm_mean_max": 1.744,
+    "perm_p95_max": 2.445
+   },
+   "1519": {
+    "obs_max_delta_pp": 3.168,
+    "winner": "hs_vol20 in [12,20]",
+    "family": "hs_vol20",
+    "p_max": null,
+    "perm_mean_max": null,
+    "perm_p95_max": null
+   },
+   "train_winner": {
+    "name": "atr<=5 & pos250>=0.7",
+    "family": "combo",
+    "train_delta": 2.081,
+    "oos_delta": 0.422,
+    "n": 118,
+    "n_train": 56,
+    "n_oos": 62
+   },
+   "oos_winner": {
+    "name": "rsi6<=72",
+    "family": "rsi",
+    "oos_delta": 2.629,
+    "train_delta": -1.032,
+    "n": 105,
+    "n_train": 56,
+    "n_oos": 49
+   },
+   "n_eligible_train_pos": 301,
+   "n_eligible_both_pos": 90,
+   "n_eligible_all3_pos": 70
+  }
+ },
+ "universe_lookahead_warning": "live 池用 2026-12 当前 spot/ext_quote 快照过滤 2015–2026 历史（当前 float_mv/turnover/price/pct/名称），是 lookahead 近似，不能作为干净回测；仅用于诊断 universe 规则会挡掉哪些历史信号。研究全池 U0 才是主回测口径。",
+ "tests_count": {
+  "risk_rules_total": 593,
+  "risk_rules_nonempty_research": 569,
+  "risk_rules_eligible_research": 400,
+  "risk_rules_nonempty_live_strict": 571,
+  "K_grid": "K=1..30 (15 values) + all-signal; live strict K=5,6,8,10,12,15",
+  "alt_order_keys": 30,
+  "level_variants": 8,
+  "auction_relax_variants": 9
+ },
+ "expected_real_range": {
+  "research_full_rk1_history": "CAGR 13.6% / MDD -9.2% / Sharpe 2.01（历史回溯，净费0.127%，50/50、5槽、T+3，平均暴露仅约15%）",
+  "live_strict_rk1_history": "CAGR 10.5% / MDD -9.8% / Sharpe 1.61（若 universe 设置不放宽）",
+  "after_universe_relax": "U2/U3 口径下 CAGR 13.3–13.6%（=研究口径附近）",
+  "forward_expectation": "不承诺 OOS(2022–2026) 的 19–20% 年化会重现；建议以 8–13% 年化、-15%~-20% 回撤作为保守预算，并把 6–12 个月前瞻观察/小仓试点作为上线前置条件。"
+ }
+}

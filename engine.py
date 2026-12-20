@@ -115,6 +115,9 @@ def compute_features(kline, min_bars=MIN_BARS):
     else:
         vol_ratio_prev = 1.0
     chg20 = ((close / _f(df['close'].iloc[-21], close) - 1) * 100) if len(df) > 21 else 0.0
+    # v3.2（2026-12-20）：60 日涨幅（T 日收盘 / 60 个交易日前收盘 - 1）；样本不足 61 根返回 None
+    _c60 = _f(df['close'].iloc[-61], 0.0) if len(df) > 60 else 0.0
+    ret60 = round((close / _c60 - 1) * 100, 2) if _c60 > 0 else None
     _dl, _dh = _f(last['low']), _f(last['high'])
     day_close_pos = _f((close - _dl) / max(1e-9, _dh - _dl), 0.5)   # 收盘在当日振幅中的位置
     f = dict(
@@ -132,6 +135,7 @@ def compute_features(kline, min_bars=MIN_BARS):
         atr20=_r(atr20, 3), hi250=_r(hi250), lo250=_r(lo250),
         pct_chg=_r((close / _f(prev['close'], close) - 1) * 100, 2),
         chg20=_r(chg20, 2),
+        ret60=ret60,
     )
     # v3.0：趋势维需要 MA20 斜率（5 个交易日），与「完全多头排列」分开计分
     try:
@@ -380,6 +384,50 @@ def full_gates(f, thr_full_score=None, temp=None):
                 and (band_hi is not None and _f(band_hi, 0) >= 85)
                 and (_f(f.get('mkt_adj'), 0) > -6)
                 and not over)
+
+
+def preliminary_level(f, temp=None, mkt_adj=None):
+    """T 日收盘后的「公式可买档」（不依赖 LLM），与回测 backtest_auction._signal_on 同口径。
+
+    用途：screener 在应用三道质量过滤之前，先在全市场算出可买档并按 (满仓优先, score, code)
+    排名取 topN（研究口径：top10-buyable → 质量过滤）。实盘最终四色仍由 score_and_level 给出。
+
+    返回 '满仓猛干' / '轻仓尝试' / None（非买入档）。
+    """
+    try:
+        temp_v = _f(temp, 50.0)
+        if temp_v < 30:
+            return None
+        band_hi = _band_hi(f)
+        if band_hi is None:
+            band_hi = allowed_bands(f).get('hi')
+        if _f(band_hi, 0) < 40:
+            return None
+        z = f.get('zones') or price_zones(f)
+        score = _f(f.get('score_raw', f.get('score')), 0.0)
+        rr_now = _f(z.get('rr_now'), 0.0)
+        rr_zone = _f(z.get('rr_zone'), 0.0)
+        mkt_v = _f(mkt_adj, 0.0)
+        lvl = None
+        if (score >= _f(_DS['thr_full_score'], 82.0) and _f(band_hi, 0) >= 85
+                and rr_now >= _f(_DS['thr_full_rr'], 1.4)
+                and mkt_v > -6 and temp_v >= 50):
+            lvl = '满仓猛干'
+        elif (score >= _f(_DS['thr_light_score'], 60.0)
+              and (rr_now >= _f(_DS['thr_light_rr'], 0.9) or rr_zone >= RR_ZONE_ACTION)):
+            lvl = '轻仓尝试'
+        if lvl is None:
+            return None
+        over, _ = is_overheat(f)
+        if lvl == '满仓猛干' and _f(f.get('atr_pct'), 0.0) > 6.0:
+            lvl = '轻仓尝试'
+        if lvl == '满仓猛干' and over:
+            lvl = '轻仓尝试'
+        elif lvl == '轻仓尝试' and over:
+            return None
+        return lvl
+    except Exception:
+        return None
 
 
 def intraday_market_cap(level, idx_pct):

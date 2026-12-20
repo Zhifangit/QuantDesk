@@ -40,3 +40,9 @@ nul
 README-basalt-remote.md
 seed_picks.py
 git_branches.html
+
+# Strategy research artifacts (2026-12-20): heavy reproducible data/caches not committed
+research_opt/data/candidates.csv.gz
+research_opt/data/_built_cache*
+research_opt/**/*.pkl
+research_opt/**/__pycache__/

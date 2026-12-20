@@ -1,0 +1,300 @@
+{
+  "audit": "live_vs_backtest",
+  "repo": "C:/QuantDesk",
+  "git_head": "2a4b4e6",
+  "db_snapshot_time": "2026-12-20T15:05+08:00",
+  "db": {
+    "kline_max_date": "2026-12-18",
+    "spot_data_date": "2026-12-18",
+    "codes": ["603667", "603868"],
+    "settings_holdings": ["603893", "603236", "603667"],
+    "conclusions": 441,
+    "screen_picks": 70,
+    "screen_picks_max_date": "2026-12-17",
+    "ledger": 0,
+    "auction_hist": 0,
+    "sim_pos_holding": 1,
+    "task_runs": 29
+  },
+  "settings": {
+    "thr_full_score": 82,
+    "thr_light_score": 60,
+    "thr_full_conf": 70,
+    "thr_full_rr": 1.4,
+    "thr_light_rr": 0.9,
+    "screen_top_n": 10,
+    "screen_big_day_min": 5,
+    "screen_vr_min": 2,
+    "screen_pos60_max": 0.9,
+    "screen_amt_pct_min": 50,
+    "auction_open_lo": 2.0,
+    "auction_open_hi": 7.0,
+    "auction_vol_ratio": 1.0,
+    "pos_full_pct": 50,
+    "pos_light_pct": 50,
+    "trailing_stop": 0
+  },
+  "key_numbers": {
+    "v3_postmarket_screen_picks_slots_1211_1217": 60,
+    "v3_postmarket_screen_buy_conclusions_1211_1217": 3,
+    "v3_postmarket_screen_full_position_conclusions_all": 0,
+    "v3_postmarket_zero_buy_days_1215_1218": 4,
+    "live_temp_1218": 28.8,
+    "backtest_temp_1218": 49.8,
+    "live_temp_1215_1217": [27.2, 15.1, 25.1],
+    "backtest_temp_1215_1217": [48.4, 39.7, 50.2],
+    "live_mkt_1218": -6,
+    "backtest_mkt_1218": -2,
+    "current_auction_hot": ["603667", "603868"],
+    "current_auction_hot_levels": ["观望", "观望"],
+    "current_picks_with_buy_level": 0,
+    "backtest_trades_2020_2026": 2307,
+    "backtest_trades_dates": 1230,
+    "backtest_level_dist": {"轻仓尝试": 2214, "满仓猛干": 93},
+    "backtest_tag_dist": {"zone_light": 2208, "zone_full": 99},
+    "backtest_gap_min": 0.0,
+    "backtest_gap_median": 0.21,
+    "backtest_gap_max": 0.5,
+    "backtest_gap_ge_2pct": 0,
+    "backtest_vr_unique": [0.01],
+    "backtest_trades_per_day_mean": 1.88,
+    "backtest_filtered_trades": 267,
+    "backtest_filtered_dates": 229,
+    "filtered_stock_level_dist": {"轻仓尝试": 255, "满仓猛干": 12},
+    "v3_long_all_trades_2015_2026": 3881,
+    "v3_long_filtered_trades_2015_2026": 357,
+    "v3_long_filtered_level_dist": {"轻仓尝试": 341, "满仓猛干": 16},
+    "v3_long_rank1_rows": 305,
+    "v3_long_filtered_net_t3": {"n": 357, "win_pct": 51.3, "mean_pct": 1.17, "pf": 1.68},
+    "v3_long_filtered_net_t5": {"n": 357, "win_pct": 52.1, "mean_pct": 1.42, "pf": 1.64},
+    "filtered_net_t3": {"n": 267, "win_pct": 50.9, "mean_pct": 1.56, "pf": 2.02},
+    "filtered_net_t5": {"n": 267, "win_pct": 53.6, "mean_pct": 2.14, "pf": 2.09},
+    "unfiltered_net_t3": {"n": 2299, "win_pct": 45.2, "mean_pct": 0.11, "pf": 1.05},
+    "amt_pct_max_abs_diff_pp": 0.4,
+    "amt_pct_threshold_crossings": 1,
+    "amt_pct_pass_count_research": 1494,
+    "amt_pct_pass_count_live": 1491,
+    "vr_rounded_pass_vs_raw": [507, 505],
+    "pos60_rounded_pass_vs_raw": [1661, 1649],
+    "stale_latest_buy_level_conclusions": 17
+  },
+  "findings": [
+    {
+      "id": "H1",
+      "severity": "high",
+      "title": "实盘候选池/排序与回测不同：实盘先 score top10 再定档，回测全市场买入档 level→score top10；watchpool 买入档从不进竞价",
+      "locations": ["screener.py:265-268", "auction.py:152-165", "backtest_auction.py:288-294", "app.py:613-629"],
+      "evidence": "v3 盘后 12-11~12-17 共 60 个 top10 名额，最终仅 3 个买入档（全部轻仓、0 满仓）；12-15~12-18 连续 4 天盘后 0 买入档；12-11~12-14 watchpool 共 23 个买入档全部不在 codes∪picks；当前 auction hot 仅 603667/603868（均观望），picks 中 0 买入档。回测 2307 笔中 93 满仓（4.0%）。",
+      "impact": "实盘可执行买入集与回测不是同一集合，回测收益无法外推；当前实盘无任何可执行竞价买入信号。",
+      "minimal_fix": "抽一个共享的候选→定档→排序函数；竞价范围至少纳入 latest_conclusions 全部买入档；回测按实盘同一 top10 规则重跑（或反过来改实盘）。"
+    },
+    {
+      "id": "H2",
+      "severity": "high",
+      "title": "市场温度计与大盘因子：实盘与回测公式不同，实盘冰点禁买而回测继续交易",
+      "locations": ["market_temp.py:20,58-147", "backtest_auction.py:45-84", "eypai.py:127-204", "backtest_auction.py:87-126", "engine.py:405-422"],
+      "evidence": "12-18 live temp=28.8(冰点)→盘后所有买入档降观望；backtest temp=49.8。12-15/16/17 live 复算=27.2/15.1/25.1 vs backtest 48.4/39.7/50.2。12-18 live mkt=-6 vs backtest=-2（full_gates 要求 >-6）。",
+      "impact": "回测在实盘被温度闸门全部清零的 4 天仍有信号；收益样本不可比。",
+      "minimal_fix": "market_temp.compute 支持 as_of 日期，回测逐日直接调用；mkt_history 缺罗盘 rate/veto 的历史代理需明确标注或补齐。"
+    },
+    {
+      "id": "H3",
+      "severity": "high",
+      "title": "回测'竞价确认'实为开盘价落在买区上半部：gap 全在 0~0.5%，vr 固定 0.01；实盘决策 9:25-9:30 已知开盘却按同一开盘价成交 = 执行前视",
+      "locations": ["backtest_auction.py:226-262,41,245,251", "signals.py:118-155", "auction.py:182-184,258-268", "static/index.html:347,354"],
+      "evidence": "2307 笔 gap min 0/median 0.21/max 0.50，>=2% 为 0 笔；tag 仅 zone_full 99/zone_light 2208；vr 全 0.01；auction_open_lo=2.0 只用于可试探；zone_light 不看 vr；over_buy 窄带 0.5~1.5%。",
+      "impact": "策略描述（高开2-7%放量追强）与代码不符；回测按竞价价成交不可实现，实盘 9:30 后追价常更贵；回测未验证放量。",
+      "minimal_fix": "UI/注释按真实规则改写；回测入场改 9:30 可成交价并加滑点敏感性；用真实 auction_hist/分钟数据建 vr 分布；若确要 2-7% 追强需改 signals 并重测。"
+    },
+    {
+      "id": "H4",
+      "severity": "high",
+      "title": "回测缺实盘三道过滤/EPS 加分/ST 市值换手价格涨跌停过滤/LLM；v3_long_eval 在已选 top10+成交后事后过滤而非先过滤再 top10",
+      "locations": ["screener.py:63-74,214-235", "v3_long_eval.py:69-72", "v3_opt_features.py:78", "backtest.py:49-164", "backtest_auction.py:175-224"],
+      "evidence": "2020-2026 的 2307 笔中满足 vr>=2&pos60<=0.9&amt_pct>=50 仅 267 笔(11.6%)；2015-2026 长表 3881 笔经同一 mask 后 357 笔（rk==1 为 305 笔，lead portfolio_lab 读的正是这份）；v3_long_eval 的 keep/rk 都在成交后 cumcount；两组过滤样本满仓仅 12/16 个 vs live v3 0 满仓；screener 注释 53.6%/1.82/2.09 实为 T+5（267 笔），267 笔 T+3 为 50.9%/+1.56%/PF2.02，357 笔 T+3 为 51.3%/+1.17%/PF1.68。",
+      "impact": "研究 267/357 笔与 rank1 组合不代表实盘选出的票；EPS 使实盘阈值实际 81/59；T+5 指标被误用于 T+3 结论。",
+      "minimal_fix": "回测候选阶段复整套 screener（共享函数）；EPS 两边同步或移除；注释标明期限；重算 top10 与指标。"
+    },
+    {
+      "id": "H5",
+      "severity": "high",
+      "title": "台账结构性为空：auction_hist 只在 9:25-9:30 手动刷新竞价页才写；ledger 只认 auction_hist 且只在跑批开头调；无 T+3 实盘逻辑",
+      "locations": ["ledger.py:113-155,76,100-110", "auction.py:180,232-233,294-306", "app.py:606-607"],
+      "evidence": "auction_hist=0、ledger=0（task_runs 29 次）；ledger 仅 T1/T5 且 fee=0；全仓库 T+3 只在导出表头和研究脚本；无定时调度、无回填。",
+      "impact": "实盘 0 笔可验证记录；研究 T+3 无实盘对应；台账毛收益。",
+      "minimal_fix": "9:25-9:30 自动抓取落 auction_hist；ledger 增 T+3+费用；跑批补跑所有缺台账日期；接入 T+3 卖出提示（如 14:50 对持有满 3 日）。"
+    },
+    {
+      "id": "H6",
+      "severity": "high",
+      "title": "回测 price_zones 缺 hi20_fresh，tp1/rr/level 与实盘不同",
+      "locations": ["engine.py:97-108,131,573-575", "backtest.py:49-164"],
+      "evidence": "compute_features_frame 无 hi20_fresh 列；实盘 hi20_fresh 为真时 tp1 被压到 min(close*1.08, hi20*0.995)。",
+      "impact": "部分票回测 rr_now/rr_zone 偏高，轻仓/满仓门槛可能被跨过。",
+      "minimal_fix": "回测特征逐行补 hi20_fresh，并用 engine.compute_features 对照测试 price_zones 全字段。"
+    },
+    {
+      "id": "M1",
+      "severity": "medium",
+      "title": "空 picks 时 clear_picks+mark_superseded 清空当日有效榜单；mark_superseded 跨日期改写历史",
+      "locations": ["app.py:617-627", "quantdb.py:858-878"],
+      "evidence": "12-20 11:27 run 无 screen 行更新；screen_picks 无 12-18、全部 12-18 screen superseded=1；picks 退回 12-17。",
+      "impact": "竞价范围用旧 picks 配新结论；历史审计链断裂；看板 picks 过期。",
+      "minimal_fix": "空 picks 不覆盖旧榜单并告警；mark_superseded 限定 date/source；非交易日不重写历史。"
+    },
+    {
+      "id": "M2",
+      "severity": "medium",
+      "title": "看板长期展示过期买入档：watchpool/rescreen 旧买入结论不失效",
+      "locations": ["app.py:973,1005", "quantdb.py:836-855"],
+      "evidence": "latest_conclusions 中 17 条 12-11~12-15 的轻仓尝试仍为最新，多数为 watchpool。",
+      "impact": "用户可能按过期买入档操作；虽不进竞价/台账但误导。",
+      "minimal_fix": "买入档按最新交易日/数据日过滤或过期降级；overview 与竞价共用有效期函数。"
+    },
+    {
+      "id": "M3",
+      "severity": "medium",
+      "title": "真实持仓不在自选/榜单时无盘中再评估/立即止损提示；持仓卡片只读模拟盘",
+      "locations": ["reassess.py:99-107", "app.py:1995-2002", "app.py:193-211"],
+      "evidence": "holdings 603893,603236,603667 vs codes 603667,603868；603236 不在 codes/picks。",
+      "impact": "真实持仓跌破止损无法及时提示。",
+      "minimal_fix": "reassess keep 并入 settings.holdings ∪ sim_holding；_build_holding_rows 同时读真实持仓。"
+    },
+    {
+      "id": "M4",
+      "severity": "medium",
+      "title": "sim 全卖后 remove_code 自动移出自选；codes 缩至 2 只，竞价范围随模拟买卖漂移",
+      "locations": ["app.py:2266-2268", "app.py:2183-2200"],
+      "evidence": "codes 仅 603667,603868；DEFAULT_WATCH 8 只现丢 6 只。",
+      "impact": "自选关注票被删除；竞价检查范围不稳定。",
+      "minimal_fix": "自选池与模拟持仓解耦；卖出不删 codes。"
+    },
+    {
+      "id": "M5",
+      "severity": "medium",
+      "title": "check_auction 不刷新 spot；spot_map_cached 不校验时点；9:25 前快照可当竞价快照，vr≈1.0；腾讯 open 失败回退最新价",
+      "locations": ["auction.py:166,204-217", "datalayer.py:627-663,686-725"],
+      "evidence": "spot_map_cached 只校验 ts 日期与 data_date；check_auction 无 spot_snapshot 调用；_tencent_open 失败 px=s['price']。",
+      "impact": "竞价 gap/vr 失真；可能错误触发/漏掉信号。",
+      "minimal_fix": "check_auction 强制刷新或拒绝 ts<9:25 快照；记录 spot ts；open 缺失不回退最新价。"
+    },
+    {
+      "id": "M6",
+      "severity": "medium",
+      "title": "amt_pct 实盘与研究差 1 个样本（含不含当前值）；实盘不校验 emo 日期",
+      "locations": ["screener.py:104-114", "v3_opt_features.py:78", "v3_long_eval.py:59-63"],
+      "evidence": "1230 个信号日 max diff 0.40pp；2023-07-12 跨 50；通过数 1494 vs 1491。",
+      "impact": "阈值边界票选择不同；emo 延迟时用昨日值。",
+      "minimal_fix": "统一 amt_pct 函数与 min_periods；要求 emo.date=信号日，缺失不达标。"
+    },
+    {
+      "id": "M7",
+      "severity": "medium",
+      "title": "vol_ratio/pos60 实盘 round 后再比、研究 raw 比；NaN 处理不同",
+      "locations": ["screener.py:218-235", "backtest.py:79-81,140-149"],
+      "evidence": "2307 笔中 vr∈[1.995,2) 2 笔：round 后通过 507 vs raw 505；pos60∈(0.9,0.9005] 12 笔：round 后 1661 vs raw 1649。",
+      "impact": "边界票选择不同。",
+      "minimal_fix": "统一先 round 再比或都用 raw；NaN→1.0 统一在特征层。"
+    },
+    {
+      "id": "M8",
+      "severity": "medium",
+      "title": "save_conclusion upsert 不更新 lookahead；重跑覆盖同日 LLM/分数",
+      "locations": ["quantdb.py:799-833"],
+      "evidence": "upd 排除 created_at/lookahead；12-18 screen 行 created_at 保留 12-18 而 updated_at 12-20。",
+      "impact": "先早后晚重算的结论仍 lookahead=0；历史结论被改写不可复现。",
+      "minimal_fix": "保留首见时间并按更严时间重算 lookahead；变更留痕；盘后重跑确认。"
+    },
+    {
+      "id": "M9",
+      "severity": "medium",
+      "title": "conclusions.quant_score 存 score_adj，与 score_raw/score_adj 易混；rr_stars 用 rr_now 与文档不符",
+      "locations": ["app.py:170-184,327,994-995"],
+      "evidence": "save_analysis quant_score=score_adj；screen_picks.score=score_raw。",
+      "impact": "研究/报表误读分数口径。",
+      "minimal_fix": "字段改名/注释；rr_stars 按 rr_zone。"
+    },
+    {
+      "id": "M10",
+      "severity": "medium",
+      "title": "ledger fee=0；check_day 未按 source 过滤（watchpool 买入档也会入候选）；stats 未按版本过滤",
+      "locations": ["ledger.py:76,119-128,185-210"],
+      "evidence": "fee=0.0 写死；结论筛选无 source 条件。",
+      "impact": "台账毛收益、口径不纯。",
+      "minimal_fix": "按 ledger_pos_amount/comm_fee 计费；source 白名单；分版本统计。"
+    },
+    {
+      "id": "M11",
+      "severity": "medium",
+      "title": "auction base 取最近 kline(date<today) 不校验上一交易日/合成 bar",
+      "locations": ["auction.py:188-197"],
+      "evidence": "base 查询仅 ORDER BY date DESC LIMIT 1。",
+      "impact": "停牌/合成 bar 时 prev_close 错，gap/买区基准失真。",
+      "minimal_fix": "要求 base.date=上一交易日且 is_synthetic=0，否则跳过并标数据不完整。"
+    },
+    {
+      "id": "M12",
+      "severity": "medium",
+      "title": "盘中手动 /api/run：session=intraday 但 screener 未 live_features、score_and_level 未 intraday、量比不归一",
+      "locations": ["app.py:2291-2299", "app.py:613-629,668-673", "app.py:133-137"],
+      "evidence": "run_pipeline 调 screener.screen(db) 与 score_and_level(...) 不传 intraday；仅用 patch_today_from_spot 合成 bar。",
+      "impact": "盘中跑批分数/档位错误，且可落 intraday 结论被后续采用。",
+      "minimal_fix": "盘中 run 走 rescreen 同路径或禁用盘中 do_screen。"
+    },
+    {
+      "id": "L1",
+      "severity": "low",
+      "title": "mean9_prev 命名'前9日'但含当日；dynamic_buy_lo 公式把当日价算两次",
+      "locations": ["engine.py:146-151,514-528"],
+      "evidence": "df['close'].iloc[-9:].mean() 包含最新收盘。",
+      "impact": "仅展示字段偏差。",
+      "minimal_fix": "若语义为前9日，改为 iloc[-10:-1].mean() 并重算两个派生值。"
+    },
+    {
+      "id": "L2",
+      "severity": "low",
+      "title": "zones 原地 round 2 位后才传 signals；与回测未取整不一致",
+      "locations": ["app.py:219-229", "backtest_auction.py:175-224"],
+      "evidence": "app 对 buy_lo/buy_hi/tp1/tp2/sl round(...,2) 后写回 f['zones']。",
+      "impact": "边界价判定可差 ≤0.005 元。",
+      "minimal_fix": "在 price_zones 返回前统一取整。"
+    },
+    {
+      "id": "L3",
+      "severity": "low",
+      "title": "level=轻仓尝试 可与 action=等回踩/不参与 并存；竞价只认 level",
+      "locations": ["engine.py:594-599", "app.py:282-303", "signals.py:118-155"],
+      "evidence": "action 用 RR_ACTION=2.0 判现价可买；轻仓只要求 rr_now>=0.9 或 rr_zone>=2.0。",
+      "impact": "用户看到'等回踩'却可能收到竞价'谨慎出手'。",
+      "minimal_fix": "竞价前检查 action 或 UI 明示两者关系。"
+    },
+    {
+      "id": "L4",
+      "severity": "low",
+      "title": "screener 单只异常静默 continue、无失败计数；空结果被当作正常",
+      "locations": ["screener.py:261-264"],
+      "evidence": "try/except continue，无 n_failed。",
+      "impact": "全失败返回 [] 触发 M1。",
+      "minimal_fix": "统计失败数并告警；空结果不覆盖。"
+    },
+    {
+      "id": "L5",
+      "severity": "low",
+      "title": "screen_big_day_min 仅作开关、阈值仍写死 5%；tp_pos60_min 不在 SETTING_SPEC",
+      "locations": ["screener.py:187,206-213"],
+      "evidence": "_bd_min>0 判断后仍用 engine 的 5% big_day_20。",
+      "impact": "设置值 3/8 等不生效。",
+      "minimal_fix": "按配置值比较或文档注明仅开关；补 SETTING_SPEC。"
+    },
+    {
+      "id": "L6",
+      "severity": "low",
+      "title": "审计/回测文档与输出不一致：backtest_auction 称给净收益实际 r1/r5 毛；START 默认 2024-09-26 与 v3_long 的 2015/2020 CSV 不同源；v3_opt_eval 仅 h=5/10",
+      "locations": ["backtest_auction.py:13,28-29,312-333", "v3_opt_eval.py:34-43"],
+      "evidence": "report 只算毛收益；v3_opt_eval h in (5,10)。",
+      "impact": "期限/费用口径混用。",
+      "minimal_fix": "统一输出毛/净、标明区间与期限。"
+    }
+  ],
+  "verification_scripts": ["_q1.py", "_q2.py", "_q3.py", "_q4.py", "_q5.py", "_q6.py", "_q7.py", "_q8.py", "_q9.py", "_q10.py", "_q11.py", "_q12.py", "_q13.py", "_q14.py", "_q15.py", "_q16.py", "_q17.py"]
+}

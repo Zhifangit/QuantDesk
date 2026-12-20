@@ -138,29 +138,35 @@ def _tencent_open(codes):
 
 
 def check_auction(db):
-    try:
-        import market_temp as _mt
-        _temp = _mt.compute(db).get('score')
-    except Exception:
-        _temp = None
     """对 自选(全档位)+最新筛选的满仓/轻仓标的做竞价检查。返回 (rows, sentiment)
 
+    v3.2（2026-12-20）修复：
+    - 榜单只认「最新交易日（信号日 T）的 screen_picks」，没有就为空；不再用 MAX(date) 回退旧榜单；
+    - 榜单标的只认 date==T 的最新结论，禁止用旧日结论配新 picks；
+    - 温度/大盘闸门用与回测共用 market_regime 历史代理（temp），不再用 7 项 live 温度。
     对象范围：自选池的票无论结论档位都进竞价检查；筛选榜标的只取满仓/轻仓。
     自选但无结论的票跳过。判定统一走 signals.price_verdict。
     """
     import engine as _engine
+    import market_regime as _mr
+    sig_date = qdb.latest_trade_date(db)
+    try:
+        _temp = _mr.proxy_for_date(db, sig_date or '')[0]
+    except Exception:
+        _temp = None
     conclusions = qdb.latest_conclusions(db, engine_version=_engine.VERSION)
     by_code = {c['code']: c for c in conclusions}
     watch = {r['code'] for r in db.execute('SELECT code FROM codes')}
-    pk = db.execute('SELECT MAX(date) d FROM screen_picks').fetchone()
     picks = ({r['code'] for r in db.execute(
-        'SELECT code FROM screen_picks WHERE date=?', (pk['d'],))}
-        if pk and pk['d'] else set())
+        'SELECT code FROM screen_picks WHERE date=?', (sig_date,))}
+        if sig_date else set())
     hot = []
     for code in sorted(watch | picks):
         c = by_code.get(code)
         if c is None:
             continue
+        if code in picks and str(c.get('date') or '')[:10] != str(sig_date)[:10]:
+            continue   # 榜单标的必须有当次信号日盘后结论；旧结论不得配新榜单
         if code in watch or c['level'] in ('满仓猛干', '轻仓尝试'):
             hot.append(c)
     spot, sentiment = _spot_now(db)
@@ -188,10 +194,19 @@ def check_auction(db):
     for c in hot:
         code = c['code']
         s = spot.get(code)
-        base = db.execute('SELECT date, close, amount FROM kline WHERE code=? AND date<? '
-                          'ORDER BY date DESC LIMIT 1', (code, today)).fetchone()
-        base_px = float(base['close']) if base else float(c.get('close_px') or 0)
-        base_date = base['date'] if base else c.get('date')
+        # v3.2：基准 K 线必须是信号日 T 当天（最新交易日）；缺失/滞后不再拿更早的收盘凑数
+        base = db.execute('SELECT date, close, amount FROM kline WHERE code=? AND date=?',
+                          (code, sig_date)).fetchone() if sig_date else None
+        if not base:
+            row = dict(code=code, name=_led._name_of(db, code) or c.get('name') or code,
+                       level=c['level'], prev_close=(c.get('close_px') or 0), sig_date=sig_date,
+                       buy_lo=c['buy_lo'], buy_hi=c['buy_hi'], sl=c['sl'],
+                       auction_px=None, gap_pct=None, vol_ratio=None,
+                       verdict='无数据', note='信号日K线缺失，暂不判定', window_ok=valid)
+            results.append(row)
+            continue
+        base_px = float(base['close'])
+        base_date = base['date']
         row = dict(code=code, name=_led._name_of(db, code) or c.get('name') or code,
                    level=c['level'], prev_close=base_px, sig_date=base_date,
                    buy_lo=c['buy_lo'], buy_hi=c['buy_hi'], sl=c['sl'],

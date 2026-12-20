@@ -44,11 +44,12 @@ def _bars_after(db, code, sig_date, limit=6):
 
 
 def _judge_one(db, c, fee, now=None, entry_override=None):
-    """返回 (t1_row or None, t5_row or None)；entry_override=竞价确认价时用它当入场价"""
+    """返回已到期的走势行 list（T1 / T3 / T5；v3.2 新增 T3 与主策略 T+3 对齐）。
+    entry_override=竞价确认价时用它当入场价。"""
     code, sig_date = c['code'], c['date']
     bars = _bars_after(db, code, sig_date, 6)
     if not bars:
-        return None, None
+        return []
     sig_close = c.get('close_px')
     look = 1 if int(c.get('lookahead') or 0) else 0
     syn = 1 if int(c.get('is_synthetic') or 0) else 0
@@ -58,21 +59,21 @@ def _judge_one(db, c, fee, now=None, entry_override=None):
     out = []
     bars = [b for b in bars if qdb.is_bar_final(db, code, b['date'], now)]
     if not bars:
-        return None, None
+        return []
     b0 = bars[0]
     # 停牌/长期无交易 → 不是「次日」样本，跳过（避免把跨多日收益当 T+1）
     try:
         d0 = datetime.date.fromisoformat(str(sig_date)[:10])
         d1 = datetime.date.fromisoformat(str(b0['date'])[:10])
         if (d1 - d0).days > 10:
-            return None, None
+            return []
     except Exception:
         pass
     entry = b0['open'] or sig_close or 0
     if entry_override is not None and float(entry_override) > 0:
         entry = float(entry_override)   # 竞价确认价优先（用户链路：竞价出手→竞价价买入）
     if entry <= 0:
-        return None, None
+        return []
     fee = 0.0
     gap = round((entry / sig_close - 1) * 100, 2) if sig_close else None
     win = bars[:6]
@@ -98,24 +99,58 @@ def _judge_one(db, c, fee, now=None, entry_override=None):
                     score_raw=c.get('score_raw'))   # v4：信号当时的分数快照，结论改写不污染台账
 
     # T+1 = 次日开盘买 → 再下一个交易日收盘（A股当日买入不可卖）
-    r1 = _row(1, 'T1')
-    if r1:
-        out.append(r1)
-    # T+5 = 持有 5 个交易日
-    r5 = _row(5, 'T5')
-    if r5:
-        out.append(r5)
-    if not out:
-        return None, None
-    return out[0], (out[1] if len(out) > 1 else None)
+    # T+3 = 主策略：买入后第 3 个交易日收盘卖（v3.2 新增，与研究/看板口径一致）
+    # T+5 = 持有 5 个交易日（旧口径保留）
+    for hold, horizon in ((1, 'T1'), (3, 'T3'), (5, 'T5')):
+        rr = _row(hold, horizon)
+        if rr:
+            out.append(rr)
+    return out
+
+
+def _auto_auction_entry(db, c):
+    """v3.2：没有手动点“验真竞价”落 auction_hist 时，用次日开盘价按同一竞价规则复核入场。
+
+    规则（与 signals.price_verdict / 主策略一致）：
+      次日开盘价 open ∈ [buy_lo, buy_hi) 且 open > 信号日收盘（gap>0）且买区内位置 zp>=0.5。
+    返回 open 或 None；只看已存在的次日 K 线，不修改 auction_hist。
+    """
+    try:
+        bars = _bars_after(db, c['code'], c['date'], 2)
+        if not bars:
+            return None
+        b0 = bars[0]
+        sig_c = float(c.get('close_px') or 0)
+        bo = float(b0.get('open') or 0)
+        lo, hi = c.get('buy_lo'), c.get('buy_hi')
+        if sig_c <= 0 or bo <= 0 or lo is None or hi is None or hi <= lo:
+            return None
+        if not (float(lo) <= bo < float(hi)):
+            return None
+        if bo <= sig_c:
+            return None
+        zp = (bo - float(lo)) / (float(hi) - float(lo))
+        if zp < 0.5:
+            return None
+        return bo
+    except Exception:
+        return None
 
 
 def check_day(db, check_date=None, now=None):
-    """核对已到期的【买入档】结论（满仓猛干/轻仓尝试）。
-    观望/止损档不代表买入信号，不入台账——否则胜率/收益被大量观望票稀释，无法衡量策略选股能力。
-    幂等：UNIQUE 挡住重复写入。返回本次新增条数。"""
+    """核对已到期的【买入档】结论（满仓猛干/轻仓尝试），写入 T1/T3/T5 走势行。
+
+    v3.2：
+    - 只记主策略来源 `source='screen'`（盘后主榜 picks 的结论），避免 watchpool/自选/旧残留
+      买入档混入策略绩效；
+    - 竞价确认优先用 auction_hist 的 出手/谨慎出手；无手动竞价记录时用次日开盘价按同一
+      竞价规则自动复核（_auto_auction_entry），让主策略每笔信号都能自动落台账；
+    - 新增 T3（买入后第 3 个交易日收盘）与主策略 T+3 对齐；T1/T5 保留。
+    幂等：UNIQUE 挡住重复写入。返回本次新增条数。
+    """
     fee = 0.0
     BUY_LEVELS = ('满仓猛干', '轻仓尝试')
+    LEDGER_SOURCES = ('screen',)
     concls = db.execute(
         "SELECT * FROM conclusions WHERE session='postmarket' AND date < ? "
         "ORDER BY date ASC, id ASC", (check_date,)).fetchall() if check_date else \
@@ -126,23 +161,27 @@ def check_day(db, check_date=None, now=None):
         c = dict(c)
         if c.get('level') not in BUY_LEVELS:   # 只记买入档，观望/止损不入账
             continue
-        # 竞价确认：查该信号日对应次日的竞价判定，只记"出手/谨慎出手"，入场价用竞价价。
-        # 竞价结果在竞价时段(9:25-9:30)打开竞价页时落库 auction_hist（sig_date=信号日）。
-        # 没有竞价记录 = 当时没做竞价验真 → 不入账（符合"竞价确认才买"的链路）。
+        if (c.get('source') or '') not in LEDGER_SOURCES:
+            continue
+        # 竞价确认：优先 auction_hist（9:25–9:30 手动验真竞价落库）；缺失时用次日开盘价自动复核。
         try:
             au = db.execute(
                 "SELECT verdict,px FROM auction_hist WHERE code=? AND sig_date=? "
                 "ORDER BY date DESC LIMIT 1", (c['code'], c['date'])).fetchone()
         except Exception:
             au = None
-        if not au or au['verdict'] not in ('出手', '谨慎出手'):
+        entry_px = None
+        if au and au['verdict'] in ('出手', '谨慎出手') and au['px'] and au['px'] > 0:
+            entry_px = au['px']
+        else:
+            entry_px = _auto_auction_entry(db, c)
+        if entry_px is None:
             continue
-        entry_px = au['px'] if au['px'] and au['px'] > 0 else None
         try:
-            t1, t5 = _judge_one(db, c, fee, now, entry_override=entry_px)
+            rows = _judge_one(db, c, fee, now, entry_override=entry_px)
         except Exception:
             continue
-        for row in (t1, t5):
+        for row in (rows or []):
             if not row:
                 continue
             exists = db.execute(
@@ -190,6 +229,7 @@ def stats(db):
     # 优先非 sim 来源、再取最新。
     cur_rows = [r for r in rows if not int(r.get('lookahead') or 0)]   # v3: 只记走势；前视样本留档不计入统计（与 docstring/前端文案一致）
     t1 = [r for r in cur_rows if (r.get('horizon') or 'T1') == 'T1']
+    t3 = [r for r in cur_rows if (r.get('horizon') or 'T1') == 'T3']
     t5 = [r for r in cur_rows if (r.get('horizon') or 'T1') == 'T5']
     look = [r for r in rows if int(r.get('lookahead') or 0)]
     by_level = []
@@ -203,7 +243,7 @@ def stats(db):
     for r in rows:
         k = r.get('engine_version') or 'v1'
         ver[k] = ver.get(k, 0) + 1
-    return dict(t1=_agg(t1), t5=_agg(t5), by_level=by_level,
+    return dict(t1=_agg(t1), t3=_agg(t3), t5=_agg(t5), by_level=by_level,
                 dirty=len(look), total_rows=len(rows),
                 version_breakdown=ver,
                 version=_engine_version(),
