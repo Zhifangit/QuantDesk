@@ -97,14 +97,43 @@ def reassess_all(db, progress=None):
     valid = in_window()
     import engine as _engine
     conclusions = qdb.latest_conclusions(db, engine_version=_engine.VERSION)
-    # 观望票也要进重估——重估看的是「现价确认结果」，不代表要买
-    hot = list(conclusions)
-    keep = {r['code'] for r in db.execute('SELECT code FROM codes')}
-    pk = db.execute('SELECT MAX(date) d FROM screen_picks').fetchone()
-    if pk and pk['d']:
-        keep |= {r['code'] for r in db.execute(
-            'SELECT code FROM screen_picks WHERE date=?', (pk['d'],))}
-    hot = [c for c in hot if c['code'] in keep]
+    concl = {c['code']: c for c in conclusions}
+    # v3.2.2 用户口径：盘中重估只重估「筛选榜」和「买入信号」两个榜，不再扫自选/持仓/预备池
+    lt = qdb.latest_trade_date(db)
+    top = qdb.get_screen_top(db, lt)
+    picks = qdb.get_picks(db, lt)
+    top_codes = [t['code'] for t in top]
+    pick_codes = [p['code'] for p in picks]
+    hot = []
+    _seen = set()
+    for _t in top:
+        code = _t['code']
+        c = concl.get(code)
+        if c is None:
+            c = dict(code=code, name=_t.get('name') or code, date=lt, session='postmarket',
+                     level=_t.get('level') or '观望', action='', close_px=_t.get('price'),
+                     buy_lo=None, buy_hi=None, sl=None, tp1=None, features='{}',
+                     score_raw=_t.get('score'), score_adj=_t.get('score'), rr_now=None,
+                     confidence=None, basalt_view='', risk=None, rationale='')
+        else:
+            c = dict(c)
+        hot.append(c)
+        _seen.add(code)
+    for _p in picks:
+        code = _p['code']
+        if code in _seen:
+            continue
+        c = concl.get(code)
+        if c is None:
+            c = dict(code=code, name=_p.get('name') or code, date=lt, session='postmarket',
+                     level='观望', action='', close_px=_p.get('price'),
+                     buy_lo=None, buy_hi=None, sl=None, tp1=None, features='{}',
+                     score_raw=_p.get('score'), score_adj=_p.get('score'), rr_now=None,
+                     confidence=None, basalt_view='', risk=None, rationale='')
+        else:
+            c = dict(c)
+        hot.append(c)
+        _seen.add(code)
     # v2.3 专家团：reassess_vr30(×8粗调) → reassess_vr_thr(直接倍率，默认1.0，范围0.3~3.0)
     _vr_setting = qdb.get_number(db, 'reassess_vr_thr', 1.0)
     vr_ok = max(0.6, min(2.5, _vr_setting))
@@ -286,9 +315,25 @@ def reassess_all(db, progress=None):
         return row
 
     results = [r for r in (judge(c) for c in hot) if r]   # 纯本地快照查询，无需并发；None=剔除（无快照ETF）
-    results.sort(key=lambda r: ({'立即止损': -1, '满仓猛干': 0, '轻仓尝试': 1, '无数据': 9}.get(r['verdict'], 2),
-                                -(r['cur_px'] or 0)))
-    return dict(rows=results, at=now.strftime('%H:%M'), market_live=_live2,
+    order_top = {code: i for i, code in enumerate(top_codes)}
+    order_pick = {code: i for i, code in enumerate(pick_codes)}
+    for r in results:
+        code = r['code']
+        r['board_top'] = code in order_top
+        r['board_pick'] = code in order_pick
+        r['rank'] = order_top.get(code)
+        r['pick_rank'] = order_pick.get(code)
+        r['prev_level'] = r.get('level')
+        # 信号是否变化：原档位（结论档/公式档） vs 现价重估后的 verdict
+        r['changed'] = (r.get('verdict') != r.get('prev_level')) if valid else None
+        r['signal_now'] = r.get('verdict')
+    top_rows = sorted([r for r in results if r.get('board_top')], key=lambda x: order_top.get(x['code'], 999))
+    pick_rows = sorted([r for r in results if r.get('board_pick')], key=lambda x: order_pick.get(x['code'], 999))
+    combined = top_rows + [r for r in pick_rows if r['code'] not in order_top]
+    return dict(rows=combined, top_rows=top_rows, pick_rows=pick_rows,
+                top_codes=top_codes, pick_codes=pick_codes,
+                at=now.strftime('%H:%M'), market_live=_live2,
                 vr_thr=round(vr_ok, 2), vr_strong=round(vr_strong, 2),
                 window_ok=valid, window_msg=window_msg(now),
-                vr_mode='时点修正量能（今日累计额/前5日均额/时段进度）')
+                vr_mode='时点修正量能（今日累计额/前5日均额/时段进度）',
+                scope='two_boards: screen_top + screen_picks@latest_trade_date')

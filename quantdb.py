@@ -647,7 +647,7 @@ def get_screen_top(db, date=None):
         return []
     try:
         return [dict(x) for x in db.execute(
-            'SELECT * FROM screen_top WHERE date=? ORDER BY rank', (date,))]
+            'SELECT * FROM screen_top WHERE date=? ORDER BY "rank"', (date,))]
     except Exception:
         return []
 

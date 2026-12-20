@@ -19,6 +19,7 @@ import factors
 import quantdb as qdb
 
 EXCLUDE_KEYWORDS = ('ST', 'st', '退', '*ST', 'S')
+LAST_MAIN_TOP = []   # 最近一次 screen() 的公式可买档 top10 快照（供盘中重筛取“观望最高分”用）
 
 
 def _sync_one(code):
@@ -70,6 +71,7 @@ def _mkt_amt_percentile(db, sig_date):
 
 
 def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_features=False):
+    global LAST_MAIN_TOP
     # live_features=True（盘中重筛用）：无当日K线时用实时spot价补一根临时bar再算特征，
     # 让 RSI6/60日位置/ATR 跟上盘中现价（v3追涨口径：避免因子停昨天、涨跌幅用实时的错配）。
     """mode='main' 主榜筛选（v3.2 新顺序，见模块 docstring）/ 'watchpool' 蓄势池 / 'trendpool' 趋势池"""
@@ -354,6 +356,7 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
                      f'质量过滤后 {len(picks)} 只: ' + ','.join(p['code'] for p in picks))
         # v3.2.1：把「公式可买档 top10（过滤前）」也落库，供看板/竞价页展示透明候选榜；
         # quality_pass=1 才是主榜 picks（可进入分析/买入信号）。未通过的显示公式档，不是买入信号。
+        # 盘中重筛(live_features=True) 只更新内存 LAST_MAIN_TOP，不能覆盖盘后 screen_top 表。
         try:
             _pick_codes = {p['code'] for p in picks}
             _top_rows = []
@@ -366,7 +369,9 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
                     vol_ratio=float(_f.get('vol_ratio') or 0),
                     pos_in_60d=float(_f.get('pos_in_60d') or 0),
                     ret60=float(_f.get('ret60') or 0), atr_pct=float(_f.get('atr_pct') or 0)))
-            qdb.replace_screen_top(db, lt, _top_rows)
+            LAST_MAIN_TOP = _top_rows
+            if not live_features:
+                qdb.replace_screen_top(db, lt, _top_rows)
         except Exception as ee:
             if progress:
                 progress(f'候选榜 top10 落库失败(忽略): {str(ee)[:80]}')

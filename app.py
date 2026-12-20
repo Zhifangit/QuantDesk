@@ -618,17 +618,9 @@ def run_pipeline(session='postmarket', do_screen=True):
                 _log(f'superseded 标记失败(忽略): {str(e)[:60]}')
             targets += [(p['code'], p['name'], 'stock', 'screen')
                         for p in picks if p['code'] not in known]
-        # 预备池成员也走完整评估链路（LLM+因子+四色），
-        # 入池条件=主榜门槛不过；结论 source='watchpool'，只作观察样本、不入 IC/台账正式统计
-        try:
-            _wp_codes = {t[0] for t in targets}
-            for _m in ('watchpool', 'trendpool'):
-                for p in screener.screen(db, mode=_m):
-                    if p['code'] not in _wp_codes:
-                        _wp_codes.add(p['code'])
-                        targets.append((p['code'], p['name'], 'stock', 'watchpool'))
-        except Exception as e:
-            _log(f'预备池入分析池失败(忽略): {str(e)[:80]}')
+        # 预备池（watchpool/trendpool）v3.2.2 决定：暂不参与主策略——不进盘后深析/结论池/
+        # 重估/重筛/买入信号；保留为独立观察页（/api/watchpool 实时计算）。避免再出现“买入信号 26 只”。
+        # 未来明确用法后再接入，避免 drop-in 污染主榜。
         # v3：settings.holdings（真实持仓）必须并入分析池，否则跌破止损也不会重算/提示
         for _hc in _holdings_set(db):
             if _hc not in {t[0] for t in targets}:
@@ -995,6 +987,8 @@ def overview():
         # v2.2：看板展示「每只票的最新结论」而不按引擎版本过滤——否则升级版本后看板会全空；
         # 旧版结论打 engine_mismatch 标记由前端提示（交易决策类接口仍只认当前版本）
         concls = qdb.latest_conclusions(db)
+        # v3.2.2：预备池暂不参与主策略，历史 watchpool/trendpool 结论也不再混入结论看板/买入信号
+        concls = [c for c in concls if (c.get('source') or '') not in ('watchpool', 'trendpool')]
         _codes = [c['code'] for c in concls]
         # name 也一并取：筛选出的票在 conclusions 表里 name 常为空，前端 nameOf 会退回显示代码。
         # 用 spot.name 兜底，避免「买入信号」等卡片名称列全是 6 位代码。
@@ -1217,13 +1211,14 @@ def reassess_api(refresh: int = 0):
     import reassess as reassess_mod
     if not refresh:
         c = _cache_get('reassess')
-        if c:
+        if c and 'top_rows' in c:
             with qdb.db_ctx() as db:
                 _attach_stock_meta(db, c.get('rows') or [])
-                _hold_rows = _build_holding_rows(db)
+                _attach_stock_meta(db, c.get('top_rows') or [])
+                _attach_stock_meta(db, c.get('pick_rows') or [])
             c['window_ok'] = reassess_mod.in_window()
             c['window_msg'] = reassess_mod.window_msg()
-            return JSONResponse(dict(c, holding_rows=_hold_rows, cached=True))
+            return JSONResponse(dict(c, cached=True))
         # 空响应 vr_thr 用派生阈值（与 reassess 模块同源）。
         with qdb.db_ctx() as _db:
             _vrs = qdb.get_number(_db, 'reassess_vr_thr', 1.0)
@@ -1242,11 +1237,11 @@ def reassess_api(refresh: int = 0):
                        err=str(e)[:200])
     with qdb.db_ctx() as db:
         _attach_stock_meta(db, rep.get('rows') or [])
+        _attach_stock_meta(db, rep.get('top_rows') or [])
+        _attach_stock_meta(db, rep.get('pick_rows') or [])
     rep['window_ok'] = reassess_mod.in_window()
     rep['window_msg'] = reassess_mod.window_msg()
-    with qdb.db_ctx() as _dbh2:
-        _hold_rows2 = _build_holding_rows(_dbh2)
-    rep['holding_rows'] = _hold_rows2   # 持仓应对实时算；注意下面 _cache_put 会把它写进缓存，读取时会被实时覆盖
+    rep.pop('holding_rows', None)   # v3.2.2：盘中重估只负责两个榜；持仓应对归「模拟炒股」
     if rep.get('rows') and not rep.get('err'):      # 异常结果不落缓存，避免当天一直显示异常
         # v7：拿到有效评估就缓存。_cache_get 按日期校验，隔夜自动失效；
         # window_ok / window_msg 读取时按当前时刻重算，非时段会提示仅供参考。
@@ -1338,7 +1333,7 @@ def rescreen_api(refresh: int = 0):
     today = datetime.date.today().isoformat()
     if not refresh:
         c = _cache_get('rescreen')
-        if c:
+        if c and c.get('v') == 2:
             return JSONResponse(dict(_live_px_overwrite(c), cached=True))
         return JSONResponse(dict(rows=[], at='', date=today, bar_date=None, cached=False))
     # v2.4：盘中重筛 TTL 150s——refresh=1 时缓存文件 150s 内写过则直接复用，不重跑
@@ -1346,7 +1341,7 @@ def rescreen_api(refresh: int = 0):
         _cp = _cache_path('rescreen')
         if os.path.exists(_cp) and (time.time() - os.path.getmtime(_cp)) < 150:
             c = _cache_get('rescreen')
-            if c:
+            if c and c.get('v') == 2:
                 _log('盘中重筛：150s 内缓存复用')
                 return JSONResponse(dict(_live_px_overwrite(c), cached=True))
     except Exception:
@@ -1376,9 +1371,11 @@ def rescreen_api(refresh: int = 0):
             datalayer.finalize_today_from_tencent(db)
         except Exception as e:
             _log(f'盘中重筛：当日bar定稿失败(用旧数据): {str(e)[:60]}')
+        top_live = []
         try:
             # 盘中重筛：用实时价补当日bar重算因子，让RSI/位置/ATR跟上盘中现价
             picks = screener.screen(db, live_features=True)
+            top_live = list(getattr(screener, 'LAST_MAIN_TOP', []) or [])
         except Exception as e:
             return JSONResponse(dict(rows=[], at='', date=today, err=str(e)[:200], cached=True))
         latest = db.execute('SELECT MAX(date) d FROM screen_picks').fetchone()
@@ -1487,7 +1484,36 @@ def rescreen_api(refresh: int = 0):
             rows = list(ex.map(_deep, picks))
         # v2.3 专家团：深析后按原始分降序重排，避免「82.4分排第6、70.9分排第10」倒挂
         rows.sort(key=lambda r: r.get('score_raw') or 0, reverse=True)
+        # v3.2.2 用户口径：重筛=在候选里找“现价当下就有买入信号”的票（level 必须为满仓/轻仓）；
+        # 一只都没有 → fallback=True，展示观望中分数最高的一只（只观察，不买）。
+        buy_rows = [r for r in rows if r.get('level') in ('满仓猛干', '轻仓尝试')]
+        fallback = False
+        fallback_reason = ''
+        if buy_rows:
+            rows = buy_rows
+        else:
+            fallback = True
+            fallback_reason = '当前候选池无“现价当下买入信号”，展示观望中分数最高的一只（仅观察，不买）'
+            if rows:
+                rows = sorted(rows, key=lambda r: r.get('score_raw') or 0, reverse=True)[:1]
+            elif top_live:
+                t = max(top_live, key=lambda x: float(x.get('score') or 0))
+                _sc = round(float(t.get('score') or 0), 1)
+                rows = [dict(code=t['code'], name=t['name'], score=_sc,
+                             px=t.get('price'), pct=round(float(t.get('pct') or 0), 2),
+                             dup=0, level='观望', action='观望', verdict='观望', view='', conf=None, risk=None,
+                             buy_lo=None, buy_hi=None, sl=None, tp1=None, rr_now=None,
+                             score_raw=_sc, score_adj=_sc,
+                             rationale='当前无现价买入信号；这是筛选榜观望中分数最高的一只（仅观察，不买）',
+                             detail='观望：筛选榜 top10 中分数最高；未通过质量过滤或未到现价买点',
+                             fallback=1)]
+            else:
+                rows = []
+            for r in rows:
+                r['fallback'] = 1
         at = datetime.datetime.now().strftime('%H:%M')
+        for r in rows:
+            r['fallback'] = int(bool(r.get('fallback')))
         # 盘中环境因子摘要：供前端标注本次重筛用的是实时因子（而非昨日收盘因子）
         try:
             import eypai as _mf_mod
@@ -1496,7 +1522,9 @@ def rescreen_api(refresh: int = 0):
         except Exception:
             _mf_summary = dict(adj=0, why=[], mode='intraday')
         out = dict(rows=rows, at=at, date=today, dup_base=latest, bar_date=bar_date,
-                   market_factor=_mf_summary)
+                   market_factor=_mf_summary, v=2, fallback=fallback,
+                   fallback_reason=fallback_reason, top_live_n=len(top_live), pick_n=len(picks),
+                   mode='buy_signals' if not fallback else 'fallback_watch')
     _cache_put('rescreen', out)
     # just_recomputed=True 标记本次是真正重算（非150s缓存复用），供前端提示
     return JSONResponse(dict(_live_px_overwrite(out), cached=True, just_recomputed=True))

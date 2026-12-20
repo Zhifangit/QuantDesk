@@ -1,55 +1,30 @@
-/* QuantDesk apple reassess v4 — 盘中重估 + 重筛共用同一套决策卡（信息密度一致） */
-/* 盘中重估：模块一=持仓应对（已有仓位怎么办），模块二=昨日筛选股评估 */
+/* QuantDesk apple reassess v5 — 盘中重估：只重估“筛选榜(top10公式可买档)”和“买入信号(主榜)”两个榜 */
 PAGES.re = async function (app) {
   app.innerHTML = '<div class="loading">⏳ 读取今日缓存...</div>';
   let d;
   try { d = await api('/api/reassess'); }
   catch (e) { app.innerHTML = `<div class="alert-banner">⚠️ 评估失败（${esc((e && e.message) || e)}）<button class="btn sm ghost" onclick="go('re')">重试</button></div>`; return; }
   const win = d.window_ok === false;
-  const holds = d.holding_rows || [];
-  let html = focusHead('盘中重估', d.at ? `结论时点 ${esc(d.at)}${d.cached ? '（缓存）' : ''}` : '尚未评估', `<button class="btn sm" onclick="refreshRe()">🕐 重新评估</button>`);
+  const top = d.top_rows || [];
+  const picks = d.pick_rows || [];
+  let html = focusHead('盘中重估', d.at ? `结论时点 ${esc(d.at)}${d.cached ? '（缓存）' : ''} · 只重估两个榜` : '尚未评估 · 只重估两个榜', `<button class="btn sm" onclick="refreshRe()">🕐 重新评估</button>`);
   if (win) html += `<div class="alert-banner">⛔ ${esc(d.window_msg || '当前不在再评估可交易时段')}</div>`;
-
-  // ===== 模块一：持仓应对（最优先） =====
-  const TONE = { red:'var(--color-alert-red,#d9342b)', green:'#16a34a', blue:'var(--blue,#2563eb)', gray:'var(--muted,#888)' };
-  html += `<div class="sec-title" style="margin-top:4px">持仓应对 <small>已持有的怎么办 · ${holds.length}只 · 成本/现价/盈亏实时</small></div>`;
-  if (!holds.length) {
-    html += `<div class="empty" style="padding:14px">当前无模拟持仓 · 到「模拟炒股」买入后，这里会显示每只的应对策略</div>`;
-  } else {
-    html += `<div class="hold-list">`;
-    for (const h of holds) {
-      const pnlCls = h.pnl >= 0 ? 'up' : 'dn';
-      const color = TONE[h.tone] || TONE.gray;
-      html += `<div class="hold-card" style="border-left:3px solid ${color}">
-        <div class="hc-top">
-          <span class="nm">${esc(h.name)}</span><span class="cd">${esc(h.code)}</span>
-          <span class="hc-pnl ${pnlCls}">${h.pnl>=0?'+':''}${fmt(h.pnl,2)}%</span>
-        </div>
-        <div class="hc-mid">
-          <span>成本 <b>${fmt(h.buy_price)}</b></span><span>现价 <b>${fmt(h.px)}</b>${h.px_ts?`<small style="opacity:.6"> @${esc(h.px_ts)}</small>`:''}</span>
-          <span>浮动 <b class="${pnlCls}">${h.pnl_amt>=0?'+':''}${fmt(h.pnl_amt,0)}元</b></span>
-        </div>
-        <div class="hc-plan" style="color:${color}">${esc(h.action)} <small style="color:var(--muted)">· ${esc(h.why)}</small></div>
-        <div class="hc-keys"><span>止损 ${fmt(h.sl)}</span><span>止盈 ${fmt(h.tp1)}</span><span>${fmt(h.shares)}股</span><span>${esc(h.buy_date)}买入</span></div>
-      </div>`;
-    }
-    html += `</div>`;
-  }
-
-  // ===== 模块二：昨日筛选股评估（去掉持仓） =====
-  const heldCodes = new Set(holds.map(h => h.code));
-  const cands = (d.rows || []).filter(r => !heldCodes.has(String(r.code)));
-  html += `<div class="sec-title" style="margin-top:18px">筛选股评估 <small>对昨日筛选/自选股的现价复核 · ${cands.length}只（已剔除持仓）</small></div>`;
-  if (!cands.length) { html += `<div class="empty" style="padding:14px">暂无待评估的筛选股</div>`; }
-  for (const r of cands) {
-    html += decisionCard({
-      code: r.code, name: r.name, score: r.score, px: r.cur_px, pct: r.pct_chg,
-      action: r.action || r.verdict, verdict: r.verdict, level: r.level,
-      view: r.view, conf: r.conf, risk: r.risk,
-      buy_lo: r.buy_lo, buy_hi: r.buy_hi, sl: r.sl, tp1: r.tp1, rr_now: r.rr_now,
-      rationale: r.rationale || r.note, detail: r.detail, dup: 0
-    });
-  }
+  const cardOf = r => decisionCard({
+    code: r.code, name: r.name, score: r.score, px: r.cur_px, pct: r.pct_chg,
+    action: r.action || r.verdict, verdict: r.verdict, level: r.level,
+    view: r.verdict, conf: r.conf, risk: r.risk,
+    buy_lo: r.buy_lo, buy_hi: r.buy_hi, sl: r.sl, tp1: r.tp1, rr_now: r.rr_now,
+    rationale: r.verdict ? (r.note || r.rationale) : r.rationale,
+    detail: r.detail, dup: 0, changed: r.changed
+  });
+  // 榜一：筛选榜（公式可买档 top10，质量过滤前）
+  html += `<div class="sec-title" style="margin-top:4px">筛选榜 <small>公式可买档 top10（过滤前）· ${top.length}只 · 原公式档 → 现价重估</small></div>`;
+  if (!top.length) html += `<div class="empty" style="padding:14px">当前无筛选榜（请先跑一轮盘后批生成 top10）</div>`;
+  for (const r of top) html += cardOf(r);
+  // 榜二：买入信号（主榜 picks；质量过滤通过且结论为买入档）
+  html += `<div class="sec-title" style="margin-top:18px">买入信号（主榜） <small>screen_picks@最新交易日 · ${picks.length}只 · 原结论档 → 现价重估</small></div>`;
+  if (!picks.length) html += `<div class="empty" style="padding:14px">当前无主榜买入信号（主榜 0 只 / 全部观望）</div>`;
+  for (const r of picks) html += cardOf(r);
   app.innerHTML = html;
 };
 
@@ -91,6 +66,7 @@ function decisionCard(r) {
         ${sigChip(r)}
         <span data-pos="${esc(r.code)}">${posChip(r)}</span>${lvChip(r.level)}
         ${aux ? `<span class="chip neutral">${esc(aux)}</span>` : ''}
+        ${(r.changed !== undefined && r.changed !== null) ? `<span class="chip ${r.changed ? 'warn' : 'good'}">${r.changed ? '信号变了' : '信号未变'}</span>` : ''}
       </div>
       <div class="rs-nums">
         <span>买区 <b>${fmt(r.buy_lo)}~${fmt(r.buy_hi)}</b></span>
@@ -166,6 +142,7 @@ async function loadRescreen(force) {
   if (!d.rows || !d.rows.length) { stopPxPoll(); sec.innerHTML = `<button class="btn sm" onclick="loadRescreen(true)">🔁 盘中重筛</button><span class="hint" style="margin-left:10px">今日尚未重筛 · 10:00后点按钮</span>`; return; }
   const _rsTip = d.just_recomputed ? '<span style="color:#16a34a">刚重算✓</span>'
     : (force ? '<span style="color:#d98a00">150秒内已算过·复用</span>' : '<span class="hint">现价实时刷新</span>');
+  const fbBanner = d.fallback ? `<div class="alert-banner">💡 ${esc(d.fallback_reason || '当前候选池无“现价当下买入信号”，展示观望中分数最高的一只（仅观察，不买）')}</div>` : '';
   // v4.2：按「判定优先级」排序——能出手的 > 区内观察/等回踩 > 追高不追/观望，
   // 同档内按盘中实时分(score)降序。避免"高分但追高不追"排在"低分但可观察"前面造成困惑。
   const rankOf = r => {
@@ -180,7 +157,7 @@ async function loadRescreen(force) {
   const mfHint = (mf.mode === 'intraday')
     ? ` · 🌡️盘中环境${mf.adj >= 0 ? '+' : ''}${esc(mf.adj || 0)}(实时,非昨收)`
     : '';
-  let html = `<div class="toolbar"><span class="hint">结论 ${esc(d.at || '—')} · ${_rsTip} · 现价@${esc((d.rows && d.rows[0] && d.rows[0].px_ts) || '实时')}${mfHint} · 按判定优先(出手→观察→不追),同档按实时分 · 基准 ${esc(d.dup_base || '—')}</span><button class="btn sm ghost" onclick="loadRescreen(true)">🔁 重新重筛</button></div>`;
+  let html = fbBanner + `<div class="toolbar"><span class="hint">结论 ${esc(d.at || '—')} · ${_rsTip} · 现价@${esc((d.rows && d.rows[0] && d.rows[0].px_ts) || '实时')}${mfHint} · 只列“现价当下有买入信号”的票；无则观望中分数最高一只 · 基准 ${esc(d.dup_base || '—')}</span><button class="btn sm ghost" onclick="loadRescreen(true)">🔁 重新重筛</button></div>`;
   _rsRows = {}; for (const r of sortedRows) { html += decisionCard(r); _rsRows[String(r.code)] = { buy_lo: num(r.buy_lo), buy_hi: num(r.buy_hi), sl: num(r.sl) }; }
   sec.innerHTML = html;
   startPxPoll();

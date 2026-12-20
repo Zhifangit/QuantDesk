@@ -89,6 +89,19 @@ class TestV32Strategy(unittest.TestCase):
         v2 = screener._mkt_amt_percentile(self.con, '2024-09-26')
         self.assertAlmostEqual(v2, 99.2, places=1)
 
+    def test_screen_top_roundtrip(self):
+        con = sqlite3.connect(':memory:')
+        con.row_factory = sqlite3.Row
+        rows = [dict(rank=1, code='600000', name='浦发银行', score=80.0, level='轻仓尝试',
+                     quality_pass=0, price=10.0, pct=1.0, vol_ratio=2.5, pos_in_60d=0.5,
+                     ret60=5.0, atr_pct=2.0)]
+        qdb.replace_screen_top(con, '2026-12-18', rows)
+        out = qdb.get_screen_top(con, '2026-12-18')
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]['code'], '600000')
+        self.assertEqual(out[0]['quality_pass'], 0)
+        self.assertEqual(out[0]['rank'], 1)
+
     def test_mark_superseded_scoped_to_date(self):
         con = sqlite3.connect(':memory:')
         con.execute('CREATE TABLE conclusions(code TEXT, date TEXT, session TEXT, source TEXT, superseded INTEGER DEFAULT 0)')
