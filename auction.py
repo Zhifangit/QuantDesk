@@ -289,6 +289,21 @@ def check_auction(db):
                    vol_ratio=round(vr * 100, 2) if vr is not None else None,
                    amount=float(s.get('amount') or 0) if s else None,
                    price_source='今开' if opens.get(code) else '最新价')
+        # 竞价判定落库：供台账按"竞价确认"记账（仅竞价时段、买入档票）。
+        # verdict 取映射后的动作词（出手/谨慎出手/观望/可试探），入场价用竞价价 px。
+        if valid:
+            try:
+                db.execute(
+                    'INSERT OR REPLACE INTO auction_hist'
+                    '(code,date,amount,verdict,tag,gap_pct,vol_ratio,px,level,sig_date) '
+                    'VALUES(?,?,?,?,?,?,?,?,?,?)',
+                    (code, today, float(s.get('amount') or 0) if s else None,
+                     verdict, tag, round(gap, 2),
+                     round(vr, 4) if vr is not None else None,
+                     round(px, 3), c.get('level'), base_date))
+                db.commit()   # db_ctx 退出只 close 不 commit，这里须显式提交
+            except Exception:
+                pass
         results.append(row)
     results.sort(key=lambda r: ({'出手': 0, '谨慎出手': 1, '可试探': 2}.get(r['verdict'], 3),
                                 -(r['gap_pct'] or -99)))

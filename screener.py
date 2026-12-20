@@ -41,7 +41,8 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
     cfg = {k: qdb.get_setting(db, k) for k in (
         'screen_top_n', 'screen_amount_min', 'fmv_min', 'fmv_max', 'price_min',
         'price_max', 'turnover_min', 'turnover_max', 'screen_ytd_max',
-        'screen_big_day_min')}
+        'screen_big_day_min',
+        'screen_vr_min', 'screen_pos60_max', 'screen_amt_pct_min')}
     top_n = min(int(float(top_n or cfg['screen_top_n'] or 10)), 50)   # 尊重设置（白名单上限 50）
     if top_n > 20:
         if progress:
@@ -100,6 +101,17 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
                     break
     except Exception:
         pass
+    # v3 优化：全市场成交额近250日分位（emo_daily.amt，与回测 amt_pct 同口径；每日一个值）
+    _mkt_amt_pct = None
+    try:
+        _arows = db.execute("SELECT amt FROM emo_daily WHERE amt IS NOT NULL ORDER BY date DESC LIMIT 251").fetchall()
+        _avals = [float(r[0]) for r in _arows][::-1]
+        if len(_avals) >= 30:
+            _cur_a = _avals[-1]
+            _hist_a = _avals[:-1]
+            _mkt_amt_pct = 100.0 * sum(1 for a in _hist_a if a <= _cur_a) / len(_hist_a)
+    except Exception:
+        _mkt_amt_pct = None
     scored = []
     n_stale = 0
     for i, c in enumerate(cand):
@@ -107,6 +119,7 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
             progress(f'打分进度 {i}/{len(cand)}')
         try:
             kl = qdb.get_kline(db, c['code'], 400)
+            _frac_live = 1.0
             # 盘中实时因子：无当日bar时用spot价补一根临时bar，让RSI/位置/ATR跟上现价
             if live_features and c.get('price') and c.get('pct') is not None:
                 try:
@@ -138,6 +151,8 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
                     _auction_tail = _now.time() < _dt.time(9, 30)
                     if _auction_tail:
                         _frac = 0.02
+                    if _frac and 0.15 <= _frac <= 1.0:
+                        _frac_live = _frac
                     if _frac and ((_auction_tail and _frac == 0.02)
                                   or (0.15 <= _frac <= 1.0)):
                         f['vol_ratio'] = round(min(6.0, max(0.02, f['vol_ratio'] / _frac)), 2)
@@ -196,6 +211,21 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
                 if _bd_min > 0 and not (f.get('big_day_20')
                                         or (live_pct is not None and abs(live_pct) >= 5.0)):
                     continue   # 盘中实时涨幅≥5% 视同大阳（只影响当日盘中）
+                # v3 优化（2026-12-20）：三道信号质量过滤（设置 0/1 可关闭）
+                # 回测 2020–2026（267 笔）：放量≥2倍 + 60日位置≤0.9 + 成交额近一年前50%
+                # → 胜率 53.6%、盈亏比 1.82、PF 2.09（未过滤：45.4% / 1.23 / 1.02）
+                try:
+                    _vr_min = float(cfg.get('screen_vr_min') or 0)
+                    _p60_max = float(cfg.get('screen_pos60_max') or 1.0)
+                    _amt_min = float(cfg.get('screen_amt_pct_min') or 0)
+                except Exception:
+                    _vr_min, _p60_max, _amt_min = 0.0, 1.0, 0.0
+                if _vr_min > 0 and (f.get('vol_ratio') or 0) < _vr_min:
+                    continue
+                if _p60_max < 1.0 and (f.get('pos_in_60d') or 0) > _p60_max:
+                    continue
+                if _amt_min > 0 and _mkt_amt_pct is not None and _mkt_amt_pct < _amt_min:
+                    continue   # 全市场成交额近一年分位不足（大盘量能条件，与回测 amt_pct 同口径）
             _eff_pct = live_pct if live_pct is not None else f['pct_chg']
             if abs(_eff_pct) >= 9.75:
                 continue      # 今日涨跌停（盘中用实时涨幅）

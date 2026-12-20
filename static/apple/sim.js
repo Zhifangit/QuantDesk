@@ -43,7 +43,7 @@ PAGES.sim = async function (app) {
     // 名称带代码+股数+买价（悬停看全），现价带浮盈%：省出列宽给止盈/止损
     const nmCell = `<span title="${esc(String(p.code))} · ${num(p.shares)}股 · 成本${fmt(p.buy_price, 2)}">${esc(p.name || '')}<small style="display:block;color:var(--muted);font-size:10px">${esc(String(p.code))} · ${num(p.shares)}股</small></span>`;
     const lpCell = lp + `<small style="display:block;font-size:10px;color:${fpAmt >= 0 ? '#ff3b30' : '#16a34a'}">${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(1)}% ${fpAmt >= 0 ? '+' : ''}${fmt(fpAmt, 0)}</small>`;
-    return { n: nmCell, pb: pbCell, lp: lpCell, tp, sl, op: `<button class="link-btn" onclick="simSell('${esc(jsq(String(p.code)))}')">卖出</button>` };
+    return { n: nmCell, pb: pbCell, lp: lpCell, tp, sl, op: `<button class="link-btn" onclick="simSell('${esc(jsq(String(p.code)))}', ${num(p.shares)}, '${esc(jsq(p.name || ''))}')">卖出</button>` };
   })));
   html += sec('买入下单', '<span class="hint">100股整数手 · 价格留空按现价（偏离现价超25%会被拒）</span>', `<div style="display:flex;gap:8px;align-items:center"><input id="sim-code" class="sm input" placeholder="代码（6位）" style="flex:1" oninput="simPriceHint()"><input id="sim-price" class="sm input" type="number" step="0.01" min="0" placeholder="买入价（留空=现价）" style="width:160px"><input id="sim-shares" class="sm input" type="number" step="100" placeholder="股数" style="width:110px"><button class="btn sm" onclick="simBuy()">买入</button></div>`);
   if (closed.length) html += sec('已平仓', '', tbl([{ k: 'c', label: '代码' }, { k: 'n', label: '名称' }, { k: 'bp', label: '买价', num: 1 }, { k: 'sp', label: '卖价', num: 1 }, { k: 'pnl', label: '盈亏', num: 1 }], closed.map(p => ({ c: esc(String(p.code)), n: esc(p.name || ''), bp: fmt(p.buy_price), sp: fmt(p.sell_price), pnl: fmt(p.pnl) }))));
@@ -84,7 +84,20 @@ async function simPriceHint() {
     if (px > 0) pe.placeholder = '现价 ' + fmt(px, 2) + '（留空按此价）';
   } catch (e) { /* 查价失败不影响下单，后端仍按现价成交 */ }
 }
-async function simSell(code) { if (!confirm('确认卖出 ' + code + '？')) return; try { await api('/api/sim/sell', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) }); } catch (e) { alert((e && e.message) || e); } go('sim'); }
+async function simSell(code, shares, name) {
+  const total = Number(shares) || 0;
+  const nm = name || code;
+  const inp = prompt(`卖出 ${nm}（${code}）\n当前持仓 ${total} 股\n\n输入卖出股数（100的倍数，留空或=${total} 为全部卖出）：`, String(total));
+  if (inp === null) return;                       // 取消
+  let want = String(inp).trim() === '' ? total : parseInt(inp, 10);
+  if (!isFinite(want) || want <= 0 || want % 100 !== 0) { alert('卖出股数须为 100 的正整数倍'); return; }
+  if (want > total) { alert(`不能超过持仓 ${total} 股`); return; }
+  const tip = want >= total ? `确认全部卖出 ${nm} ${total} 股？` : `确认卖出 ${nm} ${want} 股（余 ${total - want} 股）？`;
+  if (!confirm(tip)) return;
+  try { await api('/api/sim/sell', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, shares: want }) }); }
+  catch (e) { alert((e && e.message) || e); }
+  go('sim');
+}
 /* 重估持仓：现场刷新各持仓的盘中判定（/api/reassess?refresh=1），
    重估会更新结论表 level/action，进而让 /api/sim 的应对策略用最新判定。
    重估结果不改变模拟盘持仓本身，只是刷新分析口径。 */

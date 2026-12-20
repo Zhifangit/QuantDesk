@@ -43,8 +43,8 @@ def _bars_after(db, code, sig_date, limit=6):
 
 
 
-def _judge_one(db, c, fee, now=None):
-    """返回 (t1_row or None, t5_row or None)"""
+def _judge_one(db, c, fee, now=None, entry_override=None):
+    """返回 (t1_row or None, t5_row or None)；entry_override=竞价确认价时用它当入场价"""
     code, sig_date = c['code'], c['date']
     bars = _bars_after(db, code, sig_date, 6)
     if not bars:
@@ -69,6 +69,8 @@ def _judge_one(db, c, fee, now=None):
     except Exception:
         pass
     entry = b0['open'] or sig_close or 0
+    if entry_override is not None and float(entry_override) > 0:
+        entry = float(entry_override)   # 竞价确认价优先（用户链路：竞价出手→竞价价买入）
     if entry <= 0:
         return None, None
     fee = 0.0
@@ -109,8 +111,11 @@ def _judge_one(db, c, fee, now=None):
 
 
 def check_day(db, check_date=None, now=None):
-    """核对所有已到期的结论（幂等：UNIQUE 挡住重复写入）。返回本次新增条数"""
+    """核对已到期的【买入档】结论（满仓猛干/轻仓尝试）。
+    观望/止损档不代表买入信号，不入台账——否则胜率/收益被大量观望票稀释，无法衡量策略选股能力。
+    幂等：UNIQUE 挡住重复写入。返回本次新增条数。"""
     fee = 0.0
+    BUY_LEVELS = ('满仓猛干', '轻仓尝试')
     concls = db.execute(
         "SELECT * FROM conclusions WHERE session='postmarket' AND date < ? "
         "ORDER BY date ASC, id ASC", (check_date,)).fetchall() if check_date else \
@@ -119,8 +124,22 @@ def check_day(db, check_date=None, now=None):
     n = 0
     for c in concls:
         c = dict(c)
+        if c.get('level') not in BUY_LEVELS:   # 只记买入档，观望/止损不入账
+            continue
+        # 竞价确认：查该信号日对应次日的竞价判定，只记"出手/谨慎出手"，入场价用竞价价。
+        # 竞价结果在竞价时段(9:25-9:30)打开竞价页时落库 auction_hist（sig_date=信号日）。
+        # 没有竞价记录 = 当时没做竞价验真 → 不入账（符合"竞价确认才买"的链路）。
         try:
-            t1, t5 = _judge_one(db, c, fee, now)
+            au = db.execute(
+                "SELECT verdict,px FROM auction_hist WHERE code=? AND sig_date=? "
+                "ORDER BY date DESC LIMIT 1", (c['code'], c['date'])).fetchone()
+        except Exception:
+            au = None
+        if not au or au['verdict'] not in ('出手', '谨慎出手'):
+            continue
+        entry_px = au['px'] if au['px'] and au['px'] > 0 else None
+        try:
+            t1, t5 = _judge_one(db, c, fee, now, entry_override=entry_px)
         except Exception:
             continue
         for row in (t1, t5):

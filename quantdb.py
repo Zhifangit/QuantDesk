@@ -107,6 +107,10 @@ DEFAULT_SETTINGS = {
     'screen_top_n': '10',
     'screen_ytd_max': '0',      # v2.2：现价/年内低点 上限（0=不限制；2=旧版"翻倍即剔除"）
     'screen_big_day_min': '5',  # 主榜：20日内须有单日≥5%大阳（12-11 恢复；未启动的票归蓄势池）
+    # v3 优化（2026-12-20）：主榜信号质量过滤（回测：T+5 胜率46%→54%、盈亏比1.23→1.82、PF1.02→2.13）
+    'screen_vr_min': '2',       # 信号日量比下限（≥2 倍；0=关闭）
+    'screen_pos60_max': '0.9',  # 60日位置上限（≤0.9 不追60日顶；1=关闭）
+    'screen_amt_pct_min': '50', # 信号日成交额近250日分位下限%（≥50=近一年上半区；0=关闭）
     'tp_score_min': '62',       # 未启动池·趋势池：技术面分数门槛
     'tp_pos60_min': '0.85',     # 未启动池·趋势池：60日位置下限（高位慢牛）
     'pos_full_pct': '100',      # 满仓档 = 单票全仓（只买这一支）
@@ -144,6 +148,9 @@ SETTING_SPEC = {
     'screen_top_n': ('int', 1, 50),
     'screen_ytd_max': ('float', 0, 100),
     'screen_big_day_min': ('float', 0, 20),
+    'screen_vr_min': ('float', 0, 10),
+    'screen_pos60_max': ('float', 0.1, 1.0),
+    'screen_amt_pct_min': ('float', 0, 100),
     'tp_score_min': ('float', 0, 100),
     'tp_pos60_min': ('float', 0.5, 1.0),
     'pos_full_pct': ('float', 0, 100),
@@ -339,12 +346,16 @@ def _migrate(c):
     _ensure_cols(c, 'screen_picks', [('score_raw', 'REAL'), ('action', 'TEXT')])
     # eypai_daily 罗盘预警列（幂等 ALTER：旧库补列，新库建表已含）
     _ensure_cols(c, 'eypai_daily', [('vix_mild', 'INTEGER'), ('lhb_warn', 'INTEGER')])
-    # auction_hist 竞价额历史（v4/A2：竞价量能基准=前日竞价额）——建表即可，无旧数据迁移
+    # auction_hist 竞价额历史（v4/A2：竞价量能基准=前日竞价额）
     try:
         c.execute('CREATE TABLE IF NOT EXISTS auction_hist(code TEXT, date TEXT, amount REAL, '
                   'PRIMARY KEY(code, date))')
     except Exception:
         pass
+    # 竞价判定落库（台账竞价确认用）：verdict/tag/gap/量比/竞价价/信号日/信号档位
+    _ensure_cols(c, 'auction_hist', [
+        ('verdict', 'TEXT'), ('tag', 'TEXT'), ('gap_pct', 'REAL'),
+        ('vol_ratio', 'REAL'), ('px', 'REAL'), ('level', 'TEXT'), ('sig_date', 'TEXT')])
     # ledger 分数快照列（v4：结论 upsert 改写分数时，台账样本不被污染）
     _ensure_cols(c, 'ledger', [('score_raw', 'REAL')])
     # sim_pos 费用列

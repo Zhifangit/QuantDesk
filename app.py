@@ -1737,18 +1737,31 @@ def eypai_api(refresh: int = 0):
             _MEM_CACHE.pop('basis_rt', None)
         basis_rt = _mem_cache_get('basis_rt', 60)
         if basis_rt is None:
+            # 性能优先：先读本地 ext_json.basis_conv（鳄鱼已分钟级同步落库，毫秒级），
+            # 外网请求仅作兜底且超时压到 3s——避免冷启动首屏卡在外部域名 4~12 秒。
+            try:
+                _bc = eypai_mod.get_ext(db, 'basis_conv') or {}
+                _syms = {k: dict(v_now=v.get('v_now'), delta_day=v.get('delta_day'),
+                                 asof=v.get('asof'), ok=v.get('ok'))
+                         for k, v in (_bc.get('by_sym') or {}).items() if v.get('ok')}
+                if _syms:
+                    basis_rt = dict(date=_bc.get('date'), updated=_bc.get('updated'), syms=_syms)
+            except Exception:
+                pass
+        if basis_rt is None:
             try:
                 import urllib.request as _ur
                 _req = _ur.Request('https://www.eypai.net/data/basis_conv.json',
                                    headers={'User-Agent': 'Mozilla/5.0'})
-                _bj = json.loads(_ur.urlopen(_req, timeout=12).read().decode('utf-8', 'ignore'))
+                _bj = json.loads(_ur.urlopen(_req, timeout=3).read().decode('utf-8', 'ignore'))
                 basis_rt = dict(date=_bj.get('date'), updated=_bj.get('updated'),
                                 syms={k: dict(v_now=v.get('v_now'), delta_day=v.get('delta_day'),
                                               asof=v.get('asof'), ok=v.get('ok'))
                                       for k, v in (_bj.get('by_sym') or {}).items() if v.get('ok')})
-                _mem_cache_put('basis_rt', basis_rt)
             except Exception:
                 pass
+        if basis_rt is not None:
+            _mem_cache_put('basis_rt', basis_rt)
     return JSONResponse(dict(row=row, matched=matched, emo=emo, emo_pct=emo_pct,
                              if_basis_chg=if_chg, mf_adj=mf_adj, mf_why=mf_why, gelh=gelh,
                              basis_rt=basis_rt))
@@ -1819,10 +1832,30 @@ def gelh_api(refresh: int = 0):
             except Exception:
                 pass
         cn_idx = None
+        cn_idx_stale = False
         try:
             cn_idx = gelhon_mod.cn_index_realtime()
         except Exception:
             pass
+        # A股指数走新浪实时接口，收盘后/冷启动偶发失败；失败时用上次成功快照兜底，
+        # 避免前端整行消失只剩美股。成功则落盘，供后续失败时读取。
+        if cn_idx:
+            try:
+                db.execute("INSERT OR REPLACE INTO ext_json(name,date,payload,updated) "
+                           "VALUES('cn_idx',?,?,?)",
+                           (datetime.date.today().isoformat(), json.dumps(cn_idx), ''))
+                db.commit()   # db_ctx 退出只 close 不 commit，此处必须显式提交才能让快照落盘
+            except Exception:
+                pass
+        else:
+            try:
+                _r = db.execute("SELECT payload FROM ext_json WHERE name='cn_idx' "
+                                "ORDER BY date DESC LIMIT 1").fetchone()
+                if _r and _r['payload']:
+                    cn_idx = json.loads(_r['payload'])
+                    cn_idx_stale = True
+            except Exception:
+                pass
     us_idx = None
     try:
         us_idx = gelhon_mod.global_idx_realtime()
@@ -1835,7 +1868,8 @@ def gelh_api(refresh: int = 0):
     except Exception:
         pass
     return JSONResponse(dict(arts=arts, ind=ind, us_views=us_views, us=us_rt,
-                             cn_idx=cn_idx, us_idx=us_idx, us_ext_stale=us_ext_stale,
+                             cn_idx=cn_idx, cn_idx_stale=cn_idx_stale,
+                             us_idx=us_idx, us_ext_stale=us_ext_stale,
                              news=news, news_llm=news_llm))
 
 

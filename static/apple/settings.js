@@ -21,7 +21,8 @@ PAGES.settings = async function (app) {
     ['thr_light_score', '轻仓·量化分线'], ['thr_light_rr', '轻仓·赔率线'],
     ['screen_amount_min', '筛选·成交额下限(亿)'], ['screen_top_n', '筛选·深析数量'],
     ['screen_ytd_max', '筛选·年内涨幅上限(0=不限,2=翻倍剔除)'], ['screen_big_day_min', '筛选·20日内大阳门槛%(0=关闭)'], ['tp_score_min', '预备池·趋势池分数门槛'], ['tp_pos60_min', '预备池·趋势池60日位置下限'],
-    ['pos_full_pct', '仓位·满仓档%(单票全仓)'], ['pos_light_pct', '仓位·轻仓档%(单票半仓)'],
+    ['pos_full_pct', '仓位·满仓猛干档 单票%(信号强档)'], ['pos_light_pct', '仓位·轻仓尝试档 单票%(信号普通档)'],
+    ['screen_vr_min', '主榜·放量倍数下限(≥2倍,0=关)'], ['screen_pos60_max', '主榜·60日位置上限(≤0.9,1=关)'], ['screen_amt_pct_min', '主榜·全市场成交额分位下限%(≥50,0=关)'],
     ['price_min', '筛选·股价下限(元)'], ['price_max', '筛选·股价上限(元)'],
     ['fmv_min', '流通市值下限(亿)'], ['fmv_max', '流通市值上限(亿)'],
     ['turnover_min', '换手率下限%'], ['turnover_max', '换手率上限%'],
@@ -117,7 +118,7 @@ function tsSync() {
   if (on && on.parentElement) on.parentElement.classList.toggle('off', !enabled);
 }
 async function saveSettings() {
-  const keys = ['tp_score_min', 'tp_pos60_min', 'thr_full_score', 'thr_full_conf', 'thr_full_rr', 'thr_light_score', 'thr_light_rr', 'screen_amount_min', 'screen_top_n', 'screen_ytd_max', 'screen_big_day_min', 'pos_full_pct', 'pos_light_pct', 'reassess_vr_thr', 'ledger_pos_amount', 'auction_open_lo', 'auction_open_hi', 'auction_vol_ratio', 'comm_rate', 'comm_min', 'holdings', 'price_min', 'price_max', 'fmv_min', 'fmv_max', 'turnover_min', 'turnover_max', 'trailing_stop', 'trailing_mode', 'trailing_trigger_pct', 'trailing_atr_mult'];
+  const keys = ['tp_score_min', 'tp_pos60_min', 'thr_full_score', 'thr_full_conf', 'thr_full_rr', 'thr_light_score', 'thr_light_rr', 'screen_amount_min', 'screen_top_n', 'screen_ytd_max', 'screen_big_day_min', 'screen_vr_min', 'screen_pos60_max', 'screen_amt_pct_min', 'pos_full_pct', 'pos_light_pct', 'reassess_vr_thr', 'ledger_pos_amount', 'auction_open_lo', 'auction_open_hi', 'auction_vol_ratio', 'comm_rate', 'comm_min', 'holdings', 'price_min', 'price_max', 'fmv_min', 'fmv_max', 'turnover_min', 'turnover_max', 'trailing_stop', 'trailing_mode', 'trailing_trigger_pct', 'trailing_atr_mult'];
   const body = {}; keys.forEach(k => {
     const el = document.getElementById('set_' + k);
     if (!el) return;                     // 页面上没有该项就不传，避免把库里已有值清空
