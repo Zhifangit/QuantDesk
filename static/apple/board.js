@@ -107,7 +107,7 @@ PAGES.board = async function (app) {
   const buyBody = buySignals.length
     ? tbl(COLS, buySignals.map(c => rowOf(c, true)))
     : `<div class="hint" style="padding:16px;text-align:center">✅ ${esc(buyDate || '最新交易日')} 无正常买入信号（主榜 0 只 / 全部观望）。买入档出现后会按「满仓猛干 → 轻仓尝试」汇总显示。</div>`;
-  html += sec('我的自选', `<span class="hint">${mine.length}只 · 按池顺序${pendingCnt ? ` · ${pendingCnt}只待分析` : ''}${dtOf(mine) ? ' · 结论日 ' + esc(dtOf(mine.filter(c => !c._pending))) : ''} · <b style="color:#e6930a">自选个股单独分析，非主策略信号（不受主榜质量/量能闸门约束）</b></span>`, tbl(COLS, mine.map(c => rowOf(c, false))));
+  html += sec('我的自选', `<span class="hint">${mine.length}只 · 按池顺序${pendingCnt ? ` · ${pendingCnt}只待分析` : ''}${dtOf(mine) ? ' · 结论日 ' + esc(dtOf(mine.filter(c => !c._pending))) : ''} · <b style="color:#e6930a">自选仅作观察；非主榜票统一显示观望（不参与主策略）</b></span>`, tbl(COLS, mine.map(c => rowOf(c, false))));
   const gateFailN = picked.filter(c => c._gateFail).length;
   html += sec('筛选榜（公式可买档 top10）', `<span class="hint">${picked.length}只 · 按分数排序${gateFailN ? ` · <b style="color:#e6930a">${gateFailN}只未过质量过滤=观望</b>` : ''} · ${esc(picked[0] && picked[0].date || '')}</span>`, tbl(COLS, picked.map(c => rowOf(c, true))));
   html += sec('⏳ 待量能观察（只差250日成交额分位）', `<span class="hint">${needVol.length}只 · 量比/60日位置/ret60 等其他条件已通过；全市场成交额近250日分位＜50% → 仅观察，不买</span>`, needVol.length ? tbl(COLS, needVol.map(c => rowOf(c, true))) : `<div class="hint" style="padding:14px;text-align:center">当前没有“只差量能”的候选</div>`);

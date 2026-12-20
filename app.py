@@ -601,9 +601,11 @@ def run_pipeline(session='postmarket', do_screen=True):
         # 与 conclusions 的 12-09 脱节，且 superseded 标记永远命中 0 行。
         data_date = qdb.latest_trade_date(db) or today
         targets = [(c['code'], c['name'], c['category'], 'watchlist') for c in qdb.watchlist(db)]
+        pick_codes = set()
         if do_screen:
             _log('全市场筛选...')
             picks = screener.screen(db, progress=_log)
+            pick_codes = {p['code'] for p in picks}
             known = {t[0] for t in targets}
             qdb.clear_picks(db, data_date)
             for p in picks:
@@ -668,6 +670,10 @@ def run_pipeline(session='postmarket', do_screen=True):
                 a = score_and_level(db, code, name, cat, session=session, source=src)
                 if not a:
                     continue
+                # v3.2.3 统一口径：自选股也按主榜闸门展示；未进主榜 picks 的自选票不给满仓/轻仓档
+                if src == 'watchlist' and code not in pick_codes and a.get('level') in ('满仓猛干', '轻仓尝试'):
+                    a['level'] = '观望'
+                    a['action'] = '观察（非主榜，不参与主策略）'
                 save_analysis(db, a, session, src)
                 ok += 1
                 z = a['zones']
@@ -1074,6 +1080,14 @@ def overview():
         top_buyable = qdb.get_screen_top(db, qdb.latest_trade_date(db))
         # 待量能榜：除250日成交额分位外，其他质量条件全过（只差量能闸）；仅观察，不是买入信号
         need_volume = [r for r in top_buyable if r.get('need_volume')]
+        # v3.2.3 统一口径：只有主榜 picks@最新交易日可以是满仓/轻仓；自选、持仓、重筛等非主榜票
+        # 即使个股分析给出“轻仓尝试”，看板/自选/KPI 一律显示为观望（不参与主策略）。
+        _pick_codes = {p['code'] for p in picks}
+        for _c in concls:
+            if _c.get('code') not in _pick_codes and _c.get('level') in ('满仓猛干', '轻仓尝试'):
+                _c['level_orig'] = _c.get('level')
+                _c['level'] = '观望'
+                _c['action'] = '观察（非主榜，不参与主策略）'
         try:   # v3：行业（申万一级近似）随榜单/结论下发，方便按行业挑票
             _imap = qdb.industry_map(db, [c['code'] for c in concls] + [p['code'] for p in picks])
             for c in concls:

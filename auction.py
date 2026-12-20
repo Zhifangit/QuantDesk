@@ -193,6 +193,10 @@ def check_auction(db):
     import ledger as _led
     for c in hot:
         code = c['code']
+        # v3.2.3 统一口径：只有主榜 picks 能出买入判定；自选股即使个股结论是轻仓/满仓，这里也按观望
+        if code not in picks and c.get('level') in ('满仓猛干', '轻仓尝试'):
+            c = dict(c)
+            c['level'] = '观望'
         s = spot.get(code)
         # v3.2：基准 K 线必须是信号日 T 当天（最新交易日）；缺失/滞后不再拿更早的收盘凑数
         base = db.execute('SELECT date, close, amount FROM kline WHERE code=? AND date=?',
