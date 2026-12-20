@@ -92,9 +92,12 @@ async function openDetail(code) {
   // 详情图改用 SVG 渲染，避开 GPU Canvas 合成；tooltip/十字线/dataZoom 仍由 ECharts 统一处理。
   chart = echarts.init(document.getElementById('chart'), null, { renderer: 'svg' });
   const GRID = '#86868b', SPLIT = 'rgba(0,0,0,.06)';
+  // 悬停不改任何 series 样式（避免某些环境 emphasis 把 candlestick/bar 画成透明）
+  series.forEach(s => { s.emphasis = { disabled: true }; });
   chart.setOption({
     tooltip: { trigger: 'axis', axisPointer: { type: 'cross' }, backgroundColor: '#fff', borderColor: 'rgba(0,0,0,.1)', textStyle: { color: '#1d1d1f', fontSize: 12 }, extraCssText: 'box-shadow:0 12px 32px rgba(0,0,0,.14);border-radius:12px;padding:10px 12px;', formatter: function (ps) { const p = ps.find(x => x.seriesType === 'candlestick') || ps[0]; if (!p) return ''; const i = p.dataIndex, k = kl[i]; if (!k) return ''; const prev = i > 0 ? kl[i - 1].close : k.open; const pct = prev ? ((k.close / prev - 1) * 100).toFixed(2) : '0.00'; const cc = k.close >= prev ? UP : DN; return `<b>${esc(k.date)}</b><br>开: ${k.open.toFixed(2)} 收: <b style="color:${cc}">${k.close.toFixed(2)}</b><br>低: ${k.low.toFixed(2)} 高: ${k.high.toFixed(2)}<br>涨跌幅: <b style="color:${cc}">${pct >= 0 ? '+' : ''}${pct}%</b>`; } },
-    axisPointer: { link: [{ xAxisIndex: 'all' }] },
+    // v3.2.3：部分机器 hover 的 emphasis 重绘会把 K/MACD 柱画没；关闭悬停高亮，保留十字线与 tooltip
+    axisPointer: { link: [{ xAxisIndex: 'all' }], triggerEmphasis: false },
     // 图例只留主图5项：副图 MACD/DIF/DEA 放图例会在窄屏挤成两行重叠，改用右侧价位标注区同栏说明
     legend: { top: 0, data: ['K', 'MA5', 'MA10', 'MA20', 'MA60'], textStyle: { color: GRID, fontSize: 11 }, itemWidth: 12, itemHeight: 8, itemGap: isNarrow ? 8 : 12 },
     // right 保留 88px 给右侧价位标注（买区/止盈/止损 position:end），不能压太窄否则文字被裁
