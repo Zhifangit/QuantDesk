@@ -44,7 +44,7 @@ def _bars_after(db, code, sig_date, limit=6):
 
 
 def _judge_one(db, c, fee, now=None, entry_override=None):
-    """返回已到期的走势行 list（T1 / T3 / T5；v3.2 新增 T3 与主策略 T+3 对齐）。
+    """返回已到期的走势行 list（T1 / T2 / T3 / T5；2026-12-20 网格确认主策略 T+2）。
     entry_override=竞价确认价时用它当入场价。"""
     code, sig_date = c['code'], c['date']
     bars = _bars_after(db, code, sig_date, 6)
@@ -101,7 +101,7 @@ def _judge_one(db, c, fee, now=None, entry_override=None):
     # T+1 = 次日开盘买 → 再下一个交易日收盘（A股当日买入不可卖）
     # T+3 = 主策略：买入后第 3 个交易日收盘卖（v3.2 新增，与研究/看板口径一致）
     # T+5 = 持有 5 个交易日（旧口径保留）
-    for hold, horizon in ((1, 'T1'), (3, 'T3'), (5, 'T5')):
+    for hold, horizon in ((1, 'T1'), (2, 'T2'), (3, 'T3'), (5, 'T5')):
         rr = _row(hold, horizon)
         if rr:
             out.append(rr)
@@ -138,14 +138,14 @@ def _auto_auction_entry(db, c):
 
 
 def check_day(db, check_date=None, now=None):
-    """核对已到期的【买入档】结论（满仓猛干/轻仓尝试），写入 T1/T3/T5 走势行。
+    """核对已到期的【买入档】结论（满仓猛干/轻仓尝试），写入 T1/T2/T3/T5 走势行。
 
     v3.2：
     - 只记主策略来源 `source='screen'`（盘后主榜 picks 的结论），避免 watchpool/自选/旧残留
       买入档混入策略绩效；
     - 竞价确认优先用 auction_hist 的 出手/谨慎出手；无手动竞价记录时用次日开盘价按同一
       竞价规则自动复核（_auto_auction_entry），让主策略每笔信号都能自动落台账；
-    - 新增 T3（买入后第 3 个交易日收盘）与主策略 T+3 对齐；T1/T5 保留。
+    - 2026-12-20 网格确认主策略 T+2（买入后第 2 个交易日收盘）；T1/T3/T5 保留对照。
     幂等：UNIQUE 挡住重复写入。返回本次新增条数。
     """
     fee = 0.0
@@ -229,6 +229,7 @@ def stats(db):
     # 优先非 sim 来源、再取最新。
     cur_rows = [r for r in rows if not int(r.get('lookahead') or 0)]   # v3: 只记走势；前视样本留档不计入统计（与 docstring/前端文案一致）
     t1 = [r for r in cur_rows if (r.get('horizon') or 'T1') == 'T1']
+    t2 = [r for r in cur_rows if (r.get('horizon') or 'T1') == 'T2']
     t3 = [r for r in cur_rows if (r.get('horizon') or 'T1') == 'T3']
     t5 = [r for r in cur_rows if (r.get('horizon') or 'T1') == 'T5']
     look = [r for r in rows if int(r.get('lookahead') or 0)]
@@ -243,7 +244,7 @@ def stats(db):
     for r in rows:
         k = r.get('engine_version') or 'v1'
         ver[k] = ver.get(k, 0) + 1
-    return dict(t1=_agg(t1), t3=_agg(t3), t5=_agg(t5), by_level=by_level,
+    return dict(t1=_agg(t1), t2=_agg(t2), t3=_agg(t3), t5=_agg(t5), by_level=by_level,
                 dirty=len(look), total_rows=len(rows),
                 version_breakdown=ver,
                 version=_engine_version(),

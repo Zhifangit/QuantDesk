@@ -621,6 +621,37 @@ def get_picks(db, date=None):
         'SELECT * FROM screen_picks WHERE date=? ORDER BY COALESCE(score_raw, score) DESC', (date,))]
 
 
+def replace_screen_top(db, date, rows):
+    """v3.2.1：保存当日「公式可买档 top10 候选」（先排名后质量过滤；仅展示/透明用，不是买入信号）。"""
+    db.execute('CREATE TABLE IF NOT EXISTS screen_top ('
+               'date TEXT NOT NULL, rank INTEGER, code TEXT NOT NULL, name TEXT, '
+               'score REAL, level TEXT, quality_pass INTEGER DEFAULT 0, price REAL, pct REAL, '
+               'vol_ratio REAL, pos_in_60d REAL, ret60 REAL, atr_pct REAL, '
+               'PRIMARY KEY(date, code))')
+    db.execute('DELETE FROM screen_top WHERE date=?', (date,))
+    for r in (rows or []):
+        db.execute('INSERT OR REPLACE INTO screen_top '
+                   '(date,rank,code,name,score,level,quality_pass,price,pct,vol_ratio,pos_in_60d,ret60,atr_pct) '
+                   'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                   (date, int(r.get('rank') or 0), r['code'], r.get('name'), r.get('score'),
+                    r.get('level'), int(bool(r.get('quality_pass'))), r.get('price'), r.get('pct'),
+                    r.get('vol_ratio'), r.get('pos_in_60d'), r.get('ret60'), r.get('atr_pct')))
+    db.commit()
+
+
+def get_screen_top(db, date=None):
+    """当日公式可买档 top10（未质量过滤的原始候选榜；quality_pass=是否通过质量过滤）。"""
+    if not date:
+        date = latest_trade_date(db)
+    if not date:
+        return []
+    try:
+        return [dict(x) for x in db.execute(
+            'SELECT * FROM screen_top WHERE date=? ORDER BY rank', (date,))]
+    except Exception:
+        return []
+
+
 # ---------------- EPS ----------------
 def save_eps(db, rows):
     if rows:

@@ -67,14 +67,23 @@ function auctionBoardTables(ov) {
     : { code: w.code, name: w.name || w.code, level: '待分析' })
     .sort((a, b) => wlOrder.indexOf(a.code) - wlOrder.indexOf(b.code));
   let out = sec('📋 我的自选（结论看板）', `<span class="hint">${mine.length}只 · 按池顺序</span>`, tbl(COLS, mine.map(rowOf)));
-  // ② 筛选标的（按原始分）
-  const picked = (ov.picks || []).map(p => {
-    const c = conMap[p.code] || {};
-    return Object.assign({}, c, { code: p.code, name: p.name || c.name || p.code,
-      score_raw: c.score_raw != null ? c.score_raw : (p.score_raw != null ? p.score_raw : p.score),
-      level: c.level || '待深析' });
-  }).sort((a, b) => num(b.score_raw) - num(a.score_raw));
-  out += sec('🔍 筛选标的（结论看板）', `<span class="hint">${picked.length}只 · 按原始分</span>`, tbl(COLS, picked.map(rowOf)));
+  // ② 筛选榜：公式可买档 top10（过滤前）；没有结论的显示公式档位，不叫“待深析”
+  const topRaw = ov.top_buyable || [];
+  const picked = topRaw.length ? topRaw.map(t => {
+      const c = conMap[t.code] || {};
+      return Object.assign({}, c, { code: t.code, name: t.name || c.name || t.code,
+        score_raw: c.score_raw != null ? c.score_raw : t.score,
+        px: c.px != null ? c.px : t.price, pct: c.pct != null ? c.pct : t.pct,
+        level: c.level || t.level || '—',
+        pass: t.quality_pass ? 1 : 0 });
+    }) : (ov.picks || []).map(p => {
+      const c = conMap[p.code] || {};
+      return Object.assign({}, c, { code: p.code, name: p.name || c.name || p.code,
+        score_raw: c.score_raw != null ? c.score_raw : (p.score_raw != null ? p.score_raw : p.score),
+        level: c.level || '—' });
+    });
+  const passN = picked.filter(x => x.pass === 1).length;
+  out += sec('🔍 筛选榜（公式可买档 top10）', `<span class="hint">${picked.length}只 · 质量通过 ${passN} 只（仅通过=主榜）· 按原始分</span>`, tbl(COLS, picked.map(rowOf)));
   // ③ 买入信号（仅最新交易日，档位优先）
   const buyDate = String(ov.latest_trade_date || '');
   const RANK = { '满仓猛干': 0, '轻仓尝试': 1 };

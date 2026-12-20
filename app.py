@@ -595,7 +595,7 @@ def run_pipeline(session='postmarket', do_screen=True):
         dq, dq_score = data_quality_check(db)
         _log(f'数据体检: {dq_score}/100（{sum(1 for i in dq if i["level"]!="ok")} 项异常）')
         n_led = ledger_mod.check_day(db, qdb.latest_trade_date(db))
-        _log(f'台账核对: 新增 {n_led} 行（T+1/T+3/T+5；主策略 T+3）')
+        _log(f'台账核对: 新增 {n_led} 行（T+1/T+2/T+3/T+5；主策略 T+2）')
         # v2.2 修：picks / superseded 必须挂在「数据日」而不是「日历今天」。
         # 跨零点跑盘后批时（例如 12-10 凌晨分析 12-09 数据），旧代码会把 picks 记到 12-10，
         # 与 conclusions 的 12-09 脱节，且 superseded 标记永远命中 0 行。
@@ -1061,6 +1061,8 @@ def overview():
             c['eps_bonus'] = feats.get('eps_bonus')
         # v3.2.1：只展示最新交易日的主榜；不能回退到更早的非空榜单（否则本轮 0 票时仍显示旧榜）
         picks = qdb.get_picks(db, qdb.latest_trade_date(db))
+        # 公式可买档 top10（质量过滤前，展示透明候选榜；quality_pass=1 才是主榜 picks）
+        top_buyable = qdb.get_screen_top(db, qdb.latest_trade_date(db))
         try:   # v3：行业（申万一级近似）随榜单/结论下发，方便按行业挑票
             _imap = qdb.industry_map(db, [c['code'] for c in concls] + [p['code'] for p in picks])
             for c in concls:
@@ -1105,7 +1107,7 @@ def overview():
         warn = [i for i in dq if i['level'] in ('error', 'warn')]
         notice = '；'.join(f'{i["title"]}' for i in warn[:3]) if warn else ''
         _payload = dict(
-            conclusions=concls, watchlist=qdb.watchlist(db), picks=picks,
+            conclusions=concls, watchlist=qdb.watchlist(db), picks=picks, top_buyable=top_buyable,
             market_temp=_mtv2, mainline=_mainline, risk_tags=_risk,
             colors=engine.LEVEL_COLORS, running=STATE['running'], started_at=STATE['started_at'],
             last_run=STATE['last_run'], log=STATE['log'][-30:],

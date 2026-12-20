@@ -352,6 +352,24 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
                 progress(f'跳过 {n_stale} 只（当日K线缺失或滞后）')
             progress(f'主榜 v3.2 完成：top{top_n} 可买档 {len(buy_entries[:top_n])} 只，'
                      f'质量过滤后 {len(picks)} 只: ' + ','.join(p['code'] for p in picks))
+        # v3.2.1：把「公式可买档 top10（过滤前）」也落库，供看板/竞价页展示透明候选榜；
+        # quality_pass=1 才是主榜 picks（可进入分析/买入信号）。未通过的显示公式档，不是买入信号。
+        try:
+            _pick_codes = {p['code'] for p in picks}
+            _top_rows = []
+            for _rk, _e in enumerate(buy_entries[:top_n], 1):
+                _f = _e['f']
+                _top_rows.append(dict(
+                    rank=_rk, code=_e['code'], name=_e['name'], score=float(_e['score'] or 0),
+                    level=_e['prelim'], quality_pass=int(_e['code'] in _pick_codes),
+                    price=float(_e['price'] or 0), pct=float(_e['pct'] or 0),
+                    vol_ratio=float(_f.get('vol_ratio') or 0),
+                    pos_in_60d=float(_f.get('pos_in_60d') or 0),
+                    ret60=float(_f.get('ret60') or 0), atr_pct=float(_f.get('atr_pct') or 0)))
+            qdb.replace_screen_top(db, lt, _top_rows)
+        except Exception as ee:
+            if progress:
+                progress(f'候选榜 top10 落库失败(忽略): {str(ee)[:80]}')
         return picks
 
     # v2.2：排序用 score_raw —— 四色定档吃的是 score_raw，榜单名次必须同口径
