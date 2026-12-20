@@ -1,6 +1,14 @@
 # -*- coding: utf-8 -*-
 """QuantDesk v3.2 最终主策略回测（与实盘 screener / 竞价 / T+3 口径对齐）
 
+⚠ 2026-12-20 晚口径更正（重要）：
+  本脚本的 frozen 1,073 只票池 **未施加原策略 fmv≥100亿 过滤**，也不是全市场；仅用于复现
+  研究期 S2 的 184 笔/55.4%/1.805%/CAGR13.63%/MDD-9.17%/Sharpe2.01（该结果带票池选择偏差，不可作实盘预期）。
+  用户最终口径（保留 fmv≥100亿，去掉换手限制）的回测见：
+    backtest_fast.py（并行算全部候选）+ research_opt/redteam_fmv_eval.py（fmv100 票池评估）
+  结果：旧基准 285笔 49.5%/+0.94%/CAGR8.06%/MDD-38.41%/Sharpe0.86；S2 170笔 54.1%/+1.52%/CAGR11.07%/MDD-11.20%/Sharpe1.65。
+  参见 docs/OPT_20261220_REDTEAM.md §0.2。
+
 主策略 S2（2026-12-20 研究定稿；见 research_opt/fullpool/REPORT.md 与 docs/OPT_20261220.md）：
   1) T 日收盘：全市场公式可买档（满仓猛干 / 轻仓尝试，不含 LLM；temp/mkt 用 market_regime 共享代理）
      按 (满仓优先, score 降序, code 升序) 排名取前 TOPN=10（top10-buyable，先排名后过滤）；

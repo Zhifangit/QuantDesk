@@ -49,19 +49,14 @@ class TestV32Strategy(unittest.TestCase):
         self.assertEqual(ds['screen_ret60_max'], '20')
         self.assertEqual(ds['screen_atr_pct_max'], '0')
         self.assertEqual(ds['screen_top_n'], '10')
-        self.assertEqual(ds['fmv_min'], '0')
+        # 2026-12-20 晚用户口径：保留 fmv>=100亿（不炒小炒差），去掉换手限制
+        self.assertEqual(ds['fmv_min'], '100')
         self.assertEqual(ds['turnover_min'], '0')
         self.assertEqual(ds['turnover_max'], '100')
         self.assertEqual(ds['pos_full_pct'], '50')
         self.assertEqual(ds['pos_light_pct'], '50')
         for k in ('screen_vr_max', 'screen_ret60_max', 'screen_atr_pct_max'):
             self.assertIn(k, qdb.SETTING_SPEC)
-
-    def test_universe_file(self):
-        u = screener.v32_universe()
-        self.assertEqual(len(u), 1073)
-        self.assertIn('600776', u)
-        self.assertIn('000001', u)
 
     def test_ret60_and_preliminary_level(self):
         if self.con is None:

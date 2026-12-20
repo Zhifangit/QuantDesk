@@ -1,0 +1,1008 @@
+{
+ "strict_live": {
+  "base_F305": {
+   "rank1": 274,
+   "all": 328,
+   "periods": {
+    "full": {
+     "trade": {
+      "n": 274,
+      "win": 47.1,
+      "mean": 0.882,
+      "median": -0.282,
+      "pl": 1.62,
+      "pf": 1.44,
+      "t": 1.95
+     },
+     "portfolio": {
+      "final": 233.5,
+      "cagr": 7.63,
+      "mdd": -31.61,
+      "sharpe": 0.84,
+      "calmar": 0.24,
+      "n": 270,
+      "win": 46.7,
+      "pl": 1.61,
+      "pf": 1.4,
+      "avg_expo": null
+     }
+    },
+    "2015-2016": {
+     "trade": {
+      "n": 16,
+      "win": 50.0,
+      "mean": -2.105,
+      "median": 0.058,
+      "pl": 0.48,
+      "pf": 0.48,
+      "t": -0.91
+     },
+     "portfolio": {
+      "final": 83.0,
+      "cagr": -9.37,
+      "mdd": -28.71,
+      "sharpe": -1.31,
+      "calmar": -0.33,
+      "n": 16,
+      "win": 50.0,
+      "pl": 0.48,
+      "pf": 0.48,
+      "avg_expo": null
+     }
+    },
+    "train_2015_2021": {
+     "trade": {
+      "n": 147,
+      "win": 47.6,
+      "mean": 0.546,
+      "median": -0.177,
+      "pl": 1.37,
+      "pf": 1.25,
+      "t": 0.86
+     },
+     "portfolio": {
+      "final": 131.3,
+      "cagr": 4.1,
+      "mdd": -31.61,
+      "sharpe": 0.48,
+      "calmar": 0.13,
+      "n": 144,
+      "win": 47.2,
+      "pl": 1.36,
+      "pf": 1.22,
+      "avg_expo": null
+     }
+    },
+    "oos_2022_2026": {
+     "trade": {
+      "n": 127,
+      "win": 46.5,
+      "mean": 1.271,
+      "median": -0.417,
+      "pl": 1.97,
+      "pf": 1.71,
+      "t": 1.96
+     },
+     "portfolio": {
+      "final": 177.8,
+      "cagr": 12.83,
+      "mdd": -15.33,
+      "sharpe": 1.33,
+      "calmar": 0.84,
+      "n": 126,
+      "win": 46.0,
+      "pl": 1.96,
+      "pf": 1.67,
+      "avg_expo": null
+     }
+    },
+    "2015_2019": {
+     "trade": {
+      "n": 67,
+      "win": 49.3,
+      "mean": -0.825,
+      "median": -0.127,
+      "pl": 0.74,
+      "pf": 0.71,
+      "t": -0.99
+     },
+     "portfolio": {
+      "final": 76.3,
+      "cagr": -5.45,
+      "mdd": -31.61,
+      "sharpe": -0.79,
+      "calmar": -0.17,
+      "n": 67,
+      "win": 49.3,
+      "pl": 0.74,
+      "pf": 0.71,
+      "avg_expo": null
+     }
+    },
+    "2020_2026": {
+     "trade": {
+      "n": 207,
+      "win": 46.4,
+      "mean": 1.435,
+      "median": -0.327,
+      "pl": 2.12,
+      "pf": 1.83,
+      "t": 2.7
+     },
+     "portfolio": {
+      "final": 306.2,
+      "cagr": 18.18,
+      "mdd": -16.5,
+      "sharpe": 1.62,
+      "calmar": 1.1,
+      "n": 203,
+      "win": 45.8,
+      "pl": 2.11,
+      "pf": 1.78,
+      "avg_expo": null
+     }
+    },
+    "2024_2026": {
+     "trade": {
+      "n": 84,
+      "win": 48.8,
+      "mean": 1.381,
+      "median": -0.157,
+      "pl": 1.82,
+      "pf": 1.73,
+      "t": 1.67
+     },
+     "portfolio": {
+      "final": 164.4,
+      "cagr": 19.07,
+      "mdd": -15.33,
+      "sharpe": 1.67,
+      "calmar": 1.24,
+      "n": 83,
+      "win": 48.2,
+      "pl": 1.8,
+      "pf": 1.68,
+      "avg_expo": null
+     }
+    }
+   }
+  },
+  "S1_ret60": {
+   "rank1": 218,
+   "all": 261,
+   "periods": {
+    "full": {
+     "trade": {
+      "n": 218,
+      "win": 48.2,
+      "mean": 1.111,
+      "median": -0.127,
+      "pl": 1.81,
+      "pf": 1.68,
+      "t": 2.57
+     },
+     "portfolio": {
+      "final": 290.1,
+      "cagr": 9.67,
+      "mdd": -15.03,
+      "sharpe": 1.32,
+      "calmar": 0.64,
+      "n": 215,
+      "win": 47.9,
+      "pl": 1.78,
+      "pf": 1.64,
+      "avg_expo": null
+     }
+    },
+    "2015-2016": {
+     "trade": {
+      "n": 9,
+      "win": 66.7,
+      "mean": 2.907,
+      "median": 2.193,
+      "pl": 12.72,
+      "pf": 25.43,
+      "t": 2.57
+     },
+     "portfolio": {
+      "final": 113.7,
+      "cagr": 7.02,
+      "mdd": -0.47,
+      "sharpe": 2.79,
+      "calmar": 14.88,
+      "n": 9,
+      "win": 66.7,
+      "pl": 12.72,
+      "pf": 25.43,
+      "avg_expo": null
+     }
+    },
+    "train_2015_2021": {
+     "trade": {
+      "n": 120,
+      "win": 48.3,
+      "mean": 0.917,
+      "median": -0.127,
+      "pl": 1.65,
+      "pf": 1.54,
+      "t": 1.66
+     },
+     "portfolio": {
+      "final": 164.5,
+      "cagr": 7.63,
+      "mdd": -15.03,
+      "sharpe": 1.16,
+      "calmar": 0.51,
+      "n": 118,
+      "win": 48.3,
+      "pl": 1.63,
+      "pf": 1.52,
+      "avg_expo": null
+     }
+    },
+    "oos_2022_2026": {
+     "trade": {
+      "n": 98,
+      "win": 48.0,
+      "mean": 1.348,
+      "median": -0.237,
+      "pl": 2.01,
+      "pf": 1.85,
+      "t": 1.97
+     },
+     "portfolio": {
+      "final": 176.4,
+      "cagr": 12.63,
+      "mdd": -9.95,
+      "sharpe": 1.51,
+      "calmar": 1.27,
+      "n": 97,
+      "win": 47.4,
+      "pl": 1.99,
+      "pf": 1.8,
+      "avg_expo": null
+     }
+    },
+    "2015_2019": {
+     "trade": {
+      "n": 51,
+      "win": 52.9,
+      "mean": 0.562,
+      "median": 0.753,
+      "pl": 1.16,
+      "pf": 1.31,
+      "t": 0.78
+     },
+     "portfolio": {
+      "final": 118.9,
+      "cagr": 3.64,
+      "mdd": -15.03,
+      "sharpe": 0.85,
+      "calmar": 0.24,
+      "n": 51,
+      "win": 52.9,
+      "pl": 1.16,
+      "pf": 1.31,
+      "avg_expo": null
+     }
+    },
+    "2020_2026": {
+     "trade": {
+      "n": 167,
+      "win": 46.7,
+      "mean": 1.278,
+      "median": -0.257,
+      "pl": 2.06,
+      "pf": 1.81,
+      "t": 2.46
+     },
+     "portfolio": {
+      "final": 244.1,
+      "cagr": 14.25,
+      "mdd": -13.94,
+      "sharpe": 1.57,
+      "calmar": 1.02,
+      "n": 164,
+      "win": 46.3,
+      "pl": 2.03,
+      "pf": 1.76,
+      "avg_expo": null
+     }
+    },
+    "2024_2026": {
+     "trade": {
+      "n": 66,
+      "win": 54.5,
+      "mean": 1.775,
+      "median": 0.168,
+      "pl": 1.78,
+      "pf": 2.13,
+      "t": 1.96
+     },
+     "portfolio": {
+      "final": 165.5,
+      "cagr": 19.34,
+      "mdd": -9.95,
+      "sharpe": 1.95,
+      "calmar": 1.94,
+      "n": 65,
+      "win": 53.8,
+      "pl": 1.75,
+      "pf": 2.05,
+      "avg_expo": null
+     }
+    }
+   }
+  },
+  "S2": {
+   "rank1": 163,
+   "all": 192,
+   "periods": {
+    "full": {
+     "trade": {
+      "n": 163,
+      "win": 52.1,
+      "mean": 1.444,
+      "median": 0.173,
+      "pl": 1.77,
+      "pf": 1.93,
+      "t": 2.86
+     },
+     "portfolio": {
+      "final": 299.6,
+      "cagr": 9.98,
+      "mdd": -13.85,
+      "sharpe": 1.54,
+      "calmar": 0.72,
+      "n": 161,
+      "win": 52.2,
+      "pl": 1.74,
+      "pf": 1.89,
+      "avg_expo": null
+     }
+    },
+    "2015-2016": {
+     "trade": {
+      "n": 7,
+      "win": 71.4,
+      "mean": 3.543,
+      "median": 3.343,
+      "pl": 10.91,
+      "pf": 27.27,
+      "t": 2.6
+     },
+     "portfolio": {
+      "final": 113.0,
+      "cagr": 6.64,
+      "mdd": -0.41,
+      "sharpe": 2.69,
+      "calmar": 16.26,
+      "n": 7,
+      "win": 71.4,
+      "pl": 10.91,
+      "pf": 27.27,
+      "avg_expo": null
+     }
+    },
+    "train_2015_2021": {
+     "trade": {
+      "n": 91,
+      "win": 49.5,
+      "mean": 0.881,
+      "median": -0.127,
+      "pl": 1.57,
+      "pf": 1.54,
+      "t": 1.49
+     },
+     "portfolio": {
+      "final": 151.1,
+      "cagr": 6.29,
+      "mdd": -13.85,
+      "sharpe": 1.17,
+      "calmar": 0.45,
+      "n": 90,
+      "win": 50.0,
+      "pl": 1.54,
+      "pf": 1.54,
+      "avg_expo": null
+     }
+    },
+    "oos_2022_2026": {
+     "trade": {
+      "n": 72,
+      "win": 55.6,
+      "mean": 2.156,
+      "median": 0.498,
+      "pl": 1.99,
+      "pf": 2.49,
+      "t": 2.5
+     },
+     "portfolio": {
+      "final": 198.2,
+      "cagr": 15.43,
+      "mdd": -8.12,
+      "sharpe": 1.98,
+      "calmar": 1.9,
+      "n": 71,
+      "win": 54.9,
+      "pl": 1.97,
+      "pf": 2.41,
+      "avg_expo": null
+     }
+    },
+    "2015_2019": {
+     "trade": {
+      "n": 40,
+      "win": 52.5,
+      "mean": 0.704,
+      "median": 0.488,
+      "pl": 1.26,
+      "pf": 1.39,
+      "t": 0.85
+     },
+     "portfolio": {
+      "final": 118.9,
+      "cagr": 3.65,
+      "mdd": -13.32,
+      "sharpe": 0.95,
+      "calmar": 0.27,
+      "n": 40,
+      "win": 52.5,
+      "pl": 1.26,
+      "pf": 1.39,
+      "avg_expo": null
+     }
+    },
+    "2020_2026": {
+     "trade": {
+      "n": 123,
+      "win": 52.0,
+      "mean": 1.685,
+      "median": 0.143,
+      "pl": 1.97,
+      "pf": 2.14,
+      "t": 2.75
+     },
+     "portfolio": {
+      "final": 251.9,
+      "cagr": 14.79,
+      "mdd": -9.82,
+      "sharpe": 1.86,
+      "calmar": 1.51,
+      "n": 121,
+      "win": 52.1,
+      "pl": 1.93,
+      "pf": 2.09,
+      "avg_expo": null
+     }
+    },
+    "2024_2026": {
+     "trade": {
+      "n": 52,
+      "win": 57.7,
+      "mean": 2.282,
+      "median": 0.498,
+      "pl": 1.88,
+      "pf": 2.56,
+      "t": 2.14
+     },
+     "portfolio": {
+      "final": 166.9,
+      "cagr": 19.71,
+      "mdd": -8.12,
+      "sharpe": 2.18,
+      "calmar": 2.43,
+      "n": 51,
+      "win": 56.9,
+      "pl": 1.86,
+      "pf": 2.45,
+      "avg_expo": null
+     }
+    }
+   }
+  }
+ },
+ "strict_1073": {
+  "base_F305": {
+   "rank1": 274,
+   "all": 328,
+   "periods": {
+    "full": {
+     "trade": {
+      "n": 274,
+      "win": 47.1,
+      "mean": 0.882,
+      "median": -0.282,
+      "pl": 1.62,
+      "pf": 1.44,
+      "t": 1.95
+     },
+     "portfolio": {
+      "final": 233.5,
+      "cagr": 7.63,
+      "mdd": -31.61,
+      "sharpe": 0.84,
+      "calmar": 0.24,
+      "n": 270,
+      "win": 46.7,
+      "pl": 1.61,
+      "pf": 1.4,
+      "avg_expo": null
+     }
+    },
+    "2015-2016": {
+     "trade": {
+      "n": 16,
+      "win": 50.0,
+      "mean": -2.105,
+      "median": 0.058,
+      "pl": 0.48,
+      "pf": 0.48,
+      "t": -0.91
+     },
+     "portfolio": {
+      "final": 83.0,
+      "cagr": -9.37,
+      "mdd": -28.71,
+      "sharpe": -1.31,
+      "calmar": -0.33,
+      "n": 16,
+      "win": 50.0,
+      "pl": 0.48,
+      "pf": 0.48,
+      "avg_expo": null
+     }
+    },
+    "train_2015_2021": {
+     "trade": {
+      "n": 147,
+      "win": 47.6,
+      "mean": 0.546,
+      "median": -0.177,
+      "pl": 1.37,
+      "pf": 1.25,
+      "t": 0.86
+     },
+     "portfolio": {
+      "final": 131.3,
+      "cagr": 4.1,
+      "mdd": -31.61,
+      "sharpe": 0.48,
+      "calmar": 0.13,
+      "n": 144,
+      "win": 47.2,
+      "pl": 1.36,
+      "pf": 1.22,
+      "avg_expo": null
+     }
+    },
+    "oos_2022_2026": {
+     "trade": {
+      "n": 127,
+      "win": 46.5,
+      "mean": 1.271,
+      "median": -0.417,
+      "pl": 1.97,
+      "pf": 1.71,
+      "t": 1.96
+     },
+     "portfolio": {
+      "final": 177.8,
+      "cagr": 12.83,
+      "mdd": -15.33,
+      "sharpe": 1.33,
+      "calmar": 0.84,
+      "n": 126,
+      "win": 46.0,
+      "pl": 1.96,
+      "pf": 1.67,
+      "avg_expo": null
+     }
+    },
+    "2015_2019": {
+     "trade": {
+      "n": 67,
+      "win": 49.3,
+      "mean": -0.825,
+      "median": -0.127,
+      "pl": 0.74,
+      "pf": 0.71,
+      "t": -0.99
+     },
+     "portfolio": {
+      "final": 76.3,
+      "cagr": -5.45,
+      "mdd": -31.61,
+      "sharpe": -0.79,
+      "calmar": -0.17,
+      "n": 67,
+      "win": 49.3,
+      "pl": 0.74,
+      "pf": 0.71,
+      "avg_expo": null
+     }
+    },
+    "2020_2026": {
+     "trade": {
+      "n": 207,
+      "win": 46.4,
+      "mean": 1.435,
+      "median": -0.327,
+      "pl": 2.12,
+      "pf": 1.83,
+      "t": 2.7
+     },
+     "portfolio": {
+      "final": 306.2,
+      "cagr": 18.18,
+      "mdd": -16.5,
+      "sharpe": 1.62,
+      "calmar": 1.1,
+      "n": 203,
+      "win": 45.8,
+      "pl": 2.11,
+      "pf": 1.78,
+      "avg_expo": null
+     }
+    },
+    "2024_2026": {
+     "trade": {
+      "n": 84,
+      "win": 48.8,
+      "mean": 1.381,
+      "median": -0.157,
+      "pl": 1.82,
+      "pf": 1.73,
+      "t": 1.67
+     },
+     "portfolio": {
+      "final": 164.4,
+      "cagr": 19.07,
+      "mdd": -15.33,
+      "sharpe": 1.67,
+      "calmar": 1.24,
+      "n": 83,
+      "win": 48.2,
+      "pl": 1.8,
+      "pf": 1.68,
+      "avg_expo": null
+     }
+    }
+   }
+  },
+  "S1_ret60": {
+   "rank1": 218,
+   "all": 261,
+   "periods": {
+    "full": {
+     "trade": {
+      "n": 218,
+      "win": 48.2,
+      "mean": 1.111,
+      "median": -0.127,
+      "pl": 1.81,
+      "pf": 1.68,
+      "t": 2.57
+     },
+     "portfolio": {
+      "final": 290.1,
+      "cagr": 9.67,
+      "mdd": -15.03,
+      "sharpe": 1.32,
+      "calmar": 0.64,
+      "n": 215,
+      "win": 47.9,
+      "pl": 1.78,
+      "pf": 1.64,
+      "avg_expo": null
+     }
+    },
+    "2015-2016": {
+     "trade": {
+      "n": 9,
+      "win": 66.7,
+      "mean": 2.907,
+      "median": 2.193,
+      "pl": 12.72,
+      "pf": 25.43,
+      "t": 2.57
+     },
+     "portfolio": {
+      "final": 113.7,
+      "cagr": 7.02,
+      "mdd": -0.47,
+      "sharpe": 2.79,
+      "calmar": 14.88,
+      "n": 9,
+      "win": 66.7,
+      "pl": 12.72,
+      "pf": 25.43,
+      "avg_expo": null
+     }
+    },
+    "train_2015_2021": {
+     "trade": {
+      "n": 120,
+      "win": 48.3,
+      "mean": 0.917,
+      "median": -0.127,
+      "pl": 1.65,
+      "pf": 1.54,
+      "t": 1.66
+     },
+     "portfolio": {
+      "final": 164.5,
+      "cagr": 7.63,
+      "mdd": -15.03,
+      "sharpe": 1.16,
+      "calmar": 0.51,
+      "n": 118,
+      "win": 48.3,
+      "pl": 1.63,
+      "pf": 1.52,
+      "avg_expo": null
+     }
+    },
+    "oos_2022_2026": {
+     "trade": {
+      "n": 98,
+      "win": 48.0,
+      "mean": 1.348,
+      "median": -0.237,
+      "pl": 2.01,
+      "pf": 1.85,
+      "t": 1.97
+     },
+     "portfolio": {
+      "final": 176.4,
+      "cagr": 12.63,
+      "mdd": -9.95,
+      "sharpe": 1.51,
+      "calmar": 1.27,
+      "n": 97,
+      "win": 47.4,
+      "pl": 1.99,
+      "pf": 1.8,
+      "avg_expo": null
+     }
+    },
+    "2015_2019": {
+     "trade": {
+      "n": 51,
+      "win": 52.9,
+      "mean": 0.562,
+      "median": 0.753,
+      "pl": 1.16,
+      "pf": 1.31,
+      "t": 0.78
+     },
+     "portfolio": {
+      "final": 118.9,
+      "cagr": 3.64,
+      "mdd": -15.03,
+      "sharpe": 0.85,
+      "calmar": 0.24,
+      "n": 51,
+      "win": 52.9,
+      "pl": 1.16,
+      "pf": 1.31,
+      "avg_expo": null
+     }
+    },
+    "2020_2026": {
+     "trade": {
+      "n": 167,
+      "win": 46.7,
+      "mean": 1.278,
+      "median": -0.257,
+      "pl": 2.06,
+      "pf": 1.81,
+      "t": 2.46
+     },
+     "portfolio": {
+      "final": 244.1,
+      "cagr": 14.25,
+      "mdd": -13.94,
+      "sharpe": 1.57,
+      "calmar": 1.02,
+      "n": 164,
+      "win": 46.3,
+      "pl": 2.03,
+      "pf": 1.76,
+      "avg_expo": null
+     }
+    },
+    "2024_2026": {
+     "trade": {
+      "n": 66,
+      "win": 54.5,
+      "mean": 1.775,
+      "median": 0.168,
+      "pl": 1.78,
+      "pf": 2.13,
+      "t": 1.96
+     },
+     "portfolio": {
+      "final": 165.5,
+      "cagr": 19.34,
+      "mdd": -9.95,
+      "sharpe": 1.95,
+      "calmar": 1.94,
+      "n": 65,
+      "win": 53.8,
+      "pl": 1.75,
+      "pf": 2.05,
+      "avg_expo": null
+     }
+    }
+   }
+  },
+  "S2": {
+   "rank1": 163,
+   "all": 192,
+   "periods": {
+    "full": {
+     "trade": {
+      "n": 163,
+      "win": 52.1,
+      "mean": 1.444,
+      "median": 0.173,
+      "pl": 1.77,
+      "pf": 1.93,
+      "t": 2.86
+     },
+     "portfolio": {
+      "final": 299.6,
+      "cagr": 9.98,
+      "mdd": -13.85,
+      "sharpe": 1.54,
+      "calmar": 0.72,
+      "n": 161,
+      "win": 52.2,
+      "pl": 1.74,
+      "pf": 1.89,
+      "avg_expo": null
+     }
+    },
+    "2015-2016": {
+     "trade": {
+      "n": 7,
+      "win": 71.4,
+      "mean": 3.543,
+      "median": 3.343,
+      "pl": 10.91,
+      "pf": 27.27,
+      "t": 2.6
+     },
+     "portfolio": {
+      "final": 113.0,
+      "cagr": 6.64,
+      "mdd": -0.41,
+      "sharpe": 2.69,
+      "calmar": 16.26,
+      "n": 7,
+      "win": 71.4,
+      "pl": 10.91,
+      "pf": 27.27,
+      "avg_expo": null
+     }
+    },
+    "train_2015_2021": {
+     "trade": {
+      "n": 91,
+      "win": 49.5,
+      "mean": 0.881,
+      "median": -0.127,
+      "pl": 1.57,
+      "pf": 1.54,
+      "t": 1.49
+     },
+     "portfolio": {
+      "final": 151.1,
+      "cagr": 6.29,
+      "mdd": -13.85,
+      "sharpe": 1.17,
+      "calmar": 0.45,
+      "n": 90,
+      "win": 50.0,
+      "pl": 1.54,
+      "pf": 1.54,
+      "avg_expo": null
+     }
+    },
+    "oos_2022_2026": {
+     "trade": {
+      "n": 72,
+      "win": 55.6,
+      "mean": 2.156,
+      "median": 0.498,
+      "pl": 1.99,
+      "pf": 2.49,
+      "t": 2.5
+     },
+     "portfolio": {
+      "final": 198.2,
+      "cagr": 15.43,
+      "mdd": -8.12,
+      "sharpe": 1.98,
+      "calmar": 1.9,
+      "n": 71,
+      "win": 54.9,
+      "pl": 1.97,
+      "pf": 2.41,
+      "avg_expo": null
+     }
+    },
+    "2015_2019": {
+     "trade": {
+      "n": 40,
+      "win": 52.5,
+      "mean": 0.704,
+      "median": 0.488,
+      "pl": 1.26,
+      "pf": 1.39,
+      "t": 0.85
+     },
+     "portfolio": {
+      "final": 118.9,
+      "cagr": 3.65,
+      "mdd": -13.32,
+      "sharpe": 0.95,
+      "calmar": 0.27,
+      "n": 40,
+      "win": 52.5,
+      "pl": 1.26,
+      "pf": 1.39,
+      "avg_expo": null
+     }
+    },
+    "2020_2026": {
+     "trade": {
+      "n": 123,
+      "win": 52.0,
+      "mean": 1.685,
+      "median": 0.143,
+      "pl": 1.97,
+      "pf": 2.14,
+      "t": 2.75
+     },
+     "portfolio": {
+      "final": 251.9,
+      "cagr": 14.79,
+      "mdd": -9.82,
+      "sharpe": 1.86,
+      "calmar": 1.51,
+      "n": 121,
+      "win": 52.1,
+      "pl": 1.93,
+      "pf": 2.09,
+      "avg_expo": null
+     }
+    },
+    "2024_2026": {
+     "trade": {
+      "n": 52,
+      "win": 57.7,
+      "mean": 2.282,
+      "median": 0.498,
+      "pl": 1.88,
+      "pf": 2.56,
+      "t": 2.14
+     },
+     "portfolio": {
+      "final": 166.9,
+      "cagr": 19.71,
+      "mdd": -8.12,
+      "sharpe": 2.18,
+      "calmar": 2.43,
+      "n": 51,
+      "win": 56.9,
+      "pl": 1.86,
+      "pf": 2.45,
+      "avg_expo": null
+     }
+    }
+   }
+  }
+ }
+}
