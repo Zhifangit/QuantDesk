@@ -703,11 +703,13 @@ def run_pipeline(session='postmarket', do_screen=True):
             pass
         STATE['running'] = False
         STATE['started_at'] = None
+        _mem_cache_drop('overview')
 
 
 def _run_bg(session, do_screen):
     STATE['running'] = True
     STATE['started_at'] = datetime.datetime.now().isoformat(timespec='seconds')
+    _mem_cache_drop('overview')   # 立即让前端看到 running=true，避免15秒缓存导致日志轮询不启动
     # v3.2（Windows 安全跑批）：akshare 的 py_mini_racer(V8) 在服务进程工作线程里重复初始化会
     # 触发 [FATAL:partition_address_space.cc] 直接 abort 整个 app.py。Windows 上改为独立子进程
     # （主线程跑 run_pipeline），服务进程不倒；父进程用 watcher 线程同步 STATE['running']。
@@ -721,6 +723,9 @@ def _run_bg(session, do_screen):
                    session, '1' if do_screen else '0']
             env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUTF8='1')
             CREATE_NO_WINDOW = 0x08000000
+            # v3.2.3：记录本次子进程日志起点；watcher 实时 tail stdout 并写入 STATE['log']，
+            # 否则 Windows 子进程日志只进 data/batch_stdout.log，看板日志框停在“已启动子进程”。
+            start_off = os.path.getsize(out_p) if os.path.exists(out_p) else 0
             fo = open(out_p, 'ab')
             fe = open(err_p, 'ab')
             proc = subprocess.Popen(cmd, cwd=BASE, env=env, stdin=subprocess.DEVNULL,
@@ -730,14 +735,44 @@ def _run_bg(session, do_screen):
 
             def _watch():
                 rc = None
+                pos = start_off
+                buf = ''
+                def _read_new():
+                    nonlocal pos, buf
+                    try:
+                        with open(out_p, 'rb') as _f:
+                            _f.seek(pos)
+                            data = _f.read()
+                            pos = _f.tell()
+                    except Exception:
+                        return
+                    if not data:
+                        return
+                    buf += data.decode('utf-8', 'replace')
+                    parts = buf.split('\n')
+                    buf = parts.pop()
+                    for _ln in parts:
+                        _ln = _ln.rstrip('\r')
+                        if _ln:
+                            STATE['log'].append(_ln)
+                            STATE['log'] = STATE['log'][-300:]
                 try:
+                    while proc.poll() is None:
+                        _read_new()
+                        time.sleep(0.4)
+                    # 进程退出后再读干净尾部
+                    _read_new()
+                    if buf.strip():
+                        STATE['log'].append(buf.rstrip('\r\n'))
+                        STATE['log'] = STATE['log'][-300:]
                     rc = proc.wait()
                 finally:
                     _log(f'跑批子进程结束 exit={rc}')
                     STATE['running'] = False
                     STATE['started_at'] = None
+                    _mem_cache_drop('overview')   # 让下一轮 4 秒轮询立即看到 running=false 并整页刷新
             threading.Thread(target=_watch, name='qd-batch-watch', daemon=True).start()
-            _log(f'跑批已启动子进程 pid={proc.pid} session={session} log=data/batch_stderr.log')
+            _log(f'跑批已启动子进程 pid={proc.pid} session={session} log=data/batch_stdout.log')
             return
         except Exception as e:
             _log(f'子进程跑批启动失败，回退线程模式: {str(e)[:80]}')
@@ -747,6 +782,14 @@ def _run_bg(session, do_screen):
 # ---------------- 应用 ----------------
 @asynccontextmanager
 async def lifespan(app):
+    # 启动时把上一轮子进程 stdout 的尾部回填到看板日志（重启后也能看到最近一次跑批记录）
+    try:
+        _bp = os.path.join(BASE, 'data', 'batch_stdout.log')
+        if not STATE['log'] and os.path.exists(_bp):
+            with open(_bp, 'r', encoding='utf-8-sig', errors='replace') as _bf:
+                STATE['log'] = _bf.read().splitlines()[-30:]
+    except Exception:
+        pass
     db = qdb.get_conn()
     try:
         cnt = db.execute('SELECT COUNT(*) c FROM codes').fetchone()['c']
@@ -852,6 +895,11 @@ def _mem_cache_get(key, ttl):
 def _mem_cache_put(key, val):
     with _MEM_LOCK:
         _MEM_CACHE[key] = (time.time(), val)
+
+
+def _mem_cache_drop(key):
+    with _MEM_LOCK:
+        _MEM_CACHE.pop(key, None)
 
 
 @app.get('/healthz')
