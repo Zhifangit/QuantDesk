@@ -5,8 +5,10 @@ PAGES.board = async function (app) {
   try { o = await api('/api/overview'); } catch (e) { app.innerHTML = `<div class="alert-banner">加载失败：${esc((e && e.message) || e)} <button class="btn sm ghost" onclick="go('board')">重试</button></div>`; return; }
   OVERVIEW = o;
   const concls = o.conclusions || [];
+  // KPI 与买入信号卡统一口径：只统计最新交易日，避免历史僵尸信号（掉池后未再分析）冒充当前可操作数
+  const kpiDate = String(o.latest_trade_date || '');
   const cnt = { '满仓猛干': 0, '轻仓尝试': 0, '观望': 0, '立即止损': 0 };
-  concls.forEach(c => { if (cnt[c.level] != null) cnt[c.level]++; });
+  concls.forEach(c => { if (String(c.date || '') === kpiDate && cnt[c.level] != null) cnt[c.level]++; });
   const t = o.market_temp || {}, ml = o.mainline || null;
   const dq = Array.isArray(o.data_quality) ? o.data_quality.filter(x => x && x.level && x.level !== 'ok') : [];
   const wlRows = o.watchlist || [];
@@ -20,8 +22,17 @@ PAGES.board = async function (app) {
   }).sort((a, b) => wlOrder.indexOf(a.code) - wlOrder.indexOf(b.code));
   const picked = (o.picks || []).map(p => { const c = conMap[p.code] || {}; return Object.assign({}, c, { code: p.code, name: p.name || c.code, score_raw: c.score_raw != null ? c.score_raw : (p.score_raw != null ? p.score_raw : p.score), level: c.level || '待深析' }); }).sort((a, b) => num(b.score_raw) - num(a.score_raw));
 
-  let html = `<div style="margin-bottom:24px"><h1 style="font-size:var(--text-heading);font-weight:600;letter-spacing:-.015em;margin:0">结论看板</h1><p class="hint" style="margin:6px 0 0">${concls.length}条结论${o.running ? ' · 跑批运行中' : ''} · <button class="btn sm" onclick="runNow('postmarket')">盘后跑一轮</button></p></div>`;
-  html += `<div class="kpi-row">` + Object.entries(cnt).map(([k, v]) => kpi(k, v, '', '')).join('') + `</div>`;
+  const todayN = concls.filter(c => String(c.date || '') === kpiDate).length;
+  let html = `<div style="margin-bottom:24px"><h1 style="font-size:var(--text-heading);font-weight:600;letter-spacing:-.015em;margin:0">结论看板</h1><p class="hint" style="margin:6px 0 0">${esc(kpiDate || '—')} · 今日 ${todayN} 条 / 累计 ${concls.length} 条${o.running ? ' · 跑批运行中' : ''} · <button class="btn sm" onclick="runNow('postmarket')">盘后跑一轮</button></p></div>`;
+  html += `<div class="bestplay">
+    <div class="bp-t"><span class="bp-tag">v3 盈亏比优选</span>按盈亏比优先 + 控回撤（2020–2026，仅参考）</div>
+    <div>① <b>信号</b>：原主榜 + 三道过滤——个股放量≥2倍、60日位置≤90%、全市场成交额在近一年前50%</div>
+    <div>② <b>何时买</b>：盘后筛出 → 次日 9:25 竞价确认 → 开盘价买</div>
+    <div>③ <b>买多少</b>：每天只买排第 1 的那只（同日的第 2 只不买），买 50% 资金；满仓/轻仓档都是 50%</div>
+    <div>④ <b>何时卖</b>：买入后第 3 个交易日收盘卖（T+3）</div>
+    <div>⑤ <b>结果</b>：100 万 → 约 509 万（7 年，年化 27.1%）；中途最多浮亏约 10.9%；胜率 51.1%、盈亏比 2.17</div>
+  </div>`;
+  html += `<div class="kpi-row">` + Object.entries(cnt).map(([k, v]) => kpi(k, v, '', kpiDate ? '截至 ' + esc(kpiDate) : '')).join('') + `</div>`;
 
   let env = '';
   if (t.level != null) env += `🌡️ ${fmt(t.score, 0)} ${esc(t.level)} · ${esc(t.advice || '')}`;
@@ -36,7 +47,7 @@ PAGES.board = async function (app) {
     zone: `${fmt(c.buy_lo)}~${fmt(c.buy_hi)}`, tp: `${fmt(c.tp1)}/${fmt(c.tp2)}`, sl: fmt(c.sl),
     px: fmt(c.px), pct: c.pct == null ? '—' : `<span class="${num(c.pct) >= 0 ? 'up' : 'dn'}">${fmt(num(c.pct), 2)}%</span>`, vr: fmt(c.vr, 2), pos60: c.pos60 == null ? '—' : fmt(c.pos60, 1) + '%',
     rr: fmt(c.rr_now), conf: fmt(c.confidence, 0), rk: fmt(num(c.risk), 2), dt: esc(String(c.date || '')),
-    act: c._pending ? '<span class="hint">待跑批分析</span>' : esc(c.action || ''),
+    act: c._pending ? '<span class="hint">待跑批分析</span>' : esc(plainAction(c.action || '')),
     op: `<button class="link-btn" onclick="openDetail('${esc(jsq(String(c.code)))}')">详情</button>` + (addBtn && !wlSet.has(c.code) ? ` <button class="link-btn" onclick="addPick('${esc(jsq(String(c.code)))}')">＋自选</button>` : '')
   });
   const COLS = [
@@ -49,12 +60,21 @@ PAGES.board = async function (app) {
   ];
   const dtOf = arr => { const ds = [...new Set(arr.map(c => c.date).filter(Boolean))].sort(); return ds.length ? ds[ds.length - 1] : ''; };
   const pendingCnt = mine.filter(c => c._pending).length;
+  // 买入信号卡：只收「最新交易日」的「满仓猛干 / 轻仓尝试」，先按档位优先级（满仓→轻仓）再按原始分从高到低。
+  // 关键：必须限定最新交易日——每只票自己的最新结论(rn=1)可能是好几天前的僵尸信号
+  // （掉出预备池后再没被分析），现价却已刷新，旧的虚高分数会冒充"当前买入信号"。
+  const buyDate = String(o.latest_trade_date || '');
+  const BUY_RANK = { '满仓猛干': 0, '轻仓尝试': 1 };
+  const buySignals = concls.filter(c => BUY_RANK[c.level] != null && String(c.date || '') === buyDate)
+    .sort((a, b) => (BUY_RANK[a.level] - BUY_RANK[b.level]) || (num(b.score_raw) - num(a.score_raw)));
+  const fullN = buySignals.filter(c => c.level === '满仓猛干').length;
+  const lightN = buySignals.filter(c => c.level === '轻仓尝试').length;
+  const buyBody = buySignals.length
+    ? tbl(COLS, buySignals.map(c => rowOf(c, true)))
+    : `<div class="hint" style="padding:16px;text-align:center">✅ ${esc(buyDate || '最新交易日')} 无买入信号（全部观望）。买入档出现后会按「满仓猛干 → 轻仓尝试」汇总显示。</div>`;
   html += sec('我的自选', `<span class="hint">${mine.length}只 · 按池顺序${pendingCnt ? ` · ${pendingCnt}只待分析` : ''}${dtOf(mine) ? ' · 结论日 ' + esc(dtOf(mine.filter(c => !c._pending))) : ''}</span>`, tbl(COLS, mine.map(c => rowOf(c, false))));
   html += sec('筛选标的', `<span class="hint">${picked.length}只 · 按原始分排序 · 结论日 ${esc(picked[0] && picked[0].date || '')}</span>`, tbl(COLS, picked.map(c => rowOf(c, true))));
-  // v4.1 审计补丁：当前引擎的其它结论（预备池/持仓）也要在看板可见，否则主榜为空时只看到自选，容易误以为“没跑出股”。
-  const pickedCodes = new Set(picked.map(c => c.code));
-  const restConcls = concls.filter(c => !wlSet.has(c.code) && !pickedCodes.has(c.code));
-  if (restConcls.length) html += sec('其它当前结论 · 预备池/持仓', `<span class="hint">${restConcls.length}只 · 当前引擎 v${esc(o.engine_version || '')} · 全部结论仍以“四色”为准</span>`, tbl(COLS, restConcls.map(c => rowOf(c, true))));
+  html += sec('🎯 买入信号', `<span class="hint">${buySignals.length}只 · 满仓${fullN} / 轻仓${lightN} · 仅最新交易日 ${esc(buyDate || '—')} · 按档位优先,同档按分数</span>`, buyBody);
   if ((o.log || []).length || o.running) html += `<details class="disclose" ${o.running ? 'open' : ''}><summary>跑批日志${o.running ? ' · 实时刷新中' : ''}</summary><div class="logbox" id="runlog-box">${esc((o.log || []).join('\n'))}</div></details>`;
   app.innerHTML = html;
   if (o.running) startLogPoll(); else stopLogPoll();

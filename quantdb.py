@@ -98,42 +98,24 @@ CREATE TABLE IF NOT EXISTS ledger(
 """
 
 DEFAULT_SETTINGS = {
-    # ---- v4.0 反转共振策略默认阈值（2026-12 研究报告集定型；迁移见 _migrate）----
-    # 定稿配置（exp37 C / 生产完整口径）：n=218 总+106.0% 回撤-12.0% 胜81.7% 期+3.99% bal=3.26；
-    # 邻域平坦：tFS∈[15,30]×tLS∈[10,15] 结果几乎一致（exp36 细网格）。
-    'thr_full_score': '25',   # 反转四维分位 p5≈29.7；25 保留三共振满仓档全部信号（满仓档另有 band>=85 硬闸）
+    'thr_full_score': '82',   # v2.2：量能维补满 25、满分回到 100 后同步重校（≈旧 80/93 分位）
     'thr_full_conf': '70',
-    'thr_light_score': '15',  # 轻仓线：只剔除评分极弱（<p1）的二/三共振信号
-    'thr_full_rr': '0.30',    # v4.1 止盈6N/止损3.5N → rr_now≈1.71；0.30 仅为兼容旧阈值，实际所有候选均过
-    'thr_light_rr': '0.25',   # v4.1 同上（保留为可调下限）
+    'thr_light_score': '60',  # 旧 60/93≈64.5% → 65/100
+    'thr_full_rr': '1.4',        # 满仓：现价赔率线（v2 新增）
+    'thr_light_rr': '0.9',       # 轻仓：现价赔率线（v2 新增）
     'screen_amount_min': '5',
-    'screen_top_n': '5',    # v4.1：回测定稿 TOP N=5；旧默认 10 由一次性迁移改为 5
-    'screen_ytd_max': '0',      # 现价/年内低点 上限（0=不限制）
-    'screen_big_day_min': '0',  # v4：主榜不再要求「20日内≥5%大阳」（反转策略方向相反），0=关闭
-    'tp_score_min': '62',       # 未启动池·趋势池：技术面分数门槛（v4 默认禁用趋势池）
-    'tp_pos60_min': '0.85',     # 未启动池·趋势池：60日位置下限
-    'tp_enabled': '0',          # v4：趋势池默认关闭（策略方向已反转为超跌反转）
-    'wp_enabled': '1',          # v4：蓄势池保留，语义改为「反转预备池」（逼近超卖/低位但未达入场线）
-    'wp_rsi_max': '45',         # 预备池：RSI6 上限（逼近超卖）
-    'wp_pos60_max': '0.40',     # 预备池：60日位置上限（逼近低位）
-    'wp_vr_max': '1.5',         # 预备池：量比上限（缩量未失控）
-    'wp_score_min': '20',       # 预备池：反转四维分下限
-    'pos_full_pct': '30',       # v4.1：满仓档 = 单票 30% 仓位（止损 3.5N；与 v4 的 20%×5N 单票风险预算相近）
-    'pos_light_pct': '15',      # v4.1：轻仓档 = 单票 15% 仓位（回测口径 30%/15%）
-    # v4.1：研究候选 B 不使用移动止损/保本，默认关闭（回测无 BE/trail）；旧库默认 1 由一次性迁移改为 0
-    'trailing_stop': '0',
-    'trailing_mode': 'breakeven',
-    'trailing_trigger_pct': '5',
-    'trailing_atr_mult': '1.6',
-    # v4 regime 闸（市场温度 expanding 分位口径）：temp>=55 且 炸板率 zbr>=23.9 才允许开新仓
-    'regime_temp_min': '55',
-    'regime_zbr_min': '23.9',
-    # v4 反转入场特征阈值（screener 过滤口径，与研究回测一致）
-    'ent_rsi6_max': '35',
-    'ent_pos60_max': '0.30',
-    'ent_pct_max': '-3',
-    'ent_pct_min': '-7',
-    'ent_atr_min': '2.5',
+    'screen_top_n': '10',
+    'screen_ytd_max': '0',      # v2.2：现价/年内低点 上限（0=不限制；2=旧版"翻倍即剔除"）
+    'screen_big_day_min': '5',  # 主榜：20日内须有单日≥5%大阳（12-11 恢复；未启动的票归蓄势池）
+    # v3 优化（2026-12-20）：主榜信号质量过滤（回测：T+5 胜率46%→54%、盈亏比1.23→1.82、PF1.02→2.13）
+    'screen_vr_min': '2',       # 信号日量比下限（≥2 倍；0=关闭）
+    'screen_pos60_max': '0.9',  # 60日位置上限（≤0.9 不追60日顶；1=关闭）
+    'screen_amt_pct_min': '50', # 信号日成交额近250日分位下限%（≥50=近一年上半区；0=关闭）
+    'tp_score_min': '62',       # 未启动池·趋势池：技术面分数门槛
+    'tp_pos60_min': '0.85',     # 未启动池·趋势池：60日位置下限（高位慢牛）
+    'pos_full_pct': '100',      # 满仓档 = 单票全仓（只买这一支）
+    'pos_light_pct': '50',      # 轻仓档 = 单票半仓
+                                # 与 RS/趋势因子方向冲突，默认放行，交给 overheat 与 LLM 软降级
     'holdings': '603893,603236,603667',
     'auction_open_lo': '2.0',
     'auction_open_hi': '7.0',
@@ -157,31 +139,20 @@ DEFAULT_SETTINGS = {
 
 # 设置项白名单：key -> (类型, 最小, 最大)
 SETTING_SPEC = {
-    'thr_full_score': ('float', 0, 100),
+    'thr_full_score': ('float', 50, 100),
     'thr_full_conf': ('float', 50, 100),
-    'thr_light_score': ('float', 0, 95),
-    'thr_full_rr': ('float', 0.1, 5),
+    'thr_light_score': ('float', 30, 95),
+    'thr_full_rr': ('float', 0.5, 5),
     'thr_light_rr': ('float', 0, 5),
-    # v4 regime 闸 + 反转入场阈值
-    'regime_temp_min': ('float', 0, 100),
-    'regime_zbr_min': ('float', 0, 100),
-    'ent_rsi6_max': ('float', 5, 60),
-    'ent_pos60_max': ('float', 0, 1),
-    'ent_pct_max': ('float', -20, 0),
-    'ent_pct_min': ('float', -20, 0),
-    'ent_atr_min': ('float', 0, 15),
     'screen_amount_min': ('float', 0.5, 2000),
     'screen_top_n': ('int', 1, 50),
     'screen_ytd_max': ('float', 0, 100),
     'screen_big_day_min': ('float', 0, 20),
+    'screen_vr_min': ('float', 0, 10),
+    'screen_pos60_max': ('float', 0.1, 1.0),
+    'screen_amt_pct_min': ('float', 0, 100),
     'tp_score_min': ('float', 0, 100),
     'tp_pos60_min': ('float', 0.5, 1.0),
-    'tp_enabled': ('float', 0, 1),
-    'wp_enabled': ('float', 0, 1),
-    'wp_rsi_max': ('float', 10, 80),
-    'wp_pos60_max': ('float', 0, 1),
-    'wp_vr_max': ('float', 0.1, 10),
-    'wp_score_min': ('float', 0, 100),
     'pos_full_pct': ('float', 0, 100),
     'pos_light_pct': ('float', 0, 100),
     'holdings': ('codes', None, None),
@@ -278,7 +249,9 @@ def get_conn(db_path=None, init=True):
     c.row_factory = sqlite3.Row
     try:
         c.execute('PRAGMA busy_timeout=8000')
-        c.execute('PRAGMA journal_mode=WAL')
+        # journal_mode=WAL 是库级持久属性，只在 _init_db 首次设一次即可。
+        # 曾经每个新连接都执行它——冷启动高并发下多个连接同时抢库级锁，
+        # 导致 healthz/overview 的读线程全部卡在 latest_trade_date（死锁）。
         c.execute('PRAGMA synchronous=NORMAL')
         c.execute('PRAGMA foreign_keys=ON')
     except Exception:
@@ -316,6 +289,11 @@ def _init_db(c, path):
     with _INIT_LOCK:
         if _INITED.get(path):
             return
+        # WAL 只在首次初始化设一次（库级持久属性），避免每个连接都抢锁。
+        try:
+            c.execute('PRAGMA journal_mode=WAL')
+        except Exception:
+            pass
         c.executescript(SCHEMA)
         _migrate(c)
         c.executescript(LEDGER_SCHEMA)
@@ -353,7 +331,8 @@ def _migrate(c):
         ('score_raw', 'REAL'), ('score_adj', 'REAL'), ('mkt_adj', 'REAL'),
         ('ind_adj', 'REAL'), ('rs_adj', 'REAL'), ('engine_version', 'TEXT'),
         ('data_date', 'TEXT'), ('is_synthetic', 'INTEGER DEFAULT 0'),
-        ('lookahead', 'INTEGER DEFAULT 0'), ('superseded', 'INTEGER DEFAULT 0')])
+        ('lookahead', 'INTEGER DEFAULT 0'), ('superseded', 'INTEGER DEFAULT 0'),
+        ('name', 'TEXT')])
     # conclusions 审计/溯源列（v3：模型名/提示词版本/兜底标记/改写前的分数）
     _ensure_cols(c, 'conclusions', [
         ('model', 'TEXT'), ('prompt_version', 'TEXT'),
@@ -367,12 +346,16 @@ def _migrate(c):
     _ensure_cols(c, 'screen_picks', [('score_raw', 'REAL'), ('action', 'TEXT')])
     # eypai_daily 罗盘预警列（幂等 ALTER：旧库补列，新库建表已含）
     _ensure_cols(c, 'eypai_daily', [('vix_mild', 'INTEGER'), ('lhb_warn', 'INTEGER')])
-    # auction_hist 竞价额历史（v4/A2：竞价量能基准=前日竞价额）——建表即可，无旧数据迁移
+    # auction_hist 竞价额历史（v4/A2：竞价量能基准=前日竞价额）
     try:
         c.execute('CREATE TABLE IF NOT EXISTS auction_hist(code TEXT, date TEXT, amount REAL, '
                   'PRIMARY KEY(code, date))')
     except Exception:
         pass
+    # 竞价判定落库（台账竞价确认用）：verdict/tag/gap/量比/竞价价/信号日/信号档位
+    _ensure_cols(c, 'auction_hist', [
+        ('verdict', 'TEXT'), ('tag', 'TEXT'), ('gap_pct', 'REAL'),
+        ('vol_ratio', 'REAL'), ('px', 'REAL'), ('level', 'TEXT'), ('sig_date', 'TEXT')])
     # ledger 分数快照列（v4：结论 upsert 改写分数时，台账样本不被污染）
     _ensure_cols(c, 'ledger', [('score_raw', 'REAL')])
     # sim_pos 费用列
@@ -409,44 +392,22 @@ def _migrate(c):
                   'ON conclusions(code, date, session, source)')
     except Exception:
         pass
-    # ---- 一次性设置迁移（v4.1：schema_meta['v41_migration'] 标记）----
-    # 旧实现每个新进程都会重跑 UPDATE，且 v4.0 的 IN ('0.9',) 在 SQLite 3.45 是语法错，
-    # 加上一个 except 吞掉后续全部更新；这里逐键执行、逐键容错、只跑一次，避免重启把手调值改回去。
+    # v2.1：赔率阈值统一到 1.4（engine/SPEC/设置三处对齐）
     try:
-        c.execute('CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT)')
+        c.execute("UPDATE settings SET value='1.4' WHERE key='thr_full_rr' AND value='1.5'")
     except Exception:
         pass
-    v41_done = False
+    # v2.2：满分回到 100 后同步重校分线（仅当仍是旧默认值 80/60 时改，尊重手工调整）
     try:
-        _r = c.execute("SELECT value FROM schema_meta WHERE key='v41_migration'").fetchone()
-        v41_done = bool(_r and str(_r[0]) == '1')
+        c.execute("UPDATE settings SET value='85' WHERE key='thr_full_score' AND value='80'")
+        c.execute("UPDATE settings SET value='65' WHERE key='thr_light_score' AND value='60'")
+        # v3.0：评分口径重构（四维去重）后按候选池分布重校：满仓≈P97、轻仓≈P75
+        c.execute("UPDATE settings SET value='82' WHERE key='thr_full_score' AND value='85'")
+        # 12-11：主榜恢复 big_day 硬过滤（0→5）；蓄势池接“尚未启动”的票，两池互斥
+        c.execute("UPDATE settings SET value='5' WHERE key='screen_big_day_min' AND value='0'")
+        c.execute("UPDATE settings SET value='60' WHERE key='thr_light_score' AND value='65'")
     except Exception:
-        v41_done = False
-    if not v41_done:
-        # 键 -> (旧默认值集合, v4.1 新默认值)。只迁移仍等于旧默认的键；手工设置成别的值不动。
-        # 说明：v4.0 曾把满/轻默认设为 20/10，v4.1 止损 3.5N、单票风险预算相近，调到 30/15。
-        _v41_updates = [
-            ('thr_full_score', ('80', '82', '85'), '25'),
-            ('thr_light_score', ('60', '65'), '15'),
-            ('thr_full_rr', ('1.4', '1.5'), '0.30'),
-            ('thr_light_rr', ('0.9',), '0.25'),
-            ('pos_full_pct', ('100', '20'), '30'),
-            ('pos_light_pct', ('50', '10'), '15'),
-            ('screen_big_day_min', ('5',), '0'),
-            ('screen_top_n', ('10',), '5'),
-            ('trailing_stop', ('1', '1.0'), '0'),
-        ]
-        for _key, _olds, _new in _v41_updates:
-            try:
-                _ph = ','.join('?' for _ in _olds)
-                c.execute(f"UPDATE settings SET value=? WHERE key=? AND value IN ({_ph})",
-                          (_new, _key, *_olds))
-            except Exception:
-                pass
-        try:
-            c.execute("INSERT OR REPLACE INTO schema_meta(key,value) VALUES('v41_migration','1')")
-        except Exception:
-            pass
+        pass
     # 迁移完成后才能建 updated_at 索引（旧表没有该列）
     try:
         c.execute('CREATE INDEX IF NOT EXISTS idx_concl_upd ON conclusions(updated_at)')
@@ -879,7 +840,7 @@ def latest_conclusions(db, only_current=True, engine_version=None):
     正解：门槛只认「每只代码自己的最新结论」，新鲜度靠 data_stale/DQ 横幅提示。
     """
     sql = """
-        SELECT c.*, COALESCE(w.name,'') name, COALESCE(w.category,'stock') category
+        SELECT c.*, COALESCE(NULLIF(c.name,''), w.name, '') name, COALESCE(w.category,'stock') category
         FROM (SELECT *, ROW_NUMBER() OVER (
                   PARTITION BY code ORDER BY date DESC,
                       CASE session WHEN 'postmarket' THEN 0 WHEN 'intraday' THEN 1 ELSE 2 END,

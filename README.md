@@ -1,131 +1,176 @@
-# QuantDesk 量化台 — 最新可部署版（2026-12-16 · v4.1 审计修订）
+# QuantDesk 量化台 v3
 
-> 轻量 A 股量化系统：Python(FastAPI) 服务端 + SQLite + 单页网页前端。
-> 本包为 **2026-12-16 第二次审计修订**（引擎 **v4.1**）。**先读 `docs/AUDIT_ROUND2_20261216.md` 与 `docs/CHANGELOG_20261216_V41_AUDIT.md`**。
+轻量 A 股量化系统（无授权门控、无臃肿前端）。
 
-> ⚠️ v4.0 的「218 笔 / +106.0% / 胜率 81.7% / 回撤 -12.0%」被复算发现含现金-槽位前视（现实口径 211 笔 / +75.1% / CAGR 4.81% / 回撤 -15.66%），且 v4.0 迁移 SQL 语法错误会让旧库继续沿用「20 日大阳」过滤；下文 v4.0 描述仅作历史说明。
+**开箱即用，无需任何大模型。** 不填 LLM 配置时，全部结论由内置公式算法产出（数据同步、筛选、价位线、台账、回测完全不受影响，只是没有自然语言解读）。需要 AI 深析时，在「设置 → LLM 设置」填入任意 OpenAI 兼容接口即可。
 
-## 版本
+> **v2 改造要点**（完整说明见 [`docs/archive/V2改造说明.md`](docs/archive/V2改造说明.md)，问题清单见 [`docs/archive/评估报告_v1.md`](docs/archive/评估报告_v1.md)）
+> ① 价位线可执行：真实赔率中位 0.20 → 1.56，风险预算锁 -3%~-8%，止盈 ≥+6%
+> ② 台账 T+1/T+5 分表、次日开盘入场、扣 0.12% 费用、剔除前视样本
+> ③ 盘中三模块加时间窗守卫（竞价 9:25–9:35、再评估 9:30–10:40）
+> ④ 结论幂等 / WAL / 日志落盘 / 数据体检 / 静态文件 / `/healthz` / 入参校验 / 前端转义
+> ⑤ **v2.2（12-10）**：量能维补满 25（四维满分回到 100）；榜单按 `score_raw` 排序（与定档同口径）；
+> 竞价与盘中重估对「越买区上沿」统一口径；重估量能达标线接入设置；清理死代码
 
-| 项 | 值 |
-|---|---|
-| 引擎版本 | **v4.1**（代码内 `engine.VERSION`），审计修订 |
-| 修订日期 | 2026-12-16 |
-| 策略 | **超跌反转共振 + 候选 B 出场**（超卖 RSI6≤35 + 低位 60日位置≤0.30 + 缩量量比≤1.2；止损 3.5N、止盈 close+6N、满 30%/轻 15%、topn=5） |
-| 对应更新说明 | `docs/CHANGELOG_20261216_V41_AUDIT.md`、`docs/AUDIT_ROUND2_20261216.md`；v4.0 历史见 `docs/CHANGELOG_20261215_V4.md` |
-| 回测（real 现金顺序，fixed，全样本内） | 候选 B：122 笔 / 总 **+225.0%** / CAGR **10.39%** / 回撤 **-10.1%** / 胜率 **56.6%** / 盈亏比 **1.94** / PF **2.49**。**这是全样本内研究候选，严格 walk-forward 仅 4.64%，不是稳健的 10% 证明** |
+## LLM 配置（可选）
 
-## 核心能力
+系统对 LLM 是**完全可选的**，两种运行模式：
 
-- **盘后跑批**：全市场同步、**反转四维评分（超跌/超卖/缩量/低位）**、四色档位（满仓/轻仓/观望/止损）、买区/止损/止盈/赔率。
-- **regime 闸（v4.0 新增 / v4.1 修正展示）**：市场温度 ≥55 **且** 炸板率 ≥23.9 才允许开新仓；不通过时仍展示主榜候选排名与四色判定，但全部降为 **观望**、不开新仓（不再清空主榜）。
-- **盘中决策**：竞价（9:25–9:30）、盘中重估、盘中重筛，均带刷新按钮与按日期缓存。
-- **反转预备池**：逼近超卖/低位/缩量但尚未达入场线的票，与主榜互斥（原蓄势池语义已升级）。
-- **价量背离诊断（只读）**：华泰 7 因子，不参与打分、不改档位。
-- **模拟炒股**：持仓应对策略、实盘同步、实时价、止盈位、重估按钮。
-- **PWA**：可添加到安卓/iOS 主屏幕，离线回退缓存快照。
+| 模式 | 条件 | 行为 |
+|---|---|---|
+| **本地公式算法**（默认） | 设置页三项全空 | 不发任何外部请求，结论由内置公式产出，速度最快（单只 <0.01 秒） |
+| **大模型深析** | 填了 API 地址 + 模型名称 | 逐只调 LLM 给出自然语言解读；失败自动回落公式，不会中断跑批 |
 
-## 本版（v4.1）相对 v4.0 的修订
+### 怎么配
 
-- 修复 `quantdb` v4 迁移 SQL 语法/一次性迁移、`screen_top_n` 默认 5、旧库 20 日大阳过滤残留、regime 阈值贯通、LLM 前注入、缺失 fail-closed；详见 `docs/CHANGELOG_20261216_V41_AUDIT.md`。
-- 出场/仓位从 5N/2N/20-10 改为 **3.5N / close+6N（无 15% 封顶）/ 30-15**，作为研究候选 B；详见主报告 §3。
+打开 **设置 → LLM 设置**，填三个字段后点「保存并生效」（**即时生效，无需重启**）：
 
-## v4.0 原始改造（历史说明）
+| 字段 | 说明 | 示例 |
+|---|---|---|
+| API 地址 | OpenAI 兼容的 chat/completions 端点 | `https://api.deepseek.com/chat/completions` |
+| API 密钥 | 服务商 Key；本地模型留空 | `sk-...` |
+| 模型名称 | 该接口支持的模型名 | `deepseek-chat` |
 
-1. **策略方向整体反转**：从「多头排列 + 放量上涨 + 逼近20日高」的追涨评分，改为「**超卖 + 低位 + 缩量**」的超跌反转共振；四维语义改为 超跌趋势 / 超卖动能 / 缩量量能 / 低位位置（键名不变）。
-2. **入场条件**：`rsi6≤35`、`pos60≤0.30`、当日涨跌幅 ∈[-7%,-3%]、`ATR20≥2.5%`；股票池主板非ST、流通市值≥100亿、价格2~200。移除「20日内≥5%大阳」硬过滤与 EPS 软加分。
-3. **档位由共振驱动**：三条全中 → 满仓档（85~100 乐观）；二条 → 轻仓档（70~84 中性）；一条 → 40~69；无/风险≥2/regime 不通过 → 0~39 观望。
-4. **风险项显式建模**：放量下跌、20日跌>30%、MA60乖离≤-35%、ATR>10%、RSI6≤5、温度<55、炸板率<23.9；命中 1 条满仓降轻仓，≥2 条直接观望。
-5. **价位与仓位（v4.1 已改为候选 B）**：止损 `close-3.5N`、止盈 `close+6N`（N=max(ATR20, close×1.5%)；取消 15% 封顶）；满仓档 **30%** / 轻仓档 **15%**；topn=5（v4.0 原为 5N/2N、20%/10%、默认 topn=10）。
-6. **阈值重校**：`thr_full_score 25 / thr_light_score 15 / thr_full_rr 0.30 / thr_light_rr 0.25`（旧库自动迁移，手工值不覆盖）。
-7. **前端零改动**：`static/apple/*` 未修改，JSON 字段全部兼容；已知 5 处纯展示文案差异见 `docs/CHANGELOG_20261215_V4.md` §5。
+- 「🧪 连通测试」可先验证 Key/模型是否可用，再保存。
+- 「清空（改用本地算法）」一键回到零依赖模式。
+- 密钥只写入本地 `llm_config.json`，页面不回显；留空保存表示"不修改已有密钥"。
 
-> 完整明细（研究结论、规格、回测/稳健性表、迁移、回滚）见 `docs/CHANGELOG_20261215_V4.md`。
+### 兼容范围
 
-## 目录结构
+任何 OpenAI 兼容接口均可，例如：
 
 ```
-QuantDesk/
-├── app.py                 FastAPI 主服务（所有 /api 接口、静态路由、PWA manifest/SW、内置守护线程）
-├── engine.py              评分与档位、止损/止盈/赔率、过热、满仓闸门、移动止损（VERSION 在此）
-├── divergence.py          ★ 华泰 7 因子价量背离只读诊断
-├── screener.py / signals.py / reassess.py / auction.py / eypai.py ...  业务模块
-├── quantdb.py / datalayer.py / factors.py / market_temp.py / ledger.py 数据层
-├── static/
-│   ├── index.html
-│   ├── echarts.min.js     （图表库，本地）
-│   └── apple/             单页前端（index.html + 各 js/css + PWA 图标/manifest/sw）
-├── docs/                  变更日志与交接文档（已脱敏）
-├── tools/keepalive.sh     常驻守护脚本（Linux，备用；新版 app.py 已内置守护线程）
-├── llm_config.json        空模板（默认公式模式，无密钥）
-├── llm_config.example.json 配置示例
-├── rs_baseline.json / rs_universe.txt  RS 固定基准
-├── requirements.txt       Python 依赖
-├── run.sh                 Linux/macOS 启动
-└── start_quantdesk.* / stop_quantdesk.*  Windows 启动/停止脚本
+DeepSeek     https://api.deepseek.com/chat/completions            deepseek-chat
+通义千问      https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions   qwen-plus
+魔搭         https://api-inference.modelscope.cn/v1/chat/completions   Qwen/Qwen3-8B
+本地 Ollama  http://127.0.0.1:11434/v1/chat/completions            qwen2.5:14b
 ```
 
-## 快速部署
+高级选项（超时、重试、最小调用间隔、兜底策略）见 `llm_config.example.json`，也可用环境变量 `QUANTDESK_LLM_URL` / `QUANTDESK_LLM_MODEL` / `QUANTDESK_LLM_KEY` 覆盖。
 
-### 1. 环境
+## 访问
 
-- Python 3.11（依赖见 `requirements.txt`）：`pip install -r requirements.txt`
-- 首次运行会新建 `data/quant.db` 并同步全市场数据（约 5–8 分钟）。
+**http://127.0.0.1:4917**（默认只绑本机；需要局域网访问再设 `QUANTDESK_HOST=0.0.0.0`，但请自行评估风险）
 
-### 2. LLM（完全可选）
+- 启动：双击 `start_quantdesk.vbs`（**全程无窗口**，含看门狗；会自动等 `/healthz` 就绪）
+  也可用 `start_quantdesk.bat`（会先弹一次控制台窗口）
+- 停止：双击 `stop_quantdesk.vbs`，或 `start_quantdesk.bat -stop`
+- 盘中口径：交易时段（9:25–11:30 / 13:00–15:00）点「跑一轮」自动记为 `intraday`，只作盘中参考、**不进台账与 IC**；盘后批请在 15:05 后跑（未完成的当日 bar 会被自动重拉覆盖）
+- 维护：`C:\QuantDesk\qt.bat check`（体检）/ `fix-etf` / `rebuild-ledger` / `backup` / `vacuum` / `prune-kline 5` / `test`
+- 就绪检查：`http://127.0.0.1:4917/healthz`（含 DB / LLM 通道 / 最新 K 线 / 跑批状态）
+- 日志：`data/quantdesk.log`（2MB×5 轮转）；跑批记录在 `task_runs` 表
+- 注意：冷启动慢（akshare import + 启动迁移），30 秒内连不上属正常
 
-**默认无需任何大模型**：`llm_config.json` 是空模板，全部结论由内置公式产出（数据同步、筛选、价位线、台账不受影响，只是没有自然语言解读）。
+## 每日动线（时间窗是硬约束，超窗页面会红条提示）
 
-需要 AI 解读时，二选一：
-- 网页「设置 → LLM 设置」填 API 地址 + 模型 + 密钥，保存即时生效；或
-- 把 `llm_config.example.json` 改为 `llm_config.json` 并填写。
+| 时间 | 动作 | 有效窗口 |
+|---|---|---|
+| 9:25–9:35 | 「竞价策略」→ 🕘验真竞价 | **仅这 10 分钟**；超窗后量能列显示 `—`、verdict 标「非竞价时段」 |
+| 9:30–10:40 | 「开盘再评估」（取 9:30–10:00 第一根 30 分钟 bar） | 超窗不给判定 |
+| 10:00 后 | 盘中重筛（显示 `数据时点` 与 `打分基于 12-08 收盘`） | 全天可跑，但打分口径是日 K |
+| 15:05 后 | 「盘后跑一轮」：同步罗盘/情绪/暗盘/行业 → 数据体检 → 台账核对 → 全市场筛选 → 分析自选+筛选+模拟盘 → 落结论 | 推荐 |
 
-> 任何 OpenAI 兼容接口均可（DeepSeek / 本地 Ollama 等）。密钥只写本地文件，不回显。
+## 架构
 
-### 3. 启动
+| 模块 | 文件 | 职责 |
+|---|---|---|
+| 主服务 | `app.py` | FastAPI 手动触发跑批；`score_and_level()` 统一分析链路；模拟盘；数据体检；`/healthz` |
+| 存储 | `quantdb.py` | SQLite(WAL)；结论幂等 upsert；台账拆周期；设置白名单；迁移 |
+| 数据 | `datalayer.py` | 新浪日K + 东财/腾讯补当日 bar；超时保护；ETF 拆分归一化；补 bar 三重门禁 |
+| 量化引擎 | `engine.py` | 四维评分 25×4 → `score_raw`；ATR 结构化价位；赔率 `rr_now/rr_zone`；四色终评 |
+| 因子服务 | `factors.py` | RS 相对强度（Minervini ±3）+ 大盘 β（±10）+ 行业 β（±4），app/screener 共用 |
+| LLM 深析 | `basalt_brain.py` | 任意 OpenAI 兼容接口；输出 clip 校验；重试；无配置时自动走公式兜底 |
+| 筛选器 | `screener.py` | 全市场预筛 → 打分 + 因子 → top10 入 `screen_picks`（不自动进自选） |
+| 竞价策略 | `auction.py` | 9:25–9:35 快照；买区上下沿 + 破位判定；大盘情绪用新鲜快照 |
+| 开盘再评估 | `reassess.py` | 9:30–10:00 第一根 30 分钟 K 线；量能基准 = 信号日成交额 |
+| 回测台账 | `ledger.py` | T+1/T+5 固定周期；次日开盘入场；扣费用；前视样本隔离；策略体检 |
+| 鳄鱼罗盘 | `eypai.py` | 大盘评级/风格/预警 + 11 年情绪时序 + 期指基差 → 大盘因子（带缓存） |
+| 暗盘魔方 | `gelhon.py` | 格隆汇专栏 → LLM 提炼（无 LLM 时纯抓取）；同花顺90板块 + 新浪行业成分映射 → 行业因子（带缓存） |
+| 模拟炒股 | `app.py` + 前端 | 11 万本金、最多 3 只、100 股整数倍、扣 0.12% 费用；盘后跑批跟随出四色 |
+| 维护 CLI | `maintain.py` | `check / fix-etf / rebuild-ledger / vacuum / prune-kline / backup` |
+| 前端 | `static/index.html` | 单文件：7+1 页签（含 📋 数据质量）、全局转义、统一请求、单一轮询 |
 
-- **Linux/macOS**：`bash run.sh`（默认 127.0.0.1:4917，`QUANTDESK_HOST` / `QUANTDESK_PORT` 可覆盖）
-- **对外服务**：设 `QUANTDESK_HOST=0.0.0.0 QUANTDESK_PORT=3000`
-- **常驻（Linux）**：新版 app.py 已内置守护线程，正常启动即可自愈；也可备用 `tools/keepalive.sh`。
-- **Windows**：双击 `start_quantdesk.vbs` 静默启动。
+## 价位线口径（v3，与 engine.price_zones 一致）
 
-### 4. 访问
+```
+N   = max(ATR20, 现价×1.5%)
+止损 sl = 现价 − clamp(1.6×ATR20, 3%, 8%)        # ATR 驱动，封顶 −8% 下限 −3%
+止盈 tp1 = max(现价+2.4N, 现价×1.06, 20日高×1.01)，封顶 close+6N、+30%；新鲜压力位时 ≤ 现价×1.08
+　　 tp2 = max(现价+4N, tp1×1.10, 60日高)，封顶 +60%
+买区 buy_hi = 现价×1.005
+　　 buy_lo = max(MA10, 现价−1.2N, 现价×0.96, sl×1.005)，且下沿距止损 ≥ 1×ATR
+赔率 rr_now  = (tp1−现价)/(现价−sl)                # 现价入场，封顶 20
+　　 rr_zone = (tp1−buy_lo)/(buy_lo−sl)            # 回踩入场
+操作 action = 现价可买(rr_now≥2.0) / 等回踩再买(rr_zone≥2.0) / 不参与
+```
 
-浏览器打开 `http://127.0.0.1:3000/`（或你配置的端口）。若部署到带鉴权网关的环境，按网关要求携带访问参数——本包未内置任何分享码。
+## 四色结论规则（阈值一律读 settings，单一真值）
 
-## 使用要点（持仓应对）
+- 🟢 **满仓猛干**：机器档位上限 ≥85（三条共振全中且60日位置<70%、RSI6<80）且 `score_raw ≥ thr_full_score` 且 LLM 观点乐观（无 LLM 时用公式观点）且 信心 ≥ thr_full_conf 且 风险 ≤ 0.55 且 **现价赔率 ≥ thr_full_rr** 且 **大盘因子 > −6**；另需过 full_gates（档位+大盘+不过热+市场温度≥50）
+- 🟡 **轻仓尝试**：`score_raw ≥ thr_light_score` 且（现价赔率 ≥ thr_light_rr 或 回踩赔率 ≥ RR_ZONE_ACTION=2.0）——**不依赖 LLM 观点**（v4/B2）
+- ⚪ **观望**：其余
+- 🔴 **立即止损**：持仓（设置 holdings ∪ 模拟盘持仓）跌破止损线
+- 过热降级：RSI6≥80 / 60日位置≥95% / 20日涨≥25% → 买入档降观望（is_overheat 唯一口径）
 
-1. 在「模拟炒股」录入你的持仓（代码 / 成本 / 股数），或直接用买入下单。
-2. 现价默认走实时快照（带「实」角标）；非交易时段显示收盘价。
-3. 看「应对」列：止损离场 / 止盈落袋 / 保本锁定 / 盯保护位 / 减仓观察 / 持有观察。
-4. 点「⟳ 重估持仓」用最新盘中判定刷新；「止盈」「止损」列告诉你到多少卖、跌到多少走。
-5. 现金如需对齐实际，在设置里改 `sim_cash_override`（>0 即作为现金基准）。
+> 阈值吃的是 `score_raw`（四维原始分 0~100）。大盘/行业/RS 因子只做展示与"大盘否决"，不再整体平移阈值——否则大盘一强，满仓数量会随情绪膨胀。
 
-## 升级须知
+## 数据口径
 
-- 前端 js/css/html 刷新即生效；后端 `.py` 需重启服务。
-- PWA 用户：Service Worker 约 30 分钟内自动更新，或强制刷新。
-- 已有 `data/cache_*.json` 按日期校验、隔夜失效；需强制重算请点各页刷新按钮。
-- 从旧版（v3.x）升级到 v4.0：
-  - 覆盖后端 `.py`、`test_*.py`、`README.md`、`docs/CHANGELOG_20261215_V4.md`；**保留 `data/` 与 `llm_config.json`**；
-  - 旧库 settings 中仍是旧默认值的阈值会自动迁移到 v4 默认（`82/85/80→25`、`60/65→15`、`1.4→0.30`、`0.9→0.25`、`pos_* 100/50→20/10`、`big_day 5→0`），**手工改过的值不动**；
-  - 旧 `v3.0` 结论保留但 `engine_mismatch=1`，交易决策接口只认 `v4.0`；升级后需重跑一轮盘后批生成新结论；
-  - 升级当天建议删除当天 `data/cache_*.json` 或点各页刷新；
-  - 回滚：用 `work/backup_v3/` 覆盖回后端并重启。
-- 新增设置项：`regime_temp_min/regime_zbr_min`、`ent_rsi6_max/ent_pos60_max/ent_pct_min/ent_pct_max/ent_atr_min`、`wp_* / tp_enabled`；`sim_cash_override`、`trailing_*` 为旧有项。
+- K线：新浪 qfq 日K（收盘后更新滞后，东财/腾讯补当日）；ETF 走 `fund_etf_hist_sina` 并**自动归一化拆分跳变**
+- 当日 bar：15:05 后用快照补，标记 `is_synthetic=1`；`sync_code` 覆盖最近 10 个交易日，**次日真实 bar 自动覆盖合成 bar**
+- 结论来源：`watchlist` / `screen` / `sim`；同一 `(code,date,session,source)` 只保留一条（跑批幂等）
+- 台账：只统计 `horizon='T1' AND lookahead=0`；入场价 = 次日开盘；收益扣 `ledger_fee_pct`（默认 0.12%）
+- 参数冻结：**40 笔且 ≥10 个交易日**之前不要调参（体检页会提示）
 
-## 安全与隐私
+## API
 
-- 本包**不含**任何个人持仓、分享码、LLM 密钥、内网/Tailscale 地址、个人财务数据；`llm_config.json` 为空模板，`data/` 未打包。
-- 系统无鉴权门控，请仅绑定 127.0.0.1 或放在有鉴权的反向代理之后，不要直接暴露公网。
+```
+GET  /healthz                      健康检查（DB/LLM通道/最新bar/任务）
+GET  /api/overview                 结论看板总览（含 data_quality/risk_notice）
+GET  /api/kline/{code}             K线200根+features（历史<60根时 features=null）
+POST /api/run {session,screen}     跑批（幂等，可重复点）
+POST /api/run/reset                复位卡死的跑批状态
+GET  /api/auction[?refresh=1]      竞价策略（含 window_ok/window_msg）
+GET  /api/reassess[?refresh=1]     开盘再评估（含 window_ok/window_msg）
+GET  /api/rescreen[?refresh=1]     盘中重筛（含 bar_date）
+GET  /api/ledger                   台账 + T+1/T+5 统计
+GET  /api/healthcheck[?refresh=1]  策略体检
+GET  /api/dataquality              数据质量体检 {items,score}
+GET  /api/analysis                 有效性分析（RankIC/分层/期望值/净值回撤）
+GET  /api/eypai                    鳄鱼罗盘+情绪+基差
+GET  /api/gelh[?refresh=1]         暗盘魔方
+GET|POST /api/watchlist            自选池（POST 代码须 6 位数字）
+GET|POST /api/settings             设置（POST 白名单校验，非法值 400）
+GET  /api/llm                      LLM 通道状态（脱敏，不回 Key）
+GET  /api/llm/config               当前 LLM 配置回填（地址/模型/是否有 Key/模式）
+POST /api/llm/config               保存 LLM 配置并热生效 {url,api_key,model}（三项留空=公式模式）
+GET  /api/sim                      模拟盘
+POST /api/sim/buy {code,price?,shares}
+POST /api/sim/sell {code}
+```
 
-## 已知限制
+## v2 首跑实测（2026-12-09 凌晨，暂存实例）
 
-- 背离诊断、持仓应对均为只读辅助，因子/策略有效性未经长期回测验证，不构成买卖建议。
-- v4.0 回测股票池按「当前」流通市值筛选，存在时点偏差；日线触及语义未计滑点；2015–2019 样本仅 31 笔。
-- 定时任务配置在部署平台侧，不随本包分发；如需同等自动化请按 `docs/CHANGELOG_20261214.md` 的时间表自行配置。
-- 无 systemd/cron 环境下，保活依赖 app.py 内置线程 + 首次启动方式。
+- 数据体检：`/api/dataquality` 会返回 error/warn/ok 明细；首跑前 prod 库存在 2 个既有问题（ETF 拆分跳变、结论数据日落后），跑完 `maintain.py fix-etf` 后清零
+- 跑批：EPS 5,851 只 / 快照 5,224 只（v1 是 3,194，`sync_ext` 覆盖已补 30/68 开头）/ 行业 90 板块 / 成分映射 8,622 只
+- 台账：旧 20 行自动标记为前视样本（保留留档、不计统计）；新样本从下一次盘后批开始累计
+- 单次盘后批耗时：约 5~8 分钟（数据同步占大头，LLM 单只约 2 秒）
 
----
+## 已知坑（维护备忘）
 
-完整变更见 `docs/CHANGELOG_20261215_V4.md`（v4.0 策略改造）与 `docs/CHANGELOG_20261214.md`（v3.x 历史）。
+- **改 `.vbs` / `.bat` 必须纯 ASCII**：cmd 按 GBK、wscript 按 ANSI 解析，文件里出现 UTF-8 中文会吞掉行尾换行，报 `800A0401 语句未结束`
+- **改 `.py` 必须重启服务才生效**（Python 启动时已把模块读进内存）；改 `.js` / `.css` 只需刷新页面
+- **长驻服务要由看门狗托管**：`pythonw` + `CREATE_NO_WINDOW` 起进程才不受终端会话回收影响；看门狗已改为 psutil + socket 探测，不会再弹控制台窗口
+- **配置里的 `--good` / `--bad` 绑定涨跌语义**（A 股红涨绿跌），不能当通用"健康/成功"色用
+- 东财 EM 接口白天/盘后基本全断 → 新浪+腾讯+同花顺兜底；v2 已把东财兜底改成 qfq + 成交量×100，接口恢复后不会口径错乱
+- 新浪日 K 收盘后 17~19 点才更新 → 盘后跑批若在 15:05~17:00 之间跑，当日 bar 是快照补的合成 bar（已标记、次日覆盖、不计回测）
+- ECharts 首帧 markLine 标签错位 → `setTimeout(()=>chart.resize(),60)` 修复（保持）
+- zrender 每次 mousemove 重设行内 cursor → 自定义光标必须 class+`!important`
+- inside dataZoom `moveOnMouseMove:true` = 悬停平移（要按住拖必须 false）
+- 连续计数类指标（九转/连板）取数窗口 ≥ 序列长+预热，否则窗口起点信号必丢
+- 改公式必须升 `engine.VERSION` 并落库，否则台账无法复现（v1 就是因此 20 行对不上）
+- `maintain.py prune-kline 5` 可把 DB 从 154MB 降到约 20MB（指标最长只需 250 交易日）
+- `qt expand-rs`：补齐全市场日K（腾讯轻量源，400 根/只），供 RS 全市场百分位，可多次续跑
+- 台账费用按 `ledger_pos_amount`（默认 36667=11万/3仓）计，最低 5 元佣金仍生效
+- 年内翻倍票默认放行（`screen_ytd_max=0`；填 2 恢复旧版硬剔除）
+- **跑批耗时长是正常的**：全市场约 640 只候选打分 + 逐只 LLM 分析，一轮 10~15 分钟；看板日志面板已自动刷新，不必手动 F5

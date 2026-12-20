@@ -95,7 +95,7 @@ PAGES.dash = async function (app) {
     `</div>`;
 
 
-  html += `<div class="sec-card"><div class="sec-head" style="justify-content:flex-start"><span class="sec-t">🐊 鳄鱼罗盘 · 全量</span><button class="btn sm ghost" onclick="refreshCroc()">刷新</button></div><div class="sec-body">` + crocHub(ep) + '</div></div>';
+  html += `<div class="sec-card"><div class="sec-head"><span class="sec-t">🐊 鳄鱼罗盘 · 全量</span><span style="display:flex;gap:8px;align-items:center"><button class="btn sm ghost" onclick="refreshCroc()">刷新</button><button class="btn sm ghost sec-x" onclick="secToggle(this)">收起</button></span></div><div class="sec-body">` + crocHub(ep) + '</div></div>';
   if (issues.length || ov.risk_notice) html += `<div class="alert-banner">📋 ${issues.map(x => `${esc(x.level)}:${esc(x.title)} — ${esc(x.body)}`).join('；')}${ov.risk_notice ? ' ⚠' + esc(ov.risk_notice) : ''}</div>`;
   if (ov.risk_tags && ov.risk_tags.length) html += sec('风险标签', '', tbl([{ k: 't', label: '标签' }, { k: 'l', label: '级别' }, { k: 'w', label: '说明' }], ov.risk_tags.map(x => ({ t: esc(x.tag), l: riskChip(x.level), w: esc(x.text || '') }))));
   if (open.length) html += sec('持仓逐只明细', '', tbl([{ k: 'n', label: '名称' }, { k: 'c', label: '代码' }, { k: 'px', label: '现价', num: 1 }, { k: 'bp', label: '成本', num: 1 }, { k: 'fp', label: '浮盈', num: 1 }, { k: 'sl', label: '距止损', num: 1 }], open.map(p => {

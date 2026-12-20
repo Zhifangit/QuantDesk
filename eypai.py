@@ -124,14 +124,24 @@ def get_latest(db):
 
 _MF_CACHE = {'key': None, 'val': (0, [])}
 
-def market_factor(db):
-    """大盘环境因子：鳄鱼罗盘四信号 → 个股分数加减（限幅±10）
-    ①综合得分率: ≥70%+5 / 40~70持平 / 20~40 -4 / <20或veto -8
-    ②炸板率近1年分位: ≤25%+3 / ≥75%-3
-    ③成交额分位: ≥60%+2 / ≤10%-2
-    ④IF基差20日变化: ≥+10 +3 / ≤-10 -3
-    v2：加进程内缓存（screener 会按 300 只候选逐只调用）
-    返回 (adj, reasons)"""
+def market_factor(db, mode='postmarket'):
+    """大盘环境因子 → (adj, reasons)，限幅±10。两种口径：
+
+    - mode='postmarket'（默认，行为与历史完全一致）：鳄鱼罗盘四信号，收盘定稿。
+      ①综合得分率 ≥70%+5/20~40-4/<20或veto-8 ②炸板率分位 ③成交额分位 ④IF基差20日变化。
+      用于盘后跑批/回测/台账。
+    - mode='intraday'：委托 live_market.market_factor_intraday，取实时指数/宽度/日内基差/
+      成交动能。用于盘中重筛/重估。盘中重筛时用它「替代」盘后因子，不叠加。
+    返回始终是二元组 (adj, reasons)，下游零改动。"""
+    if mode == 'intraday':
+        try:
+            import live_market as _lm
+            adj, why, meta = _lm.market_factor_intraday(db)
+            tag = f"[盘中因子 {meta.get('at', '')}·实时]"
+            return adj, ([tag] + list(why))
+        except Exception:
+            # 盘中因子任何异常都不阻断，退回中性 0（宁可不调，也不拿昨日因子误伤）
+            return 0, ['盘中因子不可用·不调整']
     try:
         k1 = db.execute("SELECT MAX(date) FROM eypai_daily").fetchone()[0]
         k2 = db.execute("SELECT MAX(date) FROM emo_daily").fetchone()[0]

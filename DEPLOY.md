@@ -1,16 +1,11 @@
-# QuantDesk 部署指南
+# QuantDesk 部署说明（云主机 / 另一台机器）
 
-**v4.1.0** · 适用于 Windows / Linux / macOS 单机部署
-
-> v4.1 第二次审计修订：请先读 `docs/RELEASE_NOTES_V4_1_20261216.md` 与 `docs/AUDIT_ROUND2_20261216.md`。v4.0 的 +106% 回测含前视，v4.1 现实口径见发布说明；本指南的通用部署命令仍适用。
-
-本包为完整可运行版本，包含全部源码、前端资源与跨平台启动脚本。**无需任何 API Key 即可运行**——LLM 仅为可选增强，配置方式见第 4 节。
-
-解压到任意目录均可运行：启动脚本以自身所在目录为基准，不依赖固定安装路径。具体命令见第 2 节。
+本包是 QuantDesk v2.2+（含 12-10 合并 WorkBuddy 云端 v3 的 LLM 多通道架构）。
+代码与原 Windows 版一致，补了跨平台启动脚本 `run.sh`。
 
 ## 1. 依赖
 
-Python 3.11（3.10 / 3.12 亦兼容，3.11 为实测版本）。
+Python 3.11（3.10/3.12 应该也能跑，3.11 实测）。
 
 ```bash
 pip install -r requirements.txt
@@ -31,18 +26,11 @@ chmod +x run.sh
 **Windows**
 
 ```
-start_quantdesk.vbs        # 双击启动，全程无窗口（推荐）
-start_quantdesk.bat        # 双击启动（会先弹一次控制台）
-stop_quantdesk.vbs         # 停止
-start_quantdesk.bat -stop  # 停止（命令行方式）
+start_quantdesk.bat        # 双击；-stop 停止
 ```
 
-> 启动脚本以**自身所在目录**为基准（`$PSScriptRoot`），解压到任意路径（`D:\tools\quantdesk`、
-> `E:\qdesk` 等）都能直接运行，无需修改任何路径。
->
-> Python 解释器按以下顺序自动探测：`QUANTDESK_PYTHON` 环境变量 → 包内 `.venv\Scripts\python.exe`
-> → 包内 `python.exe` → 系统 `PATH` 里的 `python` / `python3` / `py`。
-> 若都找不到，请先安装 Python 3.11 并加入 PATH，或设置 `QUANTDESK_PYTHON` 指向解释器。
+> Windows 的 `start_quantdesk.ps1` 里写死了 `C:\QuantDesk` 和
+> `C:\TradingAgentsCN\vendors\python\python.exe`。换机器请改这两处，或直接用 `python app.py` 前台跑。
 
 ## 3. 访问
 
@@ -117,4 +105,4 @@ curl -s http://127.0.0.1:4917/api/llm/config         # 看当前配置与模式(
 - 外部情报里的「情绪时序」接口经常 30 秒超时，已改成各步独立容错，不影响其他同步。
 - 盘中模块的成交量进度曲线是硬编码经验值，节假日/半日市会失真。
 - 台账样本目前远低于 40 笔 / 10 个交易日的调参门槛，不要据当前统计调参数。
-- 评分冻结期（走势日志 <10 交易日）内不要调评分/阈值；这是个人使用阶段的约定，可按需忽略。
+- 评分冻结期（走势日志 <10 交易日）内不动评分/阈值；详见 `docs/HANDOFF.md`。

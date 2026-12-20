@@ -6,6 +6,12 @@ releases/
 .backup_*/
 _audit/
 
+# 2026-12-20 cloud deployment / research archive scratch (local only)
+_deploy/
+_reports/
+/QuantDesk-*.zip
+/QuantDesk_*.zip
+
 # LLM credentials: real keys live here. Ship llm_config.example.json instead.
 llm_config.json
 .env

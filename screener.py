@@ -1,17 +1,5 @@
 # -*- coding: utf-8 -*-
-"""全市场筛选 v4.0：反转共振主榜 / 反转预备池（watchpool）/ 趋势池默认禁用
-
-v4.0 改造（2026-12 研究报告集结论）：
-- 策略方向：超跌反转（超卖 + 低位 + 缩量），不再追涨
-- regime 闸：market_temp.compute(db) 的 temp>=regime_temp_min(55) 且 zbr>=regime_zbr_min(23.9)
-  不通过 → 仍生成并展示主榜候选排名，但终评全部降为「观望」、不开新仓（回测口径仍空仓）
-  v4.1.1：不为空榜，方便用户看高位排名与四色判定；之前直接返回 [] 看不到票
-- 入场特征（与回测 mk() 同口径）：rsi6<=35、pos60<=0.30、pct_chg∈[-7,-3]、atr_pct>=2.5
-- 排序：反转四维 score_raw 降序（同分按 code 升序稳定）
-- 不再要求「20日内≥5%大阳」（screen_big_day_min 默认 0=关闭），不再 EPS 软加分
-- watchpool 改为「反转预备池」：逼近超卖但尚未达标的观察池（不买，仅观察）
-- trendpool 保留代码；默认 tp_enabled=0（关闭）返回 []，settings 置 1 可恢复旧趋势池
-"""
+"""全市场筛选：快照预筛 → 并发补K线 → 四维打分 + 因子 → topN；另有 watchpool 蓄势池模式（与主榜互斥）"""
 from concurrent.futures import ThreadPoolExecutor
 
 import engine
@@ -35,64 +23,43 @@ def _sync_one(code):
 
 
 def ytd_allowed(ytd_ratio, limit):
-    """现价/年内低点 是否允许入选（limit<=0 放行一切）。"""
+    """现价/年内低点 是否允许入选
+
+    v2.2：旧版 `ytd_ratio >= 2` 硬剔除与 RS（相对强度奖励强势股）/趋势/位置因子方向相反，
+    且评估侧已有 overheat 降级与 LLM 提示词约束 → 改为可配置：limit<=0 放行一切。
+    """
     limit = float(limit or 0)
     if limit <= 0:
         return True
     return (ytd_ratio or 0) < limit
 
 
-def _regime(db):
-    """v4 regime 闸 → (ok, temp, zbr, note)。market_temp 异常时按不通过（保守）。"""
-    try:
-        import market_temp as _mt
-        v = _mt.compute(db)
-        t = v.get('score')
-        z = v.get('zbr')
-        tmin = qdb.get_number(db, 'regime_temp_min', engine.REGIME_TEMP_MIN)
-        zmin = qdb.get_number(db, 'regime_zbr_min', engine.REGIME_ZBR_MIN)
-        ok = (t is not None and z is not None and float(t) >= tmin and float(z) >= zmin)
-        note = f'市场温度{t if t is not None else "?"}/{tmin:g} 炸板率{z if z is not None else "?"}/{zmin:g}'
-        return ok, t, z, note
-    except Exception as e:
-        return False, None, None, f'温度计不可用({str(e)[:40]})'
-
-
-def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
-    """mode='main' 反转共振主榜（默认）/ 'watchpool' 反转预备池 / 'trendpool' 趋势池（默认禁用）"""
+def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_features=False):
+    # live_features=True（盘中重筛用）：无当日K线时用实时spot价补一根临时bar再算特征，
+    # 让 RSI6/60日位置/ATR 跟上盘中现价（v3追涨口径：避免因子停昨天、涨跌幅用实时的错配）。
+    """mode='main' 主榜筛选（默认，行为不变）/ 'watchpool' 蓄势池（与主榜互斥）"""
     cfg = {k: qdb.get_setting(db, k) for k in (
         'screen_top_n', 'screen_amount_min', 'fmv_min', 'fmv_max', 'price_min',
         'price_max', 'turnover_min', 'turnover_max', 'screen_ytd_max',
-        'screen_big_day_min')}
-    top_n = min(int(float(top_n or cfg['screen_top_n'] or 10)), 50)
-    if mode == 'trendpool':
-        try:
-            if qdb.get_number(db, 'tp_enabled', 0.0) <= 0:
-                if progress:
-                    progress('趋势池已禁用（v4 反转策略，tp_enabled=0）')
-                return []
-        except Exception:
-            return []
-    if mode == 'watchpool':
-        try:
-            if qdb.get_number(db, 'wp_enabled', 1.0) <= 0:
-                return []
-        except Exception:
-            pass
-    # v4 regime 闸：环境不达标时不给买入档，但主榜仍生成候选排名（四色终评会全部为观望）。
-    # v4.1.1：之前直接 return [] 导致用户看不到“排名高但只能观望”的股票；现在只降档、不清榜。
-    regime_ok = True
-    if mode == 'main':
-        ok, _t, _z, _note = _regime(db)
-        regime_ok = bool(ok)
+        'screen_big_day_min',
+        'screen_vr_min', 'screen_pos60_max', 'screen_amt_pct_min')}
+    top_n = min(int(float(top_n or cfg['screen_top_n'] or 10)), 50)   # 尊重设置（白名单上限 50）
+    if top_n > 20:
         if progress:
-            if regime_ok:
-                progress(f'regime 通过（{_note}）→ 正常筛选；主榜候选仍需终评')
-            else:
-                progress(f'regime 不通过（{_note}）→ 仍生成候选排名，但全部按规则降为观望，不开新仓')
+            progress(f'深析 {top_n} 只会明显变慢（每只一次 LLM），建议 ≤20')
+    # v4 改：去掉成交额门槛与「按成交额排序取前300」。
+    # 旧逻辑 WHERE amount>=5亿 ORDER BY amount DESC LIMIT 300 里，5亿门槛从未真正生效
+    # （第300名实测 7.92亿），真正卡人的是成交额排序——100亿市值/3%换手（≈3亿成交额）
+    # 的好票排名在 650 名以后，永远进不了候选。改为按「板块+非ST+市值+换手+价格+
+    # 非涨跌停」前置过滤，候选由量化分决定，成交额不再越权入围资格。
+    # 过滤条件挪到 SQL 阶段，避免给注定被剔除的票白拉 K 线（921→624 只）。
     fmv_lo, fmv_hi = float(cfg['fmv_min']), float(cfg['fmv_max'])
     px_lo, px_hi = float(cfg['price_min']), float(cfg['price_max'])
     to_lo, to_hi = float(cfg['turnover_min']), float(cfg['turnover_max'])
+    # v4 稳定性：不再在筛选内调 spot_snapshot()。跑批开头 app.py 已刷新快照，
+    # 重筛接口也会刷新；此处二次调用会让 py_mini_racer 0.14.1 在同进程内重复初始化
+    # V8，与后面的并发拉K线叠加触发 [FATAL] partition_address_space，整个进程被 abort。
+    # 若 spot 表为空（单独调用 screen 的场景），回退用 ext_quote 里的现价，不再拉V8。
     rows = db.execute(
         "SELECT s.code,s.name,s.price,s.pct,s.amount FROM spot s "
         "JOIN ext_quote e ON s.code=e.code "
@@ -110,20 +77,16 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
     with ThreadPoolExecutor(max_workers=8) as ex:
         list(ex.map(_sync_one, [c['code'] for c in cand]))
     ytd_lim = float(cfg.get('screen_ytd_max') or 0)
-    # v4 入场阈值（settings 可调；默认与研究回测一致）
-    ent_rsi6 = qdb.get_number(db, 'ent_rsi6_max', engine.ENTRY_RSI6_MAX)
-    ent_pos60 = qdb.get_number(db, 'ent_pos60_max', engine.ENTRY_POS60_MAX)
-    ent_pct_hi = qdb.get_number(db, 'ent_pct_max', engine.ENTRY_PCT_MAX)
-    ent_pct_lo = qdb.get_number(db, 'ent_pct_min', engine.ENTRY_PCT_MIN)
-    ent_atr = qdb.get_number(db, 'ent_atr_min', engine.ENTRY_ATR_MIN)
-    # 预备池参数（反转预备：逼近超卖但未达标）
-    wp_rsi_max = qdb.get_number(db, 'wp_rsi_max', 45.0)        # 超卖逼近线
-    wp_pos_max = qdb.get_number(db, 'wp_pos60_max', 0.40)      # 低位逼近线
-    wp_vr_max = qdb.get_number(db, 'wp_vr_max', 1.5)           # 量能未失控
-    wp_score_min = qdb.get_number(db, 'wp_score_min', 20.0)    # 基础分下限
-    tp_score_min = qdb.get_number(db, 'tp_score_min', 62.0)
-    tp_pos60_min = qdb.get_number(db, 'tp_pos60_min', 0.85)
+    # 蓄势池参数（蓄势池专用，专家团为硬编码；此处读 settings、未配置时用默认值，建议后续入 DEFAULT_SETTINGS）
+    wp_score_min = qdb.get_number(db, 'wp_score_min', 62.0)    # 技术面基础分门槛
+    wp_vr_lo = qdb.get_number(db, 'wp_vr_lo', 0.5)             # 温和量能带下沿
+    wp_vr_hi = qdb.get_number(db, 'wp_vr_hi', 1.5)             # 温和量带上沿
+    wp_pos60_max = qdb.get_number(db, 'wp_pos60_max', 0.9)     # 60日位置上限（蓄势应在中低位）
+    tp_score_min = qdb.get_number(db, 'tp_score_min', 62.0)     # 趋势池技术面门槛
+    tp_pos60_min = qdb.get_number(db, 'tp_pos60_min', 0.85)     # 趋势池：60日位置下限（高位慢牛）
     lt = qdb.latest_trade_date(db)
+    # 盘中放宽滞后门槛：盘中以「上一交易日」为最低有效基准，最新bar比它旧才算真滞后；
+    # 收盘后（今日bar定稿）行为不变。
     min_valid = lt
     try:
         import datetime as _dt
@@ -138,18 +101,46 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
                     break
     except Exception:
         pass
+    # v3 优化：全市场成交额近250日分位（emo_daily.amt，与回测 amt_pct 同口径；每日一个值）
+    _mkt_amt_pct = None
+    try:
+        _arows = db.execute("SELECT amt FROM emo_daily WHERE amt IS NOT NULL ORDER BY date DESC LIMIT 251").fetchall()
+        _avals = [float(r[0]) for r in _arows][::-1]
+        if len(_avals) >= 30:
+            _cur_a = _avals[-1]
+            _hist_a = _avals[:-1]
+            _mkt_amt_pct = 100.0 * sum(1 for a in _hist_a if a <= _cur_a) / len(_hist_a)
+    except Exception:
+        _mkt_amt_pct = None
     scored = []
     n_stale = 0
-    n_skip = 0
     for i, c in enumerate(cand):
-        if progress and i % 25 == 0 and mode == 'main':
+        if progress and i % 25 == 0:
             progress(f'打分进度 {i}/{len(cand)}')
         try:
             kl = qdb.get_kline(db, c['code'], 400)
+            _frac_live = 1.0
+            # 盘中实时因子：无当日bar时用spot价补一根临时bar，让RSI/位置/ATR跟上现价
+            if live_features and c.get('price') and c.get('pct') is not None:
+                try:
+                    import datetime as _dt_live
+                    _today = _dt_live.date.today().isoformat()
+                    if not kl or kl[-1].get('date') != _today:
+                        _px = float(c['price']); _pctv = float(c['pct'])
+                        _prev = _px / (1 + _pctv / 100.0) if _pctv > -99 else _px
+                        _vol = int(c.get('amount') or 0) / max(_px, 0.01)
+                        kl = list(kl) + [dict(
+                            code=c['code'], date=_today,
+                            open=round(_prev, 3), high=round(max(_prev, _px), 3),
+                            low=round(min(_prev, _px), 3), close=round(_px, 3),
+                            volume=int(_vol), amount=float(c.get('amount') or 0),
+                            is_synthetic=1, synced_at='live')]
+                except Exception:
+                    pass
             f = engine.compute_features(kl)
             if not f:
                 continue
-            # 盘中 vol_ratio 按时段进度归一（窗口 9:25–15:00）
+            # 盘中 vol_ratio 按时段进度归一（窗口 9:25–15:00，9:30 前给 2% 下限）。
             try:
                 import datetime as _dt
                 import reassess as _rs
@@ -160,6 +151,8 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
                     _auction_tail = _now.time() < _dt.time(9, 30)
                     if _auction_tail:
                         _frac = 0.02
+                    if _frac and 0.15 <= _frac <= 1.0:
+                        _frac_live = _frac
                     if _frac and ((_auction_tail and _frac == 0.02)
                                   or (0.15 <= _frac <= 1.0)):
                         f['vol_ratio'] = round(min(6.0, max(0.02, f['vol_ratio'] / _frac)), 2)
@@ -167,12 +160,15 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
                         f['score'] = f['score_raw']
             except Exception:
                 pass
-            if min_valid and f['date'] < min_valid:
+            if min_valid and f['date'] < min_valid:   # 最新bar比最低有效基准还旧 → 真滞后剔除
                 n_stale += 1
                 continue
+            # v2.2：默认放行年内翻倍票（见 ytd_allowed 说明），设置 >0 时按旧逻辑封顶
             ytd = f.get('ytd_ratio') or 0
             if not ytd_allowed(ytd, ytd_lim):
                 continue
+            # 盘中口径（当日实时）：spot 当日 pct 可用时，涨停/大阳过滤用实时涨幅，
+            # 不用昨日日K的 pct_chg（只影响当日盘中；收盘后 spot data_date 过期自动回退）
             live_pct = None
             try:
                 import datetime as _dt2
@@ -183,11 +179,10 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
                     live_pct = float(c['pct'])
             except Exception:
                 live_pct = None
-            _eff_pct = live_pct if live_pct is not None else f['pct_chg']
             if mode == 'trendpool':
-                # 旧趋势池（默认禁用）：高位慢牛，未异动
+                # 趋势池（12-11）：没有≥5%大阳（未启动），但高位、趋势已成（慢牛）
                 if f.get('big_day_20') or (live_pct is not None and abs(live_pct) >= 5.0):
-                    continue
+                    continue   # 盘中实时涨幅≥5% 视同已启动
                 if not (f['ma5'] > f['ma10'] > f['ma20'] and f['close'] >= f['ma20']):
                     continue
                 if (f['pos_in_60d'] or 0) < tp_pos60_min:
@@ -195,40 +190,49 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
                 if f['score_raw'] < tp_score_min:
                     continue
             elif mode == 'watchpool':
-                # v4 反转预备池：逼近超卖/低位但尚未达主榜入场线（只观察，不买）
-                if abs(_eff_pct) >= 9.75:
-                    continue
-                if (f['rsi6'] or 50) > wp_rsi_max:
-                    continue
-                if (f['pos_in_60d'] or 1.0) > wp_pos_max:
-                    continue
-                if (f['vol_ratio'] or 0) > wp_vr_max:
-                    continue
-                if (f['atr_pct'] or 0) < 1.5:
-                    continue
+                # 蓄势池过滤（照抄专家团 screener.py，与主榜互斥）：主力尚未拉出大阳，
+                # 但技术面已蓄势待发。注意 vol_ratio 已在上方按时段进度归一，盘中口径一致。
+                if f.get('big_day_20') or (live_pct is not None and abs(live_pct) >= 5.0):
+                    continue                       # 已启动的归主榜（盘中实时涨幅≥5%同口径）
+                if f['close'] < f['ma20']:
+                    continue                       # 需站上MA20（趋势基础在）
+                if not (wp_vr_lo <= (f['vol_ratio'] or 0) <= wp_vr_hi):
+                    continue                       # 温和量能：缩量蓄势/温和放量，排除极度缩量与派发
+                if (f['pos_in_60d'] or 0) > wp_pos60_max:
+                    continue                       # 排除已在60日顶部的（蓄势应在中低位）
                 if f['score_raw'] < wp_score_min:
-                    continue
-                # 已入主榜入场线的剔出观察池（主榜负责）
-                if (f['rsi6'] <= ent_rsi6 and f['pos_in_60d'] <= ent_pos60
-                        and ent_pct_lo <= _eff_pct <= ent_pct_hi and f['atr_pct'] >= ent_atr):
-                    continue
+                    continue                       # 技术面须有基础，别把弱势横盘也收进来
             else:
-                # v4 主榜入场特征（与回测 mk() 同口径）
-                if not (f['rsi6'] <= ent_rsi6 and f['pos_in_60d'] <= ent_pos60
-                        and ent_pct_lo <= _eff_pct <= ent_pct_hi
-                        and f['atr_pct'] >= ent_atr):
-                    n_skip += 1
-                    continue
-                # 老开关保留：screen_big_day_min>0 时仍要求 20 日大阳（默认 0 关闭）
+                # v3：20日大阳过滤改为可配置（默认 5=沿用旧行为；设 0 关闭，避免误杀强势慢票）
                 try:
                     _bd_min = float(cfg.get('screen_big_day_min') or 0)
                 except Exception:
-                    _bd_min = 0.0
+                    _bd_min = 5.0
                 if _bd_min > 0 and not (f.get('big_day_20')
                                         or (live_pct is not None and abs(live_pct) >= 5.0)):
+                    continue   # 盘中实时涨幅≥5% 视同大阳（只影响当日盘中）
+                # v3 优化（2026-12-20）：三道信号质量过滤（设置 0/1 可关闭）
+                # 回测 2020–2026（267 笔）：放量≥2倍 + 60日位置≤0.9 + 成交额近一年前50%
+                # → 胜率 53.6%、盈亏比 1.82、PF 2.09（未过滤：45.4% / 1.23 / 1.02）
+                try:
+                    _vr_min = float(cfg.get('screen_vr_min') or 0)
+                    _p60_max = float(cfg.get('screen_pos60_max') or 1.0)
+                    _amt_min = float(cfg.get('screen_amt_pct_min') or 0)
+                except Exception:
+                    _vr_min, _p60_max, _amt_min = 0.0, 1.0, 0.0
+                if _vr_min > 0 and (f.get('vol_ratio') or 0) < _vr_min:
                     continue
-                if abs(_eff_pct) >= 9.75:
+                if _p60_max < 1.0 and (f.get('pos_in_60d') or 0) > _p60_max:
                     continue
+                if _amt_min > 0 and _mkt_amt_pct is not None and _mkt_amt_pct < _amt_min:
+                    continue   # 全市场成交额近一年分位不足（大盘量能条件，与回测 amt_pct 同口径）
+            _eff_pct = live_pct if live_pct is not None else f['pct_chg']
+            if abs(_eff_pct) >= 9.75:
+                continue      # 今日涨跌停（盘中用实时涨幅）
+            # v4/B4：EPS 由硬过滤改软加分（原「≤0 剔除」误杀优质票）；EPS>0 加 1 分
+            eps = qdb.get_eps(db, c['code'])
+            if eps is not None and eps > 0:
+                f['score_raw'] = min(100.0, (f.get('score_raw') or 0) + 1.0)
             eq = db.execute('SELECT float_mv, turnover FROM ext_quote WHERE code=?',
                             (c['code'],)).fetchone()
             if eq is not None:
@@ -245,27 +249,25 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main'):
             z = f['zones']
             scored.append(dict(
                 code=c['code'], name=c['name'],
+                # 盘中口径：涨幅/现价用实时 spot，不用昨日日K的 pct_chg
                 pct=(c['pct'] if c['pct'] is not None else f['pct_chg']),
                 price=c['price'], amount=c['amount'],
                 score=f['score_raw'], score_raw=f['score_raw'], score_adj=score_adj,
                 score_detail=f['score_detail'], close=f['close'], vol_ratio=f['vol_ratio'],
                 ma_bull=f['ma_bull'], macd_golden=f['macd_golden'], near_hi20=f['near_hi20'],
                 pos_in_60d=f['pos_in_60d'], ytd_ratio=f.get('ytd_ratio'),
-                rsi6=f['rsi6'], atr_pct=f.get('atr_pct'), chg20=f.get('chg20'),
-                action=(z['action'] if (mode != 'main' or regime_ok) else '观望（regime不通过，仅观察）'),
-                rr_now=z['rr_now'],
+                action=z['action'], rr_now=z['rr_now'],
                 buy_lo=z['buy_lo'], buy_hi=z['buy_hi'], sl=z['sl'], tp1=z['tp1']))
         except Exception as e:
             if progress and i < 5:
                 progress(f'打分异常 {c["code"]}: {str(e)[:60]}')
             continue
-    # 排序：score_raw 降序；同分按 code 升序（稳定，可复现；与回测 (date,score,code) 同序）
-    scored.sort(key=lambda x: (-x['score_raw'], x['code']))
+    # v2.2：排序用 score_raw —— 四色定档吃的是 score_raw，榜单名次必须同口径
+    # （原按 score_adj 排序会出现「综合分高但原始分低」的名次颠倒）
+    scored.sort(key=lambda x: -x['score_raw'])
     picks = scored[:top_n]
     if progress:
         if n_stale:
             progress(f'跳过 {n_stale} 只（当日K线缺失或滞后）')
-        if mode == 'main' and n_skip:
-            progress(f'入场特征不达标 {n_skip} 只（rsi6/pos60/pct/atr）')
         progress(f'筛选完成 top{top_n}: ' + ','.join(p['code'] for p in picks))
     return picks

@@ -40,7 +40,8 @@ function Ensure-Watchdog {
     if (-not $py) { return }
     $pyw = $py -replace 'python\.exe$', 'pythonw.exe'
     if (-not (Test-Path $pyw)) { $pyw = $py }
-    Start-Process -FilePath $pyw -ArgumentList '-X', 'utf8', "$base\watchdog.py" -WorkingDirectory $base -WindowStyle Hidden
+    Start-Process -FilePath $pyw -ArgumentList '-X', 'utf8', "$base\watchdog.py" -WorkingDirectory $base -WindowStyle Hidden `
+        -RedirectStandardOutput "$base\data\watchdog.out.log" -RedirectStandardError "$base\data\watchdog.err.log"
     Write-Host '[QuantDesk] 看门狗已启动（每2分钟检查，崩溃自动拉起）'
 }
 

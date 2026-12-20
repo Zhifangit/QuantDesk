@@ -182,8 +182,56 @@ def reassess_all(db, progress=None):
         amt_now = float(sp.get('amount') or 0)
         vr = time_adjusted_vr(amt_now, prev.get(code), now)     # 时点修正量能倍率
         row.update(cur_px=cur, pct_chg=round(pct, 2), vr30=vr)
+        # === 实时因子重估：用现价 cur 覆盖当日bar的close，重算特征/评分/价格区间 ===
+        # 避免"涨跌幅用实时、RSI/位置/ATR停在跑批时点"的错配。追涨(v3)/反转(v4.1)都走各自 engine 口径。
+        try:
+            import json as _j2
+            _f2 = _j2.loads(c.get('features') or '{}')
+            _kl2 = qdb.get_kline(db, code, 400)
+            if _kl2 and len(_kl2) >= engine.MIN_BARS:
+                _last = _kl2[-1]
+                _today_s = datetime.date.today().isoformat()
+                # 用实时价覆盖/补一根今日bar（保留当日 high/low 包住 cur）
+                if str(_last.get('date'))[:10] == _today_s:
+                    _last['close'] = round(cur, 3)
+                    _last['high'] = round(max(float(_last.get('high') or cur), cur), 3)
+                    _last['low'] = round(min(float(_last.get('low') or cur), cur), 3)
+                else:
+                    _prev2 = cur / (1 + pct / 100.0) if pct > -99 else cur
+                    _kl2 = list(_kl2) + [dict(
+                        code=code, date=_today_s, open=round(_prev2, 3),
+                        high=round(max(_prev2, cur), 3), low=round(min(_prev2, cur), 3),
+                        close=round(cur, 3), volume=int(float(sp.get('amount') or 0) / max(cur, .01)))]
+                _ff2 = engine.compute_features(_kl2)
+                if _ff2:
+                    # 盘中量能归一（与重筛/score_and_level同源）
+                    try:
+                        engine.normalize_intraday(_ff2)
+                    except Exception:
+                        pass
+                    row['score_raw'] = round(_ff2.get('score_raw') or 0, 1)
+                    row['score'] = round(_ff2.get('score_adj') or _ff2.get('score_raw') or 0, 1)
+                    row['rsi6'] = round(_ff2.get('rsi6') or 0, 1)
+                    row['pos60'] = round((_ff2.get('pos_in_60d') or 0) * 100, 1)
+                    row['detail_live'] = ' · '.join(
+                        f'{k}{_ff2.get("score_detail", {}).get(k, 0):.0f}/25'
+                        for k in ('trend', 'momentum', 'volume', 'position'))
+                    # 用实时特征重算价格区间（买区/止损/止盈），与重筛同口径
+                    try:
+                        _z2 = engine.price_zones(_ff2)
+                        if _z2:
+                            row['buy_lo'], row['buy_hi'] = _z2.get('buy_lo'), _z2.get('buy_hi')
+                            row['sl'], row['tp1'] = _z2.get('sl'), _z2.get('tp1')
+                    except Exception:
+                        pass
+        except Exception:
+            pass
         # 结论里的 close_px 盘中可能是未完成 bar 的价，涨幅一律用快照的 pct（vs 真实昨收）
-        sl, tp1, blo, bhi = c['sl'], c['tp1'], c['buy_lo'], c['buy_hi']
+        # 价格区间优先用实时因子重算值（row），无重算则回退结论旧值
+        sl = row.get('sl') if row.get('sl') is not None else c['sl']
+        tp1 = row.get('tp1') if row.get('tp1') is not None else c['tp1']
+        blo = row.get('buy_lo') if row.get('buy_lo') is not None else c['buy_lo']
+        bhi = row.get('buy_hi') if row.get('buy_hi') is not None else c['buy_hi']
         rr_cur = ((tp1 - cur) / (cur - sl)) if (tp1 and sl and cur > sl) else None
         rr_txt = f'现价赔率{rr_cur:.1f}:1' if rr_cur else '赔率未知'
         if vr is None:
@@ -202,30 +250,19 @@ def reassess_all(db, progress=None):
             _feat = _json.loads(c.get('features') or '{}')
         except Exception:
             _feat = {}
-        # v4.0：regime（市场温度 + 炸板率）注入特征，供 is_overheat/full_gates/allowed_bands 判环境项
-        _tmin4, _zmin4 = engine.REGIME_TEMP_MIN, engine.REGIME_ZBR_MIN
+        # 盘后闸门：统一口径 engine.full_gates（分数/机器档位/大盘/过热）；数据缺失按不满足处理
         try:
             import market_temp as _mt4
             _db4 = qdb.get_conn()
             try:
-                _mv4 = _mt4.compute(_db4)
-                _tmin4 = qdb.get_number(_db4, 'regime_temp_min', engine.REGIME_TEMP_MIN)
-                _zmin4 = qdb.get_number(_db4, 'regime_zbr_min', engine.REGIME_ZBR_MIN)
+                _temp = _mt4.compute(_db4).get('score')
             finally:
                 _db4.close()
-            _temp = _mv4.get('score')
-            _zbr = _mv4.get('zbr')
         except Exception:
-            _temp, _zbr = None, None
-        if _temp is not None:
-            _feat.setdefault('market_temp', _temp)
-        if _zbr is not None:
-            _feat.setdefault('zbr', _zbr)
-        _feat['regime_temp_min'] = _tmin4
-        _feat['regime_zbr_min'] = _zmin4
+            _temp = None
         gates_ok = engine.full_gates({**_feat, 'score_raw': c.get('score_raw'),
                                       'mkt_adj': c.get('mkt_adj')}, thr_full_score,
-                                     temp=_temp, zbr=_zbr)
+                                     temp=_temp)
         res = signals.price_verdict(
             lv, cur, buy_lo=blo, buy_hi=bhi, sl=sl, tp1=tp1,
             pct=pct, vr=vr, vr_ok=vr_ok, vr_strong=vr_strong,

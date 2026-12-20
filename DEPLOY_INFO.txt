@@ -1,36 +1,56 @@
-QuantDesk distribution package
-Version: v4.1.0 (second-audit revision; engine.VERSION = v4.1)
-Built: 2026-12-16
-License/usage: personal quantitative dashboard, no auth - bind to 127.0.0.1 only
+QuantDesk — 云平台改造版 v3（2026-12-20）本地部署
+==================================================
+Deployed: 2026-12-20 14:44–14:55 (Asia/Shanghai) → C:\QuantDesk
+Source zip: QuantDesk-v3-带数据库版-20261220_1797738634745626808.zip
+Source SHA-256: 7E5EB5B215234963B8E4C6B06D6A4A4003045AD4702C8C076850BF086DE20A70
+Research report zip: QuantDesk_研究报告总集_20261220_1797738625268521422.zip
+Report SHA-256: 3FAF54D84F7AB1DE496CA6FC9BEDDF4154D031B8A7ED9333106B3A665CB48279
+Engine: v3.0（云平台改造版；结论看板蓝色卡片「v3 盈亏比优选」）
+DB: data/quant.db 来自 zip；最新 K 线 2026-12-18；1076 只；integrity_check=ok
 
-Start here: docs/RELEASE_NOTES_V4_1_20261216.md
-Full audit: docs/AUDIT_ROUND2_20261216.md; sub-reports: docs/audit_round2/01..06
+本版要点（研究报告总集第三部分 §19–§25 + zip 代码核对）
+------------------------------------------------------
+1) 三道信号过滤（settings 与线上库均已设置）：
+   - 个股量比 ≥ 2              screen_vr_min = 2
+   - 60 日位置 ≤ 0.90          screen_pos60_max = 0.9
+   - 全市场成交额近 250 日分位 ≥ 50%  screen_amt_pct_min = 50（取 emo_daily.amt）
+2) 仓位：pos_full_pct = 50，pos_light_pct = 50（满仓/轻仓档都是 50%）
+3) 操作口径（看板卡片）：盘后筛出 → 次日 9:25 竞价确认 → 开盘价买；
+   每天只买排第 1 的那只（同日第 2 只不买）；T+3 收盘卖
+4) 云端修复随包：quantdb 的 PRAGMA journal_mode=WAL 仅在 _init_db 设置一次（修 SQLite 死锁）；
+   app.py 内置 3001/3002 保活线程（Linux）；Windows 仍由 watchdog.py 守护。
+5) 前端：static/apple/board.js 新增「v3 盈亏比优选」蓝色卡片；sw.js 静态缓存 qd-static-v9。
+6) 随包附带 v3 研究/回测脚本与明细 CSV；docs/ 新增 FIX_SQLite死锁_20261217.md、
+   FIX_自愈保活_20261216.md。
 
-What changed in v4.1 (details in docs/RELEASE_NOTES_V4_1_20261216.md):
-  1. v4.0 backtest +106% was cash/slot look-ahead; realistic order = 211 trades / +75.1% / CAGR 4.81% / MDD -15.66% / win 79.6% / payoff 0.44 / PF 1.70.
-  2. Fixed blocking v4.0 migration SQL syntax error (legacy big_day filter survived), one-time migration tag.
-  3. Default screen_top_n=5; default positions 30%/15%; exit geometry: stop close-3.5N / take-profit close+6N (no 15% cap), no BE/trail.
-  4. Regime thresholds now flow through engine; regime injected before LLM; missing market_temp/zbr fail-closed.
-  5. Intraday paths unified: U-shaped volume normalization, effective pct, live RR and thr_full_rr in auction/reassess/rescreen.
-  6. K-line detail now shows v4.1 four-dimension scoring and corrected texts; conclusion board only shows current engine version + watchpool/holdings section; stale picks fixed.
-  7. Added run_paper_batch.py (standalone process) to avoid py_mini_racer V8 crash in Windows server thread.
+Windows 本地适配（仅本地，不影响云端口径）
+------------------------------------------
+- 云 zip 不含 Windows 启动器：沿用旧版 start_quantdesk.ps1/.bat/.vbs、stop_quantdesk.vbs、
+  requirements.txt、rs_universe.txt、qt.bat、README-basalt-remote.md（从备份恢复）。
+- app.py：内置 keepalive 线程仅 Linux 启用（依赖 ss/setsid）；Windows 默认端口 4917，
+  可用 QUANTDESK_PORT 覆盖（Linux 默认仍 3002）。
+- start_quantdesk.ps1：看门狗输出重定向到 data/watchdog.out.log / watchdog.err.log，
+  避免自动化管道启动时被子进程句柄占用。
+- llm_config.json：保留本机原多通道配置（basalt本地 127.0.0.1:8080 + basalt远程 + DeepSeek），
+  未采用 zip 内单通道配置；/api/llm 识别 2 个 usable 通道，/api/llm/test 实测
+  ok=true、model=qwen4-35b-a3b、0.37s。
+- 云 zip docs/ 内 16 个乱码文件名经 SHA-256 比对是正常中文文件（docs/archive 等）的重复副本，未部署。
 
-Research candidate B (in-sample 2015-2026, real cash order, fixed 30/15):
-  122 trades / win 56.6% / avg win +30.6% / avg loss -15.8% / payoff 1.94 / PF 2.49 / total +225.0% / CAGR 10.39% / MDD -10.1%.
-  CAVEAT: strict walk-forward CAGR only 4.64%; bootstrap CAGR CI 3.8-19.5%; 2024-26 win 47.6% / MDD -28.3%. Not a robust 10% proof; shadow-trade first.
+部署前备份
+----------
+C:\AI\qd_audit\backup_QuantDesk_v41_20261220\
+  - 旧版 v4.1 全部代码/文档/启动脚本 + data/quant.db（517,951,488 字节，
+    SHA-256 64D71B2DDDD6E3EF69AEC8C273F5831C36B930D3F9EA93488181104537896DB8）
+  - 旧 git HEAD：dbdf30e（v4.1.0 第二次审计修订）
+部署验证截图 / 归档：C:\AI\qd_audit\deploy_20261220\
 
-LLM: OPTIONAL. This package ships with an EMPTY llm_config.example.json; llm_config.json is excluded.
-  Empty/absent config = built-in formula engine, no API key needed. Configure via web Settings -> LLM.
-
-Package contents
-  - Code: app.py engine.py screener.py datalayer.py quantdb.py auction.py reassess.py and the rest
-  - Frontend: static/apple/*.js, style.css
-  - Launchers: start_quantdesk.vbs / start_quantdesk.bat / start_quantdesk.ps1, stop_quantdesk.vbs, run.sh
-  - Tests: test_v4.py (15 cases), test_smoke.py; run_paper_batch.py
-  - Docs: README.md, DEPLOY.md, docs/RELEASE_NOTES_V4_1_20261216.md, docs/AUDIT_ROUND2_20261216.md, docs/audit_round2/*
-  - Config: llm_config.example.json, rs_baseline.json, rs_universe.txt
-  - EXCLUDED: data/, exports/, .git/, llm_config.json, __pycache__/, _audit/, personal notes
-
-Data/runtime state after installing this package on the original C:\QuantDesk:
-  - data/quant.db migrated to v4.1, latest bar 2026-12-15; 14 v4.1 conclusions on 2026-12-15 all "观望" (regime 34.1<55, main picks 0).
-  - Original v3 live backup: C:\AI\qd_audit\backup_QuantDesk_v3_20261216
+运行状态
+--------
+- 地址：http://127.0.0.1:4917 （仅绑定本机）
+- 启动：双击 start_quantdesk.vbs（或 start_quantdesk.bat）；停止：stop_quantdesk.vbs
+- 进程：pythonw.exe -X utf8 C:\QuantDesk\app.py + pythonw.exe -X utf8 C:\QuantDesk\watchdog.py
+- 日志：data/quantdesk.log、data/stderr.log、data/watchdog.log
+- 已验：/healthz 200 {ok:true, db:true, latest_bar:2026-12-18}；/api/overview 200；
+  /api/settings 回读三道过滤与 50/50；结论看板截图确认卡片渲染正常。
+- 回滚：先 stop_quantdesk.vbs；把 C:\AI\qd_audit\backup_QuantDesk_v41_20261220\ 内容
+  （含 data/quant.db）复制回 C:\QuantDesk；旧版代码也可用 git checkout dbdf30e -- . 找回。

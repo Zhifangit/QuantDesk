@@ -59,29 +59,18 @@ def price_verdict(level, px, buy_lo=None, buy_hi=None, sl=None, tp1=None, *,
                   pct=0.0, vr=None, vr_ok=1.0, vr_strong=1.5, rr=None,
                   thr_full_rr=None, gates_ok=False, is_holding=False,
                   max_chase_px=None, cur_level=None, overheat=False):
-    """返回 {verdict, tag, action, reasons[]}；优先级从上到下（v4.0 反转口径）：
-
-    反转策略的入场日本身就是「缩量下跌、处在低位」的票，因此「强弱」的方向与旧趋势策略相反：
-      · 买区位置 zp 越低（越贴近 buy_lo / 回踩越深）→ 赔率越高 = 强；
-      · 量能要求「缩量/未失控」（vr <= vr_strong），不是旧口径的「放量才追」；
-      · 越买区上沿（涨过 close*1.02）不再追（回测 T+1 开盘跳空 >2% 直接跳过）。
-
+    """返回 {verdict, tag, action, reasons[]}；优先级从上到下：
     1) px<=sl       → tag=stop：买入档或持仓给'立即止损'，否则'观望'
     2) px>=tp1      → tag=tp1：'观望'，止盈/不追
     3) px>=max_chase_px（给了该参数时）→ tag=chase_abort：'观望'，放弃（已超过最高容忍买价，不追）
-    4) px>=buy_hi   → tag=over_buy：'观望'，不追（反转不追高）
-    5) 买区内       → zone_full / zone_heavy_down / zone_light / zone_weak
-       zone_full：zp<=0.5（买区下半部）且 量能未失控(vr<=vr_strong) 且 rr>=thr_full_rr
-                 且 gates_ok 且 level 是买入档 → '满仓猛干'
-       zone_heavy_down：下跌且量比>=vr_strong（放量下跌未止）→ '观望'
-       zone_light：zp<=0.5 但差一项（量能/rr/闸门/档位）→ '轻仓尝试'（受盘中守卫约束）
-       zone_weak：zp>0.5（买区上半部，赔率已被吃掉）→ 档位支持时'轻仓尝试'，否则'观望'
+    4) px>=buy_hi   → tag=over_buy：满仓猛干+上涨+放量才'轻仓尝试'（谨慎追强）
+    5) 买区内       → zone_full / zone_light / zone_heavy_down / zone_weak
     6) px<buy_lo    → tag=below_zone：'观望'，取消计划
     7) 其它         → tag=watch：'观望'
     reasons 为简短中文列表（含关键数字），供页面说明。
 
-    盘中守卫（可选参数，默认关闭）：
-    - overheat=True：zone_light/zone_weak 不给买入档 → '观望'/overheat_block（风险项不追）
+    盘中守卫（可选参数，默认关闭=旧行为）：
+    - overheat=True：zone_light/zone_weak 不给买入档 → '观望'/overheat_block（过热不追高）
     - cur_level 非 None 且不在买入档：zone_light/zone_weak 不给'轻仓尝试' → '观望'/level_block
       （盘中重筛/重估不得把盘后终档不是买入档的票覆写成轻仓）
     """
@@ -116,34 +105,34 @@ def price_verdict(level, px, buy_lo=None, buy_hi=None, sl=None, tp1=None, *,
         return out('观望', 'chase_abort', '放弃（已超过最高容忍买价）',
                    [f'现价{px:.2f}≥最高容忍价{mc:.2f}，不追'])
 
-    # 4) 越买区上沿：v4 反转不追高（回测口径：T+1 高开 >2% 跳过该信号）
+    # 4) 越买区上沿
     if buy_hi is not None and px >= buy_hi:
-        reasons = [f'现价{px:.2f}≥买区上沿{buy_hi:.2f}',
-                   '反转策略不追高（已越上沿，赔率被吃掉）']
-        return out('观望', 'over_buy', '不追（已越买区上沿）', reasons)
+        chase = level == '满仓猛干' and pct > 0 and vr is not None and vr >= vr_strong
+        reasons = [f'现价{px:.2f}≥买区上沿{buy_hi:.2f}']
+        if chase:
+            reasons.append(f'原档满仓猛干、涨{pct:+.1f}%且量比{vr:.2f}≥{vr_strong}，谨慎追强')
+        else:
+            reasons.append('非满仓猛干档或缩量/量能未知，不追')
+        return out('轻仓尝试' if chase else '观望', 'over_buy', '不追（已越买区上沿）', reasons)
 
     # 5) 买区内
     if buy_lo is not None and buy_hi is not None and buy_lo <= px < buy_hi:
         zp = zone_pos(px, buy_lo, buy_hi)
-        strong = zp <= 0.5                      # v4：越靠买区下沿(回踩越深)赔率越高
-        vol_ok = vr is not None and vr <= vr_strong   # v4：缩量/量能未失控
+        strong = pct > 0 and zp >= 0.5
+        vol_ok = vr is not None and vr >= vr_ok
         full_ok = (strong and vol_ok and (rr is None or rr >= thr_full_rr)
                    and gates_ok and level in BUY_LEVELS)
         base = [f'现价{px:.2f}在买区[{buy_lo:.2f},{buy_hi:.2f})内，位置{zp:.2f}']
         if full_ok:
-            extra = [f'买区下半部({zp:.2f}≤0.5)、量比{vr:.2f}≤{vr_strong}未放量']
+            extra = [f'涨{pct:+.1f}%、量比{vr:.2f}≥{vr_ok}']
             if rr is not None:
                 extra.append(f'盈亏比{rr:.2f}≥{thr_full_rr}')
             extra.append('盘后闸门通过')
             return out('满仓猛干', 'zone_full', '现价可买', base + extra)
-        # 放量下跌不接（反转策略要求缩量止跌）
-        if pct <= 0 and vr is not None and vr >= vr_strong:
-            return out('观望', 'zone_heavy_down', '观察（放量下跌不接）',
-                       base + [f'跌{pct:+.1f}%且量比{vr:.2f}≥{vr_strong}，放量下跌不接'])
         if strong:
-            why = ['买区下半部(位置≤0.5)，赔率占优']
+            why = [f'区内强势（涨{pct:+.1f}%且位置≥0.5）']
             if not vol_ok:
-                why.append(f'量比{vr:.2f}>{vr_strong}（放量未止）' if vr is not None else '量能未知')
+                why.append(f'量比{vr:.2f}<{vr_ok}' if vr is not None else '量能未知')
             if rr is not None and rr < thr_full_rr:
                 why.append(f'盈亏比{rr:.2f}<{thr_full_rr}')
             if not gates_ok:
@@ -154,13 +143,16 @@ def price_verdict(level, px, buy_lo=None, buy_hi=None, sl=None, tp1=None, *,
             if g:
                 return out('观望', g[0], g[1], base + why + g[2])
             return out('轻仓尝试', 'zone_light', '现价可买（轻仓）', base + why)
+        if pct <= 0 and vr is not None and vr >= vr_strong:
+            return out('观望', 'zone_heavy_down', '观察（放量下跌不接）',
+                       base + [f'跌{pct:+.1f}%且量比{vr:.2f}≥{vr_strong}，放量下跌不接'])
         if level in BUY_LEVELS:
             g = _guard_blocked(overheat, cur_level)
             if g:
-                return out('观望', g[0], g[1], base + ['买区上半部，仅轻仓试探'] + g[2])
+                return out('观望', g[0], g[1], base + ['区内弱势，仅轻仓试探'] + g[2])
             return out('轻仓尝试', 'zone_weak', '现价可买（轻仓）',
-                       base + ['买区上半部(位置>0.5)，赔率偏低，仅轻仓试探'])
-        return out('观望', 'zone_weak', '观察', base + ['买区上半部且非买入档'])
+                       base + ['区内弱势，仅轻仓试探'])
+        return out('观望', 'zone_weak', '观察', base + ['区内弱势且非买入档'])
 
     # 6) 跌破买区下沿
     if buy_lo is not None and px < buy_lo:
