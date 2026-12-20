@@ -857,7 +857,7 @@ async function openDetail(code) {
     yAxis:[
       {gridIndex:0,min:Math.floor(loP-(hiP-loP)*0.11),max:Math.ceil(hiP+(hiP-loP)*0.11),axisLabel:{color:'#64748b'},splitLine:{lineStyle:{color:'#eef1f6'}}},
       {gridIndex:1,scale:true,axisLabel:{color:'#64748b',fontSize:10},splitLine:{lineStyle:{color:'#eef1f6'}},splitNumber:3}],
-    dataZoom:[{type:'inside',xAxisIndex:[0,1],start:35,end:100},
+    dataZoom:[{type:'inside',xAxisIndex:[0,1],start:35,end:100,moveOnMouseMove:false,zoomOnMouseWheel:true},
       {type:'slider',xAxisIndex:[0,1],bottom:2,height:18,start:35,end:100,borderColor:'#d9dee8',backgroundColor:'#f6f8fb',
        fillerColor:'rgba(59,130,246,.10)',handleStyle:{color:'#fff',borderColor:'#94a3b8'},
        moveHandleStyle:{color:'#b6c2d4'},emphasis:{handleStyle:{borderColor:'#3b82f6'}},

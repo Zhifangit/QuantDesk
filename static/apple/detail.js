@@ -103,7 +103,7 @@ async function openDetail(code) {
     yAxis: [
       { gridIndex: 0, min: Math.floor(loP - (hiP - loP) * 0.11), max: Math.ceil(hiP + (hiP - loP) * 0.11), axisLabel: { color: GRID }, splitLine: { lineStyle: { color: SPLIT } } },
       { gridIndex: 1, scale: true, name: 'MACD/DIF/DEA', nameTextStyle: { color: GRID, fontSize: 10, align: 'left' }, nameGap: 8, axisLabel: { color: GRID, fontSize: 10 }, splitLine: { lineStyle: { color: SPLIT } }, splitNumber: 3 }],
-    dataZoom: [{ type: 'inside', xAxisIndex: [0, 1], start: 35, end: 100 }],
+    dataZoom: [{ type: 'inside', xAxisIndex: [0, 1], start: 35, end: 100, moveOnMouseMove: false, zoomOnMouseWheel: true }],
     series });
   setTimeout(() => chart.resize(), 60);
   const zr = chart.getZr(), dom = chart.getDom();
