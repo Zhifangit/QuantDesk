@@ -5,6 +5,7 @@ import json
 import logging
 import logging.handlers
 import os
+import re
 import sys
 import threading
 import time
@@ -42,7 +43,37 @@ if not _logger.handlers:
     _h.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
     _logger.addHandler(_h)
 
-STATE = dict(running=False, log=[], last_run=None, started_at=None, last_error=None)
+STATE = dict(running=False, log=[], last_run=None, started_at=None, last_error=None, progress=None)
+
+
+def _track_progress(msg):
+    """从跑批日志里抽取进度，供看板显示（打分 650/1015、深析 n/19 等）。"""
+    try:
+        m = re.search(r'打分进度\s+(\d+)\s*/\s*(\d+)', msg)
+        if m:
+            d, t = int(m.group(1)), int(m.group(2))
+            STATE['progress'] = dict(stage='打分', done=d, total=t, pct=round(d * 100.0 / t, 1) if t else None)
+            return
+        m = re.search(r'本轮分析\s+(\d+)\s*只', msg)
+        if m:
+            STATE['progress'] = dict(stage='深析', done=0, total=int(m.group(1)), pct=0)
+            return
+        if '公式可买档' in msg:
+            STATE['progress'] = dict(stage='质量过滤', done=0, total=0, pct=None)
+            return
+        if any(k in msg for k in ('流水线完成', '流水线异常终止', '跑批子进程结束', '子进程跑批启动失败')):
+            STATE['progress'] = None
+            return
+        pg = STATE.get('progress') or {}
+        if pg.get('stage') == '深析' and pg.get('total'):
+            # 每只深析日志:"名称: 档位 | 动作 | 原始xx 综合xx ..."
+            if ' | ' in msg and ('原始' in msg or '观察' in msg or '等回踩' in msg):
+                pg = dict(pg); pg['done'] = min(int(pg.get('total') or 0), int(pg.get('done') or 0) + 1)
+                pg['pct'] = round(pg['done'] * 100.0 / pg['total'], 1) if pg['total'] else None
+                STATE['progress'] = pg
+            return
+    except Exception:
+        pass
 
 
 def _sell_fee(db, amt):
@@ -80,6 +111,7 @@ def _log(msg):
     line = f'[{t}] {msg}'
     STATE['log'].append(line)
     STATE['log'] = STATE['log'][-300:]
+    _track_progress(msg)
     _logger.info(msg)
     try:
         print(line, flush=True)
@@ -703,12 +735,14 @@ def run_pipeline(session='postmarket', do_screen=True):
             pass
         STATE['running'] = False
         STATE['started_at'] = None
+        STATE['progress'] = None
         _mem_cache_drop('overview')
 
 
 def _run_bg(session, do_screen):
     STATE['running'] = True
     STATE['started_at'] = datetime.datetime.now().isoformat(timespec='seconds')
+    STATE['progress'] = dict(stage='准备/同步', done=0, total=0, pct=None)
     _mem_cache_drop('overview')   # 立即让前端看到 running=true，避免15秒缓存导致日志轮询不启动
     # v3.2（Windows 安全跑批）：akshare 的 py_mini_racer(V8) 在服务进程工作线程里重复初始化会
     # 触发 [FATAL:partition_address_space.cc] 直接 abort 整个 app.py。Windows 上改为独立子进程
@@ -756,6 +790,7 @@ def _run_bg(session, do_screen):
                         if _ln:
                             STATE['log'].append(_ln)
                             STATE['log'] = STATE['log'][-300:]
+                            _track_progress(re.sub(r'^\[\d\d:\d\d:\d\d\]\s*', '', _ln))
                 try:
                     while proc.poll() is None:
                         _read_new()
@@ -765,11 +800,13 @@ def _run_bg(session, do_screen):
                     if buf.strip():
                         STATE['log'].append(buf.rstrip('\r\n'))
                         STATE['log'] = STATE['log'][-300:]
+                        _track_progress(buf.strip())
                     rc = proc.wait()
                 finally:
                     _log(f'跑批子进程结束 exit={rc}')
                     STATE['running'] = False
                     STATE['started_at'] = None
+                    STATE['progress'] = None
                     _mem_cache_drop('overview')   # 让下一轮 4 秒轮询立即看到 running=false 并整页刷新
             threading.Thread(target=_watch, name='qd-batch-watch', daemon=True).start()
             _log(f'跑批已启动子进程 pid={proc.pid} session={session} log=data/batch_stdout.log')
@@ -1184,6 +1221,7 @@ def overview():
             need_volume=need_volume,
             market_temp=_mtv2, mainline=_mainline, risk_tags=_risk,
             colors=engine.LEVEL_COLORS, running=STATE['running'], started_at=STATE['started_at'],
+            progress=STATE.get('progress'),
             last_run=STATE['last_run'], log=STATE['log'][-30:],
             latest_trade_date=lt, data_quality=dq, risk_notice=notice,
             engine_version=engine.VERSION)

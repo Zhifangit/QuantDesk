@@ -112,7 +112,13 @@ PAGES.board = async function (app) {
   html += sec('筛选榜（公式可买档 top10）', `<span class="hint">${picked.length}只 · 按分数排序${gateFailN ? ` · <b style="color:#e6930a">${gateFailN}只未过质量过滤=观望</b>` : ''} · ${esc(picked[0] && picked[0].date || '')}</span>`, tbl(COLS, picked.map(c => rowOf(c, true))));
   html += sec('⏳ 待量能观察（只差250日成交额分位）', `<span class="hint">${needVol.length}只 · 量比/60日位置/ret60 等其他条件已通过；全市场成交额近250日分位＜50% → 仅观察，不买</span>`, needVol.length ? tbl(COLS, needVol.map(c => rowOf(c, true))) : `<div class="hint" style="padding:14px;text-align:center">当前没有“只差量能”的候选</div>`);
   html += sec('🎯 正常买入信号（主榜）', `<span class="hint">${buySignals.length}只 · 满仓${fullN} / 轻仓${lightN} · 仅主榜 ${esc(buyDate || '—')} · 按档位优先,同档按分数</span>`, buyBody);
-  if ((o.log || []).length || o.running) html += `<details class="disclose" ${o.running ? 'open' : ''}><summary>跑批日志${o.running ? ' · 实时刷新中' : ''}</summary><div class="logbox" id="runlog-box">${esc((o.log || []).join('\n'))}</div></details>`;
+  if ((o.log || []).length || o.running) {
+    const _pg = o.progress || null;
+    const _pgText = _pg ? `${_pg.stage} ${_pg.done}/${_pg.total}${_pg.pct != null ? '（' + _pg.pct + '%）' : ''}` : '';
+    html += `<details class="disclose" ${o.running ? 'open' : ''}><summary>跑批日志${o.running ? ' · 实时刷新中' + (_pgText ? ' · ' + _pgText : '') : ''}</summary>` +
+      `<div class="hint" id="run-progress" style="padding:4px 0${_pg ? '' : ';display:none'}">${_pg ? '⏳ ' + esc(_pgText) : ''}</div>` +
+      `<div class="logbox" id="runlog-box">${esc((o.log || []).join('\n'))}</div></details>`;
+  }
   app.innerHTML = html;
   if (o.running) startLogPoll(); else stopLogPoll();
 };
@@ -149,8 +155,14 @@ function startLogPoll() {
       if (!box) { stopLogPoll(); return; }
       box.textContent = (o.log || []).join('\n') || '暂无日志';
       box.scrollTop = box.scrollHeight; // 跟随最新一行
+      const pg = o.progress || null;
+      const pgEl = document.getElementById('run-progress');
+      if (pgEl) {
+        if (pg) { pgEl.style.display = ''; pgEl.textContent = `⏳ ${pg.stage} ${pg.done}/${pg.total}${pg.pct != null ? '（' + pg.pct + '%）' : ''}`; }
+        else { pgEl.style.display = 'none'; }
+      }
       const sm = box.closest('details') && box.closest('details').querySelector('summary');
-      if (sm) sm.textContent = o.running ? '跑批日志 · 实时刷新中' : '跑批日志';
+      if (sm) sm.textContent = o.running ? ('跑批日志 · 实时刷新中' + (pg ? ` · ${pg.stage} ${pg.done}/${pg.total}` : '')) : '跑批日志';
       // 跑批刚结束：停轮询 + 整页刷新一次，让结论/KPI 更新
       if (_logRunning && !o.running) { stopLogPoll(); go('board'); return; }
       _logRunning = !!o.running;
