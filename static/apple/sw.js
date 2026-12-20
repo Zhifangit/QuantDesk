@@ -8,7 +8,7 @@
  */
 const SHELL_CACHE = 'qd-shell-v1';
 const API_CACHE = 'qd-api-v1';
-const STATIC_CACHE = 'qd-static-v15';
+const STATIC_CACHE = 'qd-static-v16';
 const SHELL_URLS = [
   '/',
   '/static/apple/style.css',
