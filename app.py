@@ -1379,13 +1379,14 @@ def _live_px_overwrite(out):
     """重筛表实时现价覆写（缓存重筛的现价会过期）。
     腾讯批量报价一次 HTTP 拉全部代码的现价+昨收，重算涨幅；失败保留原值。"""
     rows = (out or {}).get('rows') or []
-    if not rows:
+    light_rows = (out or {}).get('light_rows') or []
+    if not rows and not light_rows:
         return out
     import urllib.request as _ur
     syms = []
-    for r in rows:
+    for r in list(rows) + list(light_rows):
         c = str(r.get('code') or '')
-        if len(c) == 6:
+        if len(c) == 6 and (datalayer.market_prefix(c) + c) not in syms:
             syms.append(datalayer.market_prefix(c) + c)
     if not syms:
         return out
@@ -1409,7 +1410,7 @@ def _live_px_overwrite(out):
                         live[s[2:]] = (cur, round((cur / prev - 1) * 100, 2), _pxts)
                 except Exception:
                     pass
-        for r in rows:
+        for r in list(rows) + list(light_rows):
             v = live.get(str(r.get('code') or ''))
             if v:
                 # 缓存里的 px 即 action 判定时的价格；覆盖前存为 sig_px，
@@ -1459,15 +1460,15 @@ def rescreen_api(refresh: int = 0):
     today = datetime.date.today().isoformat()
     if not refresh:
         c = _cache_get('rescreen')
-        if c and c.get('v') == 3:
+        if c and c.get('v') == 4:
             return JSONResponse(dict(_live_px_overwrite(c), cached=True))
-        return JSONResponse(dict(rows=[], at='', date=today, bar_date=None, cached=False))
+        return JSONResponse(dict(rows=[], light_rows=[], at='', date=today, bar_date=None, cached=False))
     # v2.4：盘中重筛 TTL 150s——refresh=1 时缓存文件 150s 内写过则直接复用，不重跑
     try:
         _cp = _cache_path('rescreen')
         if os.path.exists(_cp) and (time.time() - os.path.getmtime(_cp)) < 150:
             c = _cache_get('rescreen')
-            if c and c.get('v') == 3:
+            if c and c.get('v') == 4:
                 _log('盘中重筛：150s 内缓存复用')
                 return JSONResponse(dict(_live_px_overwrite(c), cached=True))
     except Exception:
@@ -1498,12 +1499,14 @@ def rescreen_api(refresh: int = 0):
         except Exception as e:
             _log(f'盘中重筛：当日bar定稿失败(用旧数据): {str(e)[:60]}')
         top_live = []
+        light_live = []
         try:
             # 盘中重筛：用实时价补当日bar重算因子，让RSI/位置/ATR跟上盘中现价
             picks = screener.screen(db, live_features=True)
             top_live = list(getattr(screener, 'LAST_MAIN_TOP', []) or [])
+            light_live = list(getattr(screener, 'LAST_LIGHT_TOP', []) or [])
         except Exception as e:
-            return JSONResponse(dict(rows=[], at='', date=today, err=str(e)[:200], cached=True))
+            return JSONResponse(dict(rows=[], light_rows=[], at='', date=today, err=str(e)[:200], cached=True))
         latest = db.execute('SELECT MAX(date) d FROM screen_picks').fetchone()
         latest = latest['d'] if latest else None
         dupset = set()
@@ -1606,8 +1609,59 @@ def rescreen_api(refresh: int = 0):
                 out['detail'] += f'（深析失败 {str(e)[:40]}）'
             return out
 
+        def _light_deep(p):
+            """去量能限制轻仓候选：不再看个股量比和市场成交额分位，
+            保留 pos60/ret60/ATR/jinji 过滤；最后用实时价按现行 price_verdict/盘中守卫判定，
+            最高只给“轻仓尝试”，不调用 LLM、不落 conclusions/主榜。"""
+            f = p.get('f') or {}
+            z = f.get('zones') or {}
+            px = p.get('price')
+            pctv = p.get('pct') if p.get('pct') is not None else 0.0
+            score_raw = float(f.get('score_raw') or p.get('score') or 0)
+            out = dict(code=p.get('code'), name=p.get('name'), score=round(score_raw, 1),
+                       px=px, pct=round(float(pctv or 0), 2), dup=0,
+                       level='观望', action='观察（暂不参与）', view='', verdict='',
+                       conf=None, risk=None,
+                       buy_lo=z.get('buy_lo'), buy_hi=z.get('buy_hi'), sl=z.get('sl'), tp1=z.get('tp1'),
+                       rr_now=z.get('rr_now'), score_raw=score_raw, score_adj=score_raw,
+                       rationale='去量能轻仓候选榜：已去掉个股量比与全市场成交额分位限制；保留 pos60/ret60/ATR/jinji；仅作轻仓判断，不进主榜/竞价/台账。',
+                       detail=_build_detail(p, flags_vol=True),
+                       vol_ratio=p.get('vol_ratio'), pos_in_60d=p.get('pos_in_60d'),
+                       ret60=p.get('ret60'), atr_pct=p.get('atr_pct'))
+            try:
+                if not px or not z:
+                    return out
+                base_level = '轻仓尝试' if p.get('prelim_level') in ('满仓猛干', '轻仓尝试') else '观望'
+                _v = signals.price_verdict(
+                    base_level, px, buy_lo=z.get('buy_lo'), buy_hi=z.get('buy_hi'),
+                    sl=z.get('sl'), tp1=z.get('tp1'), pct=out['pct'],
+                    vr=p.get('vol_ratio'), vr_ok=_vr_ok, vr_strong=_vr_strong,
+                    gates_ok=False, rr=z.get('rr_now'), cur_level=base_level,
+                    overheat=engine.is_overheat(f)[0],
+                    max_chase_px=engine.max_chase_px(z.get('buy_hi')))
+                _lvl, _notes = engine.intraday_level_guard(_v['verdict'], f, _temp_v)
+                _lv4 = engine.intraday_market_cap(_lvl, _live_idx)
+                if _lv4 == '满仓猛干':
+                    _lv4 = '轻仓尝试'
+                out['level'] = _lv4
+                _act = _v.get('action') or '观察（暂不参与）'
+                if _lv4 in ('轻仓尝试', '满仓猛干') and '现价可买' in _act:
+                    out['action'] = _act
+                elif '现价可买' in _act:
+                    out['action'] = '观察（暂不参与）'
+                else:
+                    out['action'] = _act
+                if _v.get('reasons'):
+                    out['detail'] += ' · ' + '；'.join(_v['reasons'])
+                if _notes:
+                    out['detail'] += ' · ' + '；'.join(_notes)
+            except Exception as e:
+                out['detail'] += f'（轻仓判定失败 {str(e)[:40]}）'
+            return out
+
         with _cf.ThreadPoolExecutor(max_workers=4) as ex:
             rows = list(ex.map(_deep, picks))
+        light_rows = [_light_deep(p) for p in light_live]
         # v2.3 专家团：深析后按原始分降序重排，避免「82.4分排第6、70.9分排第10」倒挂
         rows.sort(key=lambda r: r.get('score_raw') or 0, reverse=True)
         # v3.2.2 用户口径：重筛=在候选里找“现价当下就有买入信号”的票（level 必须为满仓/轻仓）；
@@ -1647,9 +1701,11 @@ def rescreen_api(refresh: int = 0):
             _mf_summary = dict(adj=_mf_adj, why=_mf_why[:4], mode='intraday')
         except Exception:
             _mf_summary = dict(adj=0, why=[], mode='intraday')
-        out = dict(rows=rows, at=at, date=today, dup_base=latest, bar_date=bar_date,
-                   market_factor=_mf_summary, v=3, fallback=fallback,
+        out = dict(rows=rows, light_rows=light_rows, at=at, date=today, dup_base=latest, bar_date=bar_date,
+                   market_factor=_mf_summary, v=4, fallback=fallback,
                    fallback_reason=fallback_reason, top_live_n=len(top_live), pick_n=len(picks),
+                   light_n=len(light_rows),
+                   light_rule='去掉个股量比2-6与全市场成交额分位≥56；保留pos60/ret60/ATR/jinji；按分数top15；只作轻仓判断',
                    mode='buy_signals' if not fallback else 'fallback_watch')
     _cache_put('rescreen', out)
     # just_recomputed=True 标记本次是真正重算（非150s缓存复用），供前端提示
@@ -1661,7 +1717,11 @@ def rescreen_live():
     """重筛卡片现价轻量轮询：只读缓存候选代码 → 腾讯批量报价，返回最新 px/pct/ts。
     不重算、不深析、不写库，秒回；前端据此只更新价格文本，不重绘整页。"""
     c = _cache_get('rescreen') or {}
-    codes = [str(r.get('code') or '') for r in (c.get('rows') or []) if str(r.get('code') or '').isdigit() and len(str(r.get('code'))) == 6]
+    codes = []
+    for _rr in list(c.get('rows') or []) + list(c.get('light_rows') or []):
+        _c = str(_rr.get('code') or '')
+        if _c.isdigit() and len(_c) == 6 and _c not in codes:
+            codes.append(_c)
     if not codes:
         return JSONResponse(dict(prices={}))
     import urllib.request as _ur

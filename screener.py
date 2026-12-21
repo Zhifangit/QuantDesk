@@ -19,7 +19,8 @@ import factors
 import quantdb as qdb
 
 EXCLUDE_KEYWORDS = ('ST', 'st', '退', '*ST', 'S')
-LAST_MAIN_TOP = []   # 最近一次 screen() 的公式可买档 top10 快照（供盘中重筛取“观望最高分”用）
+LAST_MAIN_TOP = []   # 最近一次 screen() 的公式可买档 topN 快照（供盘中重筛取“观望最高分”用）
+LAST_LIGHT_TOP = []  # 盘中重筛专用：去掉量能限制后的轻仓候选 topN（含实时特征，不进主榜）
 
 
 def _sync_one(code):
@@ -90,7 +91,8 @@ def _market_jinji_ma5(db, sig_date):
 
 
 def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_features=False):
-    global LAST_MAIN_TOP
+    global LAST_MAIN_TOP, LAST_LIGHT_TOP
+    LAST_LIGHT_TOP = []
     # live_features=True（盘中重筛用）：无当日K线时用实时spot价补一根临时bar再算特征，
     # 让 RSI6/60日位置/ATR 跟上盘中现价（v3追涨口径：避免因子停昨天、涨跌幅用实时的错配）。
     """mode='main' 主榜筛选（v3.2.4 默认 top15 / v3.2 先排名后过滤）/ 'watchpool' 蓄势池 / 'trendpool' 趋势池"""
@@ -426,6 +428,54 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
         except Exception as ee:
             if progress:
                 progress(f'候选榜 top{top_n} 落库失败(忽略): {str(ee)[:80]}')
+        # ===== 盘中重筛专用：去量能限制的轻仓候选榜 =====
+        # 去掉两条量能限制：个股量比 screen_vr_min/max、全市场成交额分位 screen_amt_pct_min；
+        # 保留 S3 的其余质量/情绪过滤（60日位置、ret60、ATR20、jinji_ma5）。
+        # 这些票只用于盘中重筛的“轻仓候选/轻仓买入”判断，不进入 picks、screen_top、竞价与台账。
+        if live_features:
+            try:
+                _alt_j = _mkt_jinji_ma5
+                if _jinji_max > 0 and _alt_j is None:
+                    _emx = db.execute('SELECT MAX(date) AS d FROM emo_daily WHERE jinji IS NOT NULL').fetchone()
+                    _emx = str(_emx['d'])[:10] if _emx and _emx['d'] else ''
+                    if _emx:
+                        _alt_j = _market_jinji_ma5(db, _emx)
+                _alt_j_ok = (_jinji_max <= 0) or (_alt_j is not None and _alt_j <= _jinji_max)
+                _light = []
+                for _e in buy_entries:
+                    _f = _e['f']
+                    _pos = float(_f.get('pos_in_60d') or 0)
+                    _r60 = _f.get('ret60')
+                    _atr = float(_f.get('atr_pct') or 0)
+                    if _p60_max < 1.0 and _pos > _p60_max:
+                        continue
+                    if _r60_max > 0 and (_r60 is None or float(_r60) > _r60_max):
+                        continue
+                    if _atr_max > 0 and _atr > _atr_max:
+                        continue
+                    if _jinji_max > 0 and not _alt_j_ok:
+                        continue
+                    _z = _f.get('zones') or {}
+                    _score = float(_f.get('score_raw') or _e.get('score') or 0)
+                    _light.append(dict(
+                        code=_e['code'], name=_e['name'], price=_e['price'], pct=_e['pct'],
+                        amount=_e.get('amount'), score=_score, score_raw=_score,
+                        score_detail=_f.get('score_detail') or {}, close=_f.get('close'),
+                        vol_ratio=_f.get('vol_ratio'), pos_in_60d=_pos,
+                        ret60=(float(_r60) if _r60 is not None else None), atr_pct=_atr,
+                        ma_bull=_f.get('ma_bull'), macd_golden=_f.get('macd_golden'),
+                        near_hi20=_f.get('near_hi20'), action=_z.get('action'),
+                        rr_now=_z.get('rr_now'), buy_lo=_z.get('buy_lo'), buy_hi=_z.get('buy_hi'),
+                        sl=_z.get('sl'), tp1=_z.get('tp1'), prelim_level=_e.get('prelim'), f=_f))
+                # 按实时分 score_raw 降序（用户口径：这个榜按分数排，不按档位优先）
+                _light.sort(key=lambda x: (-float(x['score'] or 0), str(x['code'])))
+                LAST_LIGHT_TOP = _light[:top_n]
+                if progress:
+                    progress(f'去量能轻仓候选榜：通过 pos60/ret60/ATR/jinji 的公式可买档 {len(_light)} 只，按分数取前 {len(LAST_LIGHT_TOP)}')
+            except Exception as _ee:
+                LAST_LIGHT_TOP = []
+                if progress:
+                    progress(f'去量能轻仓候选榜生成失败(忽略): {str(_ee)[:80]}')
         return picks
 
     # v2.2：排序用 score_raw —— 四色定档吃的是 score_raw，榜单名次必须同口径

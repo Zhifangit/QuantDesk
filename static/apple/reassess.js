@@ -1,4 +1,4 @@
-/* QuantDesk apple reassess v5 — 盘中重估：只重估“筛选榜(top15公式可买档)”和“买入信号(主榜)”两个榜 */
+/* QuantDesk apple reassess v6 — 盘中重估：只重估“筛选榜(top15公式可买档)”和“买入信号(主榜)”两个榜；盘中重筛新增“轻仓候选榜（去量能限制）” */
 PAGES.re = async function (app) {
   app.innerHTML = '<div class="loading">⏳ 读取今日缓存...</div>';
   let d;
@@ -44,7 +44,8 @@ async function refreshRe() {
 }
 
 /* ===== 统一决策卡：重估与重筛共用，信息维度完全一致 ===== */
-function decisionCard(r) {
+function decisionCard(r, scope) {
+  const pxKey = scope ? (scope + ':' + r.code) : String(r.code);
   const pct = num(r.pct), chg = `<span class="${pct >= 0 ? 'up' : 'dn'}">${pct >= 0 ? '+' : ''}${fmt(pct, 2)}%</span>`;
   const conf = r.conf != null ? fmt(num(r.conf), 0) + '%' : '—';
   const rr = r.rr_now != null ? fmt(num(r.rr_now), 2) : '—';
@@ -62,9 +63,9 @@ function decisionCard(r) {
     </div>
     <div class="rs-detail"${folded ? ' style="display:none"' : ''}>
       <div class="rs-mid">
-        <span class="kv" data-px="${esc(r.code)}"${r.px_ts ? ` title="现价时间 ${esc(r.px_ts)}（实时报价）"` : ''}>现价 ${fmt(r.px)} ${chg}${r.px_ts ? `<small style="opacity:.65;font-weight:400"> @${esc(r.px_ts)}</small>` : ''}</span>
+        <span class="kv" data-px="${esc(pxKey)}"${r.px_ts ? ` title="现价时间 ${esc(r.px_ts)}（实时报价）"` : ''}>现价 ${fmt(r.px)} ${chg}${r.px_ts ? `<small style="opacity:.65;font-weight:400"> @${esc(r.px_ts)}</small>` : ''}</span>
         ${sigChip(r)}
-        <span data-pos="${esc(r.code)}">${posChip(r)}</span>${lvChip(r.level)}
+        <span data-pos="${esc(pxKey)}">${posChip(r)}</span>${lvChip(r.level)}
         ${aux ? `<span class="chip neutral">${esc(aux)}</span>` : ''}
         ${(r.changed !== undefined && r.changed !== null) ? `<span class="chip ${r.changed ? 'warn' : 'good'}">${r.changed ? '信号变了' : '信号未变'}</span>` : ''}
       </div>
@@ -158,14 +159,22 @@ async function loadRescreen(force) {
     ? ` · 🌡️盘中环境${mf.adj >= 0 ? '+' : ''}${esc(mf.adj || 0)}(实时,非昨收)`
     : '';
   let html = fbBanner + `<div class="toolbar"><span class="hint">结论 ${esc(d.at || '—')} · ${_rsTip} · 现价@${esc((d.rows && d.rows[0] && d.rows[0].px_ts) || '实时')}${mfHint} · 只列“现价当下有买入信号”的票；无则观望中分数最高一只 · 基准 ${esc(d.dup_base || '—')}</span><button class="btn sm ghost" onclick="loadRescreen(true)">🔁 重新重筛</button></div>`;
-  _rsRows = {}; for (const r of sortedRows) { html += decisionCard(r); _rsRows[String(r.code)] = { buy_lo: num(r.buy_lo), buy_hi: num(r.buy_hi), sl: num(r.sl) }; }
+  _rsRows = {}; _rsAltRows = {};
+  for (const r of sortedRows) { html += decisionCard(r, 'main'); _rsRows[String(r.code)] = { buy_lo: num(r.buy_lo), buy_hi: num(r.buy_hi), sl: num(r.sl) }; }
+  // v4：盘中重筛新增“轻仓候选榜（去量能限制）”：分母仍是公式可买档，去掉个股量比/全市场成交额分位，
+  // 保留 pos60/ret60/ATR/jinji 过滤，按实时分降序取前 top_n；只给轻仓/观望判断，不进主榜。
+  const lights = d.light_rows || [];
+  const lightBuys = lights.filter(r => r.level === '轻仓尝试').length;
+  html += `<div class="sec-title" style="margin-top:24px">轻仓候选榜（去量能限制） <small>去掉个股量比 2–6 与全市场成交额分位≥56% · 保留 pos60/ret60/ATR/jinji · 实时分数 top15（${lights.length}只，现价可轻仓 ${lightBuys}只）· 只作轻仓判断，不进主榜/竞价/台账</small></div>`;
+  if (!lights.length) html += `<div class="empty" style="padding:14px">当前无通过其余因子的轻仓候选（被 pos60 / ret60 / ATR / jinji 拦下）</div>`;
+  for (const r of lights) { html += decisionCard(r, 'alt'); _rsAltRows[String(r.code)] = { buy_lo: num(r.buy_lo), buy_hi: num(r.buy_hi), sl: num(r.sl) }; }
   sec.innerHTML = html;
   startPxPoll();
 }
 
 
 /* ===== 重筛现价轻量轮询：只更新价格文本/位置标签，不重绘整页（不打断折叠/滚动） ===== */
-var _rsRows = {}, _pxTimer = null, _pxBusy = false;
+var _rsRows = {}, _rsAltRows = {}, _pxTimer = null, _pxBusy = false;
 function posChipOf(px, lo, hi, sl) {
   if (!isFinite(px) || !isFinite(lo) || !isFinite(hi)) return '—';
   if (isFinite(sl) && px <= sl) return '<span class="chip lv-stop">已破位</span>';
@@ -185,17 +194,20 @@ async function tickPx() {
     const prices = (j && j.prices) || {};
     for (const code in prices) {
       const q = prices[code];
-      // 现价文本
-      const el = document.querySelector(`[data-px="${CSS.escape(code)}"]`);
-      if (el) {
-        const pct = num(q.pct), cls = pct >= 0 ? 'up' : 'dn', sign = pct >= 0 ? '+' : '';
-        el.innerHTML = `现价 ${fmt(q.px)} <span class="${cls}">${sign}${fmt(pct,2)}%</span>` +
-          (q.ts ? `<small style="opacity:.65;font-weight:400"> @${esc(q.ts)}</small>` : '');
+      // 主结果卡 + 轻仓候选榜卡：两榜可能含同一只票，各自按 scope 找对应元素/买区
+      for (const [scope, map] of [['main', _rsRows], ['alt', _rsAltRows]]) {
+        const meta = map[code];
+        if (!meta) continue;
+        const key = scope + ':' + code;
+        const el = document.querySelector(`[data-px="${CSS.escape(key)}"]`);
+        if (el) {
+          const pct = num(q.pct), cls = pct >= 0 ? 'up' : 'dn', sign = pct >= 0 ? '+' : '';
+          el.innerHTML = `现价 ${fmt(q.px)} <span class="${cls}">${sign}${fmt(pct,2)}%</span>` +
+            (q.ts ? `<small style="opacity:.65;font-weight:400"> @${esc(q.ts)}</small>` : '');
+        }
+        const pel = document.querySelector(`[data-pos="${CSS.escape(key)}"]`);
+        if (pel) pel.innerHTML = posChipOf(q.px, meta.buy_lo, meta.buy_hi, meta.sl);
       }
-      // 位置标签
-      const meta = _rsRows[code];
-      const pel = document.querySelector(`[data-pos="${CSS.escape(code)}"]`);
-      if (pel && meta) pel.innerHTML = posChipOf(q.px, meta.buy_lo, meta.buy_hi, meta.sl);
     }
   } catch (e) { /* 轮询失败静默 */ }
   finally { _pxBusy = false; }

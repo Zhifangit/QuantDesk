@@ -99,6 +99,21 @@ class TestV32Strategy(unittest.TestCase):
         self.assertGreater(v, 0)
         self.assertLess(v, 100)
 
+    def test_light_board_filters_and_score_order(self):
+        """盘中重筛的轻仓候选榜：去掉量能限制，保留其余过滤，按 score 降序最多15只。"""
+        if self.con is None:
+            self.skipTest('no DB')
+        screener.screen(self.con, live_features=True)
+        rows = screener.LAST_LIGHT_TOP
+        self.assertLessEqual(len(rows), 15)
+        scores = [float(r['score']) for r in rows]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        for r in rows:
+            self.assertLessEqual(float(r['pos_in_60d']), 0.92 + 1e-9)
+            self.assertIsNotNone(r['ret60'])
+            self.assertLessEqual(float(r['ret60']), 26 + 1e-9)
+            self.assertLessEqual(float(r['atr_pct']), 4.5 + 1e-9)
+
     def test_screen_top_roundtrip(self):
         con = sqlite3.connect(':memory:')
         con.row_factory = sqlite3.Row
