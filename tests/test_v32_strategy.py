@@ -42,13 +42,14 @@ class TestV32Strategy(unittest.TestCase):
 
     def test_default_settings(self):
         ds = qdb.DEFAULT_SETTINGS
-        self.assertEqual(ds['screen_vr_min'], '2')
+        # v3.2.4（2026-12-21 用户确认采用全链路联合候选 D）
+        self.assertEqual(ds['screen_vr_min'], '1.8')
         self.assertEqual(ds['screen_vr_max'], '3')
         self.assertEqual(ds['screen_pos60_max'], '0.9')
         self.assertEqual(ds['screen_amt_pct_min'], '50')
-        self.assertEqual(ds['screen_ret60_max'], '20')
-        self.assertEqual(ds['screen_atr_pct_max'], '0')
-        self.assertEqual(ds['screen_top_n'], '10')
+        self.assertEqual(ds['screen_ret60_max'], '26')
+        self.assertEqual(ds['screen_atr_pct_max'], '5.5')
+        self.assertEqual(ds['screen_top_n'], '15')
         # 2026-12-20 晚用户口径：保留 fmv>=100亿（不炒小炒差），去掉换手限制
         self.assertEqual(ds['fmv_min'], '100')
         self.assertEqual(ds['turnover_min'], '0')

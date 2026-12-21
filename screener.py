@@ -74,14 +74,14 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
     global LAST_MAIN_TOP
     # live_features=True（盘中重筛用）：无当日K线时用实时spot价补一根临时bar再算特征，
     # 让 RSI6/60日位置/ATR 跟上盘中现价（v3追涨口径：避免因子停昨天、涨跌幅用实时的错配）。
-    """mode='main' 主榜筛选（v3.2 新顺序，见模块 docstring）/ 'watchpool' 蓄势池 / 'trendpool' 趋势池"""
+    """mode='main' 主榜筛选（v3.2.4 默认 top15 / v3.2 先排名后过滤）/ 'watchpool' 蓄势池 / 'trendpool' 趋势池"""
     cfg = {k: qdb.get_setting(db, k) for k in (
         'screen_top_n', 'screen_amount_min', 'fmv_min', 'fmv_max', 'price_min',
         'price_max', 'turnover_min', 'turnover_max', 'screen_ytd_max',
         'screen_big_day_min',
         'screen_vr_min', 'screen_vr_max', 'screen_pos60_max', 'screen_amt_pct_min',
         'screen_ret60_max', 'screen_atr_pct_max')}
-    top_n = min(int(float(top_n or cfg['screen_top_n'] or 10)), 50)   # 尊重设置（白名单上限 50）
+    top_n = min(int(float(top_n or cfg['screen_top_n'] or 15)), 50)   # 尊重设置（白名单上限 50；v3.2.4 默认15）
     if top_n > 20:
         if progress:
             progress(f'深析 {top_n} 只会明显变慢（每只一次 LLM），建议 ≤20')

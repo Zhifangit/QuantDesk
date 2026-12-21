@@ -11,7 +11,7 @@
 
 主策略 S2（2026-12-20 研究定稿；见 research_opt/fullpool/REPORT.md 与 docs/OPT_20261220.md）：
   1) T 日收盘：全市场公式可买档（满仓猛干 / 轻仓尝试，不含 LLM；temp/mkt 用 market_regime 共享代理）
-     按 (满仓优先, score 降序, code 升序) 排名取前 TOPN=10（top10-buyable，先排名后过滤）；
+     按 (满仓优先, score 降序, code 升序) 排名取前 TOPN=15（v3.2.4 联合候选 D，先排名后过滤）；
   2) T+1 竞价：沿用现行规则 auction_verdict ∈ {出手, 谨慎出手}
      （等价 open 在买区上半部 zone_pos>=0.5 且 gap>0；11:25 竞价量历史不可得，vr 中性近似）；
   3) 质量/风险过滤：vol_ratio>=2 且 pos_in_60d<=0.9 且 amt_pct>=50
@@ -42,12 +42,14 @@ from backtest import _f
 from backtest_auction import AuctionBacktester
 
 FEE = 0.127
-TOPN = 10
-SCREEN_VR_MIN = 2.0
+# v3.2.4（2026-12-21 用户确认采用全链路联合候选 D）
+TOPN = 15
+SCREEN_VR_MIN = 1.8
 SCREEN_VR_MAX = 3.0
 SCREEN_POS60_MAX = 0.9
 SCREEN_AMT_PCT_MIN = 50.0
-SCREEN_RET60_MAX = 20.0
+SCREEN_RET60_MAX = 26.0
+SCREEN_ATR_PCT_MAX = 5.5
 THR_FULL_SCORE = 82
 BAND_FULL = 85
 BAND_LIGHT = 40
@@ -78,6 +80,13 @@ def _filters_pass(fr, amt_pct):
         r60 = fr.get('ret60')
         if r60 is None or not np.isfinite(float(r60)) or float(r60) > SCREEN_RET60_MAX:
             return False
+        if SCREEN_ATR_PCT_MAX > 0:
+            atr = fr.get('atr_pct')
+            if atr is None:
+                cl = _f(fr.get('close'), 0); atr20 = _f(fr.get('atr20'), 0)
+                atr = (atr20 / cl * 100.0) if cl > 0 else None
+            if atr is not None and float(atr) > SCREEN_ATR_PCT_MAX:
+                return False
         return True
     except Exception:
         return False

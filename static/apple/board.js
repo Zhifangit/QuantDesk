@@ -21,7 +21,7 @@ PAGES.board = async function (app) {
     return c ? Object.assign({}, c, { name: c.name || w.name })
              : { code: w.code, name: w.name || w.code, level: '待分析', _pending: true };
   }).sort((a, b) => wlOrder.indexOf(a.code) - wlOrder.indexOf(b.code));
-  // 筛选标的：取筛选榜 top10（top_buyable，质量过滤前按分数排名的候选），即使主榜空仓也照常展示 10 只。
+  // 筛选标的：取筛选榜 top15（top_buyable，质量过滤前按分数排名的候选），即使主榜空仓也照常展示。
   // 关键：level 是「公式可买档」（只看分数），不能直接当最终档显示——必须看 quality_pass。
   //   quality_pass=0 = 没过质量过滤（大盘量能闸等）= 实际观望/不能买，档位应显示「观望」，否则会与空仓自相矛盾。
   // 分数用筛选榜 score；交易字段（买入区间/止盈止损/现价等）从当日结论补全，但不能用旧结论的虚高分/档串味。
@@ -59,12 +59,12 @@ PAGES.board = async function (app) {
   const todayN = concls.filter(c => String(c.date || '') === kpiDate).length;
   let html = `<div style="margin-bottom:24px"><h1 style="font-size:var(--text-heading);font-weight:600;letter-spacing:-.015em;margin:0">结论看板</h1><p class="hint" style="margin:6px 0 0">${esc(kpiDate || '—')} · 今日 ${todayN} 条 / 累计 ${concls.length} 条${o.running ? ' · 跑批运行中' : ''} · <button class="btn sm" onclick="runNow('postmarket')">盘后跑一轮</button></p></div>`;
   html += `<div class="bestplay">
-    <div class="bp-t"><span class="bp-tag">v3.2 盈亏比优选</span>主榜先排名后过滤 + 风控（研究回测，仅供参考）</div>
-    <div>① <b>信号</b>：全市场可买档（满仓优先，原始分降序）先取 top10 → 质量过滤：量比 2–3、60日位置≤90%、全市场成交额近一年分位≥50%、60日涨幅≤20%；主板且流通市值≥100亿（不炒小炒差），不限换手</div>
+    <div class="bp-t"><span class="bp-tag">v3.2.4 盈亏比优选</span>主榜先排名后过滤 + 风控（研究回测，仅供参考）</div>
+    <div>① <b>信号</b>：全市场可买档（满仓优先，原始分降序）先取 top15 → 质量过滤：量比 1.8–3.0、60日位置≤90%、全市场成交额近一年分位≥50%、60日涨幅≤26%、ATR20%≤5.5%；主板且流通市值≥100亿（不炒小炒差），不限换手</div>
     <div>② <b>何时买</b>：盘后筛出 → 次日 9:25 竞价确认（开盘在买区上半部且高开）→ 开盘价买</div>
     <div>③ <b>买多少</b>：每天只买排第 1 的那只（同日的第 2 只不买），买 50% 资金；最多 5 仓；满仓/轻仓档都是 50%；闲置现金按 2% 年化</div>
     <div>④ <b>何时卖</b>：买入后第 2 个交易日收盘卖（T+2；T+1 更稳，T+3 为旧默认）</div>
-    <div>⑤ <b>研究回测</b>（2015-01~2026-12，费后 0.127%，单票 50%、最多5槽，真实收盘逐日盯市）：100 万 → 约 366.3 万；年化 11.91%、最大回撤 -10.77%、Sharpe 1.15；170 笔、胜率 56.8%、单笔均值 +1.47%、PF 2.26。<b>不构成收益承诺；fmv≥100亿用当前快照过滤历史属近似，先纸面/小仓验证。</b></div>
+    <div>⑤ <b>研究回测</b>（2015-01~2026-12，费后 0.127%，单票 50%、最多5槽，真实收盘逐日盯市）：100 万 → 约 870.7 万；年化 20.64%、最大回撤 -13.65%、Sharpe 1.36、Calmar 1.51；385 笔、胜率 56.1%、单笔均值 +1.19%、PF 1.90（较旧版收益更高，但回撤/交易次数也更高）。<b>不构成收益承诺；fmv≥100亿用当前快照过滤历史属近似、联合参数为跨期筛选候选，先纸面/小仓验证。</b></div>
   </div>`;
   html += `<div class="kpi-row">` + Object.entries(cnt).map(([k, v]) => kpi(k, v, '', kpiDate ? '截至 ' + esc(kpiDate) : '')).join('') + `</div>`;
 
@@ -109,8 +109,8 @@ PAGES.board = async function (app) {
     : `<div class="hint" style="padding:16px;text-align:center">✅ ${esc(buyDate || '最新交易日')} 无正常买入信号（主榜 0 只 / 全部观望）。买入档出现后会按「满仓猛干 → 轻仓尝试」汇总显示。</div>`;
   html += sec('我的自选', `<span class="hint">${mine.length}只 · 按池顺序${pendingCnt ? ` · ${pendingCnt}只待分析` : ''}${dtOf(mine) ? ' · 结论日 ' + esc(dtOf(mine.filter(c => !c._pending))) : ''} · <b style="color:#e6930a">自选仅作观察；非主榜票统一显示观望（不参与主策略）</b></span>`, tbl(COLS, mine.map(c => rowOf(c, false))));
   const gateFailN = picked.filter(c => c._gateFail).length;
-  html += sec('筛选榜（公式可买档 top10）', `<span class="hint">${picked.length}只 · 按分数排序${gateFailN ? ` · <b style="color:#e6930a">${gateFailN}只未过质量过滤=观望</b>` : ''} · ${esc(picked[0] && picked[0].date || '')}</span>`, tbl(COLS, picked.map(c => rowOf(c, true))));
-  html += sec('⏳ 待量能观察（只差250日成交额分位）', `<span class="hint">${needVol.length}只 · 量比/60日位置/ret60 等其他条件已通过；全市场成交额近250日分位＜50% → 仅观察，不买</span>`, needVol.length ? tbl(COLS, needVol.map(c => rowOf(c, true))) : `<div class="hint" style="padding:14px;text-align:center">当前没有“只差量能”的候选</div>`);
+  html += sec('筛选榜（公式可买档 top15）', `<span class="hint">${picked.length}只 · 按分数排序${gateFailN ? ` · <b style="color:#e6930a">${gateFailN}只未过质量过滤=观望</b>` : ''} · ${esc(picked[0] && picked[0].date || '')}</span>`, tbl(COLS, picked.map(c => rowOf(c, true))));
+  html += sec('⏳ 待量能观察（只差250日成交额分位）', `<span class="hint">${needVol.length}只 · 量比/60日位置/ret60/ATR 等其他条件已通过；全市场成交额近250日分位＜50% → 仅观察，不买</span>`, needVol.length ? tbl(COLS, needVol.map(c => rowOf(c, true))) : `<div class="hint" style="padding:14px;text-align:center">当前没有“只差量能”的候选</div>`);
   html += sec('🎯 正常买入信号（主榜）', `<span class="hint">${buySignals.length}只 · 满仓${fullN} / 轻仓${lightN} · 仅主榜 ${esc(buyDate || '—')} · 按档位优先,同档按分数</span>`, buyBody);
   if ((o.log || []).length || o.running) {
     const _pg = o.progress || null;

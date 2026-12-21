@@ -37,6 +37,7 @@ from market_regime import market_temp_history, mkt_history  # noqa: E402
 from backtest_strategy import (  # noqa: E402
     _amt_pct_map, _filters_pass, _trade_stats, portfolio_rk1,
     FEE, TOPN, SCREEN_VR_MIN, SCREEN_VR_MAX, SCREEN_POS60_MAX, SCREEN_AMT_PCT_MIN, SCREEN_RET60_MAX,
+    SCREEN_ATR_PCT_MAX,
 )
 
 DB = os.path.join(ROOT, 'data', 'quant.db')
@@ -216,6 +217,8 @@ def select_and_eval(cand, universe_codes, windows):
           & (top.amt_pct >= SCREEN_AMT_PCT_MIN)
           & (top.ret60 <= SCREEN_RET60_MAX)
           & (top.verdict.isin(['出手', '谨慎出手'])))
+    if SCREEN_ATR_PCT_MAX > 0:
+        ok &= (top.atr_pct <= SCREEN_ATR_PCT_MAX)
     passed = top[ok].copy()
     passed['rk'] = passed.groupby('buy_date').cumcount() + 1
     # attach returns on all passed (all-signal stats) then rank1

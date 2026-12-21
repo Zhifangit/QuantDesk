@@ -67,7 +67,7 @@ function auctionBoardTables(ov) {
     : { code: w.code, name: w.name || w.code, level: '待分析' })
     .sort((a, b) => wlOrder.indexOf(a.code) - wlOrder.indexOf(b.code));
   let out = sec('📋 我的自选（结论看板）', `<span class="hint">${mine.length}只 · 按池顺序 · <b style="color:#e6930a">自选仅作观察；非主榜票统一显示观望（不参与主策略）</b></span>`, tbl(COLS, mine.map(rowOf)));
-  // ② 筛选榜：公式可买档 top10（过滤前）；没有结论的显示公式档位，不叫“待深析”
+  // ② 筛选榜：公式可买档 top15（过滤前）；没有结论的显示公式档位，不叫“待深析”
   const topRaw = ov.top_buyable || [];
   const picked = topRaw.length ? topRaw.map(t => {
       const c = conMap[t.code] || {};
@@ -83,7 +83,7 @@ function auctionBoardTables(ov) {
         level: c.level || '—' });
     });
   const passN = picked.filter(x => x.pass === 1).length;
-  out += sec('🔍 筛选榜（公式可买档 top10）', `<span class="hint">${picked.length}只 · 质量通过 ${passN} 只（仅通过=主榜）· 按原始分</span>`, tbl(COLS, picked.map(rowOf)));
+  out += sec('🔍 筛选榜（公式可买档 top15）', `<span class="hint">${picked.length}只 · 质量通过 ${passN} 只（仅通过=主榜）· 按原始分</span>`, tbl(COLS, picked.map(rowOf)));
   // ②b 待量能榜：其他质量条件全过，只差“全市场成交额近250日分位≥50%”（仅观察，不买）
   const needVol = (ov.need_volume || []).map(t => {
     const c = conMap[t.code] || {};

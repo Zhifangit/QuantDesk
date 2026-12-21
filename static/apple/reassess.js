@@ -1,4 +1,4 @@
-/* QuantDesk apple reassess v5 — 盘中重估：只重估“筛选榜(top10公式可买档)”和“买入信号(主榜)”两个榜 */
+/* QuantDesk apple reassess v5 — 盘中重估：只重估“筛选榜(top15公式可买档)”和“买入信号(主榜)”两个榜 */
 PAGES.re = async function (app) {
   app.innerHTML = '<div class="loading">⏳ 读取今日缓存...</div>';
   let d;
@@ -17,9 +17,9 @@ PAGES.re = async function (app) {
     rationale: r.verdict ? (r.note || r.rationale) : r.rationale,
     detail: r.detail, dup: 0, changed: r.changed
   });
-  // 榜一：筛选榜（公式可买档 top10，质量过滤前）
-  html += `<div class="sec-title" style="margin-top:4px">筛选榜 <small>公式可买档 top10（过滤前）· ${top.length}只 · 原公式档 → 现价重估</small></div>`;
-  if (!top.length) html += `<div class="empty" style="padding:14px">当前无筛选榜（请先跑一轮盘后批生成 top10）</div>`;
+  // 榜一：筛选榜（公式可买档 top15，质量过滤前）
+  html += `<div class="sec-title" style="margin-top:4px">筛选榜 <small>公式可买档 top15（过滤前）· ${top.length}只 · 原公式档 → 现价重估</small></div>`;
+  if (!top.length) html += `<div class="empty" style="padding:14px">当前无筛选榜（请先跑一轮盘后批生成 top15）</div>`;
   for (const r of top) html += cardOf(r);
   // 榜二：买入信号（主榜 picks；质量过滤通过且结论为买入档）
   html += `<div class="sec-title" style="margin-top:18px">买入信号（主榜） <small>screen_picks@最新交易日 · ${picks.length}只 · 原结论档 → 现价重估</small></div>`;

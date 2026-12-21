@@ -46,3 +46,8 @@ research_opt/data/candidates.csv.gz
 research_opt/data/_built_cache*
 research_opt/**/*.pkl
 research_opt/**/__pycache__/
+
+# 2026-12-21 full-chain validation heavy outputs (local only)
+research_opt/validate_2021/*.csv.gz
+research_opt/validate_2021/*.log
+

@@ -102,3 +102,8 @@ ledger(T1/T3/T5 + 无手动竞价时自动按次日开盘复核入场 + 只记 s
 验证：单测 7/7 通过；backtest_strategy 复现 210 全部信号/184 rank1 与 fullpool 报告一致；
 服务 /healthz 200；/api/settings 回读新设置；POST /api/run 由子进程跑批，服务保持在线；台账自动回填 17 行（含 T3）。
 研究全部证据：research_opt/（audit/selection/exit/entry/fullpool/portfolio/data 子报告与 CSV）。
+
+【v3.2.4 采用全链路联合候选 D（2026-12-21 用户确认）】默认/DB：screen_top_n=15、screen_vr_min=1.8、screen_vr_max=3、screen_pos60_max=0.9、screen_amt_pct_min=50（不变）、screen_ret60_max=26、screen_atr_pct_max=5.5；T+2/50%×5槽、fmv≥100亿、不限换手不变。
+依据：155,520组合联合网格×三期 + 4段滚动前推 + 2015–22→23–26留出（docs/OPT_20261221_FULLCHAIN_VALIDATION.md）。D全历史2015-2026：385笔、胜率56.1%、均值+1.19%、PF1.90、CAGR20.64%、MDD-13.65%、Sharpe1.36、Calmar1.51（旧基线170笔、11.91%、-10.77%、1.15、1.11）；2021-26 230笔/CAGR22.69%/MDD-13.65%/Sharpe1.43；2015-20 153笔/17.63%/-11.18%/1.24；2023-26留出153笔/27.62%/-10.68%/1.62。
+风险：D为事后跨期筛选的固定候选，自动训练选参/前推均会过拟合，D在2022 -0.7%（基线+8.9%）、2026 26.4%（基线33.0%）落后，交易次数/回撤更高；先纸面/小仓。原46/12/25联合MDD恶化到-14.73%，不采用。
+代码/文案：quantdb默认、backtest_strategy/backtest_fast常量与ATR过滤、screener fallback、board/auction/reassess文案(top15规则/新回测数)、settings可编辑字段、sw v30。台账仍仅记竞价确认出手/谨慎出手。
