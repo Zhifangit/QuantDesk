@@ -123,8 +123,11 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
             if not any(k in (r['name'] or '') for k in EXCLUDE_KEYWORDS)]
     if progress:
         progress(f'预筛候选 {len(cand)} 只（v3.2.1 主板+fmv≥100亿，无换手限制），开始拉K线打分...')
-    with ThreadPoolExecutor(max_workers=8) as ex:
-        list(ex.map(_sync_one, [c['code'] for c in cand]))
+    if not live_features:
+        # 盘后/首次筛选才逐只增量同步K线；盘中重筛(live_features=True)用已有K线+实时spot
+        # 合成当日临时bar（下方计算特征时注入），不必同步上千只（否则盘中会被网络拖到数分钟）。
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            list(ex.map(_sync_one, [c['code'] for c in cand]))
     ytd_lim = float(cfg.get('screen_ytd_max') or 0)
     # 蓄势池参数（蓄势池专用，专家团为硬编码；此处读 settings、未配置时用默认值，建议后续入 DEFAULT_SETTINGS）
     wp_score_min = qdb.get_number(db, 'wp_score_min', 62.0)    # 技术面基础分门槛

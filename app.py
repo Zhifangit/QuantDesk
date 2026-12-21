@@ -1459,7 +1459,7 @@ def rescreen_api(refresh: int = 0):
     today = datetime.date.today().isoformat()
     if not refresh:
         c = _cache_get('rescreen')
-        if c and c.get('v') == 2:
+        if c and c.get('v') == 3:
             return JSONResponse(dict(_live_px_overwrite(c), cached=True))
         return JSONResponse(dict(rows=[], at='', date=today, bar_date=None, cached=False))
     # v2.4：盘中重筛 TTL 150s——refresh=1 时缓存文件 150s 内写过则直接复用，不重跑
@@ -1467,7 +1467,7 @@ def rescreen_api(refresh: int = 0):
         _cp = _cache_path('rescreen')
         if os.path.exists(_cp) and (time.time() - os.path.getmtime(_cp)) < 150:
             c = _cache_get('rescreen')
-            if c and c.get('v') == 2:
+            if c and c.get('v') == 3:
                 _log('盘中重筛：150s 内缓存复用')
                 return JSONResponse(dict(_live_px_overwrite(c), cached=True))
     except Exception:
@@ -1631,7 +1631,7 @@ def rescreen_api(refresh: int = 0):
                              buy_lo=None, buy_hi=None, sl=None, tp1=None, rr_now=None,
                              score_raw=_sc, score_adj=_sc,
                              rationale='当前无现价买入信号；这是筛选榜观望中分数最高的一只（仅观察，不买）',
-                             detail='观望：筛选榜 top10 中分数最高；未通过质量过滤或未到现价买点',
+                             detail='观望：筛选榜 top15 中分数最高；未通过质量过滤或未到现价买点',
                              fallback=1)]
             else:
                 rows = []
@@ -1648,7 +1648,7 @@ def rescreen_api(refresh: int = 0):
         except Exception:
             _mf_summary = dict(adj=0, why=[], mode='intraday')
         out = dict(rows=rows, at=at, date=today, dup_base=latest, bar_date=bar_date,
-                   market_factor=_mf_summary, v=2, fallback=fallback,
+                   market_factor=_mf_summary, v=3, fallback=fallback,
                    fallback_reason=fallback_reason, top_live_n=len(top_live), pick_n=len(picks),
                    mode='buy_signals' if not fallback else 'fallback_watch')
     _cache_put('rescreen', out)
