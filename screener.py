@@ -172,21 +172,28 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
         try:
             kl = qdb.get_kline(db, c['code'], 400)
             _frac_live = 1.0
-            # 盘中实时因子：无当日bar时用spot价补一根临时bar，让RSI/位置/ATR跟上现价
+            # 盘中实时因子：用spot价补/刷新当日临时bar，让RSI/位置/ATR/量比跟上现价
+            # 修复（2026-12-21，线上 hotfix 并入官方）：当日bar若为早前合成快照(synthetic)，其成交额
+            # 停留在旧时刻（如 603893 09:42 的9.6亿 vs 10:17 实时27亿），量比会被严重低估；
+            # live_features 下一律用实时 spot 覆盖当日 synthetic bar，非 synthetic 的最终bar不动。
             if live_features and c.get('price') and c.get('pct') is not None:
                 try:
                     import datetime as _dt_live
                     _today = _dt_live.date.today().isoformat()
+                    _px = float(c['price']); _pctv = float(c['pct'])
+                    _prev = _px / (1 + _pctv / 100.0) if _pctv > -99 else _px
+                    _vol = int(c.get('amount') or 0) / max(_px, 0.01)
+                    _live_bar = dict(
+                        code=c['code'], date=_today,
+                        open=round(_prev, 3), high=round(max(_prev, _px), 3),
+                        low=round(min(_prev, _px), 3), close=round(_px, 3),
+                        volume=int(_vol), amount=float(c.get('amount') or 0),
+                        is_synthetic=1, synced_at='live')
                     if not kl or kl[-1].get('date') != _today:
-                        _px = float(c['price']); _pctv = float(c['pct'])
-                        _prev = _px / (1 + _pctv / 100.0) if _pctv > -99 else _px
-                        _vol = int(c.get('amount') or 0) / max(_px, 0.01)
-                        kl = list(kl) + [dict(
-                            code=c['code'], date=_today,
-                            open=round(_prev, 3), high=round(max(_prev, _px), 3),
-                            low=round(min(_prev, _px), 3), close=round(_px, 3),
-                            volume=int(_vol), amount=float(c.get('amount') or 0),
-                            is_synthetic=1, synced_at='live')]
+                        kl = list(kl) + [_live_bar]
+                    elif kl[-1].get('is_synthetic'):
+                        # 当日已有合成bar（旧快照）→ 用实时spot覆盖，避免量比/分数用陈旧成交额
+                        kl = list(kl[:-1]) + [_live_bar]
                 except Exception:
                     pass
             f = engine.compute_features(kl)
