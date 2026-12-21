@@ -1,0 +1,22 @@
+{
+  "study": "QuantDesk 2021-2026 full-chain optimization (external factors + function replacement)",
+  "started_at": "2026-12-21T09:00:00+08:00",
+  "user_approved": true,
+  "window": {"start": "2021-01-04", "end": "2026-12-18", "dev": "2021-01-04..2025-12-31", "holdout": "2026-01-01..2026-12-18"},
+  "snapshot": {
+    "db": "data/quant.db",
+    "db_bytes": 1536176128,
+    "kline_latest": "2026-12-18",
+    "kline_rows": 12374632,
+    "kline_codes": 3017,
+    "emo_rows_2021_2026": 1445,
+    "production_settings": {"screen_top_n": 15, "screen_vr_min": 1.8, "screen_vr_max": 3, "screen_pos60_max": 0.9, "screen_amt_pct_min": 50, "screen_ret60_max": 26, "screen_atr_pct_max": 5.5, "fmv_min": 100, "turnover_min": 0, "turnover_max": 100, "pos_full_pct": 50, "pos_light_pct": 50}
+  },
+  "references_2021_2026": {
+    "production_D": {"amt": 50, "top_n": 15, "vr": [1.8, 3.0], "pos60": 0.9, "atr": 5.5, "ret60": 26, "n": 230, "cagr": 22.693, "mdd": -13.649, "sharpe": 1.429, "calmar": 1.663},
+    "old_baseline": {"amt": 50, "top_n": 10, "vr": [2.0, 3.0], "pos60": 0.9, "atr": 0, "ret60": 20, "n": 102, "cagr": 15.201, "mdd": -10.766, "sharpe": 1.353, "calmar": 1.412},
+    "highest_return_2021": {"amt": 52, "top_n": 20, "vr": [1.5, 5.0], "pos60": 0.9, "atr": 0, "ret60": 26, "n": 452, "cagr": 42.173, "mdd": -19.316, "sharpe": 1.701, "calmar": 2.183},
+    "best_balance_2021": {"amt": 50, "top_n": 10, "vr": [1.8, 5.0], "pos60": 0.9, "atr": 5.0, "ret60": 24, "n": 186, "cagr": 30.653, "mdd": -8.847, "sharpe": 1.863, "calmar": 3.465}
+  },
+  "protocol": {"dev": "rolling walk-forward 2021-2025", "holdout_2026": "only final once", "selection_guard": "max-stat / bootstrap / deflated Sharpe; plateau + cost stress", "production_unchanged": true}
+}

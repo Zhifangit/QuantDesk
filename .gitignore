@@ -51,3 +51,8 @@ research_opt/**/__pycache__/
 research_opt/validate_2021/*.csv.gz
 research_opt/validate_2021/*.log
 
+# 2026-12-21 S3 optimization raw data / ML libs / logs (local only)
+research_opt/opt_2026/data/
+research_opt/opt_2026/pylibs/
+research_opt/opt_2026/__pycache__/
+

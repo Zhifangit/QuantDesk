@@ -70,6 +70,25 @@ def _mkt_amt_percentile(db, sig_date):
         return None
 
 
+def _market_jinji_ma5(db, sig_date):
+    """市场情绪 jinji 的 5 日均值（最近5个有值交易日，min_periods=3；必须覆盖 sig_date）。
+    与 S3 研究口径一致：emo_daily.jinji 的 5 日均值（原始字段，越高越偏投机高热）。"""
+    try:
+        mx = db.execute('SELECT MAX(date) AS d FROM emo_daily WHERE jinji IS NOT NULL').fetchone()
+        mx = str(mx['d'])[:10] if mx and mx['d'] else ''
+        if not mx or mx < str(sig_date)[:10]:
+            return None
+        rows = db.execute(
+            'SELECT jinji FROM emo_daily WHERE jinji IS NOT NULL AND date<=? '
+            'ORDER BY date DESC LIMIT 5', (str(sig_date)[:10],)).fetchall()
+        vals = [float(r[0]) for r in rows]
+        if len(vals) < 3:
+            return None
+        return sum(vals) / len(vals)
+    except Exception:
+        return None
+
+
 def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_features=False):
     global LAST_MAIN_TOP
     # live_features=True（盘中重筛用）：无当日K线时用实时spot价补一根临时bar再算特征，
@@ -80,7 +99,7 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
         'price_max', 'turnover_min', 'turnover_max', 'screen_ytd_max',
         'screen_big_day_min',
         'screen_vr_min', 'screen_vr_max', 'screen_pos60_max', 'screen_amt_pct_min',
-        'screen_ret60_max', 'screen_atr_pct_max')}
+        'screen_ret60_max', 'screen_atr_pct_max', 'screen_jinji_ma5_max')}
     top_n = min(int(float(top_n or cfg['screen_top_n'] or 15)), 50)   # 尊重设置（白名单上限 50；v3.2.4 默认15）
     if top_n > 20:
         if progress:
@@ -133,6 +152,8 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
         pass
     # v3.2：全市场成交额分位（含当日，与 v3_long_eval 同口径）
     _mkt_amt_pct = _mkt_amt_percentile(db, lt) if lt else None
+    # S3：市场情绪 jinji 5日均值（外部因子；阈值在 settings 固定为 2021–25 的90分位=32.22）
+    _mkt_jinji_ma5 = _market_jinji_ma5(db, lt) if lt else None
     # v3.2：与回测共用的市场温度/大盘代理（market_regime；历史可复现，逐日只用到当日）
     try:
         import market_regime
@@ -296,12 +317,12 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
                 progress(f'打分异常 {c["code"]}: {str(e)[:60]}')
             continue
 
-    # ===== 主榜 v3.2 收尾：topN 可买档 → 质量/风险过滤 → picks =====
+    # ===== S3 主榜：filter-first 全票池先过滤，再按(满仓优先, score)取每日第1 =====
     if mode == 'main':
         buy_entries.sort(key=lambda e: (0 if e['prelim'] == '满仓猛干' else 1,
                                         -e['score'], e['code']))
         if progress:
-            progress(f'公式可买档 {len(buy_entries)} 只；取前 {top_n} 只再做质量过滤...')
+            progress(f'公式可买档 {len(buy_entries)} 只；S3 全票池先质量/情绪过滤，不截断 topN...')
         try:
             _vr_min = float(cfg.get('screen_vr_min') or 0)
             _vr_max = float(cfg.get('screen_vr_max') or 0)
@@ -309,10 +330,12 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
             _amt_min = float(cfg.get('screen_amt_pct_min') or 0)
             _r60_max = float(cfg.get('screen_ret60_max') or 0)
             _atr_max = float(cfg.get('screen_atr_pct_max') or 0)
+            _jinji_max = float(cfg.get('screen_jinji_ma5_max') or 0)
         except Exception:
-            _vr_min, _vr_max, _p60_max, _amt_min, _r60_max, _atr_max = 2.0, 0.0, 0.9, 50.0, 0.0, 0.0
-        picks = []
-        for rank, e in enumerate(buy_entries[:top_n], 1):
+            _vr_min, _vr_max, _p60_max, _amt_min, _r60_max, _atr_max, _jinji_max = 2.0, 0.0, 0.9, 50.0, 0.0, 0.0, 0.0
+        _jinji_ok = (_jinji_max <= 0) or (_mkt_jinji_ma5 is not None and _mkt_jinji_ma5 <= _jinji_max)
+        _passing = []
+        for rank, e in enumerate(buy_entries, 1):
             f = e['f']
             try:
                 if _vr_min > 0 and (f.get('vol_ratio') or 0) < _vr_min:
@@ -329,11 +352,13 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
                         continue
                 if _atr_max > 0 and (f.get('atr_pct') or 0) > _atr_max:
                     continue
+                if _jinji_max > 0 and not _jinji_ok:
+                    continue   # S3 市场情绪过热闸（jinji 5日均值超阈值，全市场当日不买）
                 fac = factors.compute_factors(db, e['code'])
                 score_raw = float(f.get('score_raw') or f.get('score') or 0)
                 score_adj = round(min(100.0, max(0.0, score_raw + fac['score_adj'])), 1)
                 z = f['zones']
-                picks.append(dict(
+                _passing.append(dict(
                     code=e['code'], name=e['name'],
                     pct=e['pct'], price=e['price'], amount=e['amount'],
                     score=score_raw, score_raw=score_raw, score_adj=score_adj,
@@ -349,16 +374,18 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
                 if progress:
                     progress(f'主榜质量过滤异常 {e["code"]}: {str(ee)[:60]}')
                 continue
+        # 每日只取通过全部质量/情绪过滤后排名最靠前的那1只；其余通过票不进入主榜/台账/竞价。
+        picks = _passing[:1]
         if progress:
             if n_stale:
                 progress(f'跳过 {n_stale} 只（当日K线缺失或滞后）')
-            progress(f'主榜 v3.2 完成：top{top_n} 可买档 {len(buy_entries[:top_n])} 只，'
-                     f'质量过滤后 {len(picks)} 只: ' + ','.join(p['code'] for p in picks))
-        # v3.2.1：把「公式可买档 top10（过滤前）」也落库，供看板/竞价页展示透明候选榜；
-        # quality_pass=1 才是主榜 picks（可进入分析/买入信号）。未通过的显示公式档，不是买入信号。
-        # 盘中重筛(live_features=True) 只更新内存 LAST_MAIN_TOP，不能覆盖盘后 screen_top 表。
+            _jtxt = ('jinji_ma5 %.2f≤%.2f' % (_mkt_jinji_ma5, _jinji_max)) if _mkt_jinji_ma5 is not None and _jinji_max > 0 else ('jinji_ma5=%s' % _mkt_jinji_ma5)
+            progress(f'S3 主榜完成：全票池公式可买档 {len(buy_entries)} 只，质量/情绪通过 {len(_passing)} 只'
+                     + (f'（{_jtxt}）' if _jinji_max > 0 else '')
+                     + f'；每日只取第1只: ' + ','.join(p['code'] for p in picks))
+        # 筛选榜：仍是公式可买档 topN（分数序，仅展示）；quality_pass 标记“是否通过全部质量/情绪过滤”，
+        # 主榜/买入信号/台账只认 picks（每日第1只）。
         try:
-            _pick_codes = {p['code'] for p in picks}
             _top_rows = []
             for _rk, _e in enumerate(buy_entries[:top_n], 1):
                 _f = _e['f']
@@ -372,10 +399,12 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
                 if _p60_max < 1.0 and _pos > _p60_max: _other = False
                 if _r60_max > 0 and (_r60 is None or float(_r60) > _r60_max): _other = False
                 if _atr_max > 0 and _atr > _atr_max: _other = False
+                if _jinji_max > 0 and not _jinji_ok: _other = False
                 _amt_ok = (_amt_min <= 0) or (_mkt_amt_pct is not None and _mkt_amt_pct >= _amt_min)
+                _qpass = bool(_other and _amt_ok)
                 _top_rows.append(dict(
                     rank=_rk, code=_e['code'], name=_e['name'], score=float(_e['score'] or 0),
-                    level=_e['prelim'], quality_pass=int(_e['code'] in _pick_codes),
+                    level=_e['prelim'], quality_pass=int(_qpass),
                     pass_other=int(_other), need_volume=int(_other and not _amt_ok),
                     amt_pct=(round(float(_mkt_amt_pct), 1) if _mkt_amt_pct is not None else None),
                     price=float(_e['price'] or 0), pct=float(_e['pct'] or 0),
@@ -386,7 +415,7 @@ def screen(db, top_n=None, amount_min_yi=None, progress=None, mode='main', live_
                 qdb.replace_screen_top(db, lt, _top_rows)
         except Exception as ee:
             if progress:
-                progress(f'候选榜 top10 落库失败(忽略): {str(ee)[:80]}')
+                progress(f'候选榜 top{top_n} 落库失败(忽略): {str(ee)[:80]}')
         return picks
 
     # v2.2：排序用 score_raw —— 四色定档吃的是 score_raw，榜单名次必须同口径

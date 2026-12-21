@@ -90,7 +90,7 @@ function auctionBoardTables(ov) {
         level: c.level || '—' });
     });
   const passN = picked.filter(x => x.pass === 1).length;
-  out += sec('🔍 筛选榜（公式可买档 top15）', `<span class="hint">${picked.length}只 · 质量通过 ${passN} 只（仅通过=主榜）· 按原始分</span>`, tbl(COLS, picked.map(rowOf)));
+  out += sec('🔍 筛选榜（公式可买档 top15）', `<span class="hint">${picked.length}只 · 质量通过 ${passN} 只（展示用；主榜只认每日第1）· 按原始分</span>`, tbl(COLS, picked.map(rowOf)));
   // ②b 待量能榜：其他质量条件全过，只差“全市场成交额近250日分位≥50%”（仅观察，不买）
   const needVol = (ov.need_volume || []).map(t => {
     const c = conMap[t.code] || {};
@@ -98,7 +98,7 @@ function auctionBoardTables(ov) {
       score_raw: t.score != null ? t.score : c.score_raw,
       px: c.px != null ? c.px : t.price, pct: c.pct != null ? c.pct : t.pct,
       level: '观望',
-      action: `待量能：全市场成交额近250日分位 ${t.amt_pct != null ? fmt(t.amt_pct, 1) + '%' : '—'} < 50%` });
+      action: `待量能：全市场成交额近250日分位 ${t.amt_pct != null ? fmt(t.amt_pct, 1) + '%' : '—'} < 56%` });
   });
   out += sec('⏳ 待量能观察（只差250日成交额分位）', `<span class="hint">${needVol.length}只 · 其他质量条件已通过；仅观察，不买</span>`, needVol.length ? tbl(COLS, needVol.map(rowOf)) : `<div class="hint" style="padding:14px;text-align:center">当前没有“只差量能”的候选</div>`);
   // ③ 正常买入信号（仅最新交易日主榜，档位优先）

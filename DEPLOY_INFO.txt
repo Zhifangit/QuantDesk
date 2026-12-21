@@ -105,5 +105,7 @@ ledger(T1/T3/T5 + 无手动竞价时自动按次日开盘复核入场 + 只记 s
 
 【v3.2.4 采用全链路联合候选 D（2026-12-21 用户确认）】默认/DB：screen_top_n=15、screen_vr_min=1.8、screen_vr_max=3、screen_pos60_max=0.9、screen_amt_pct_min=50（不变）、screen_ret60_max=26、screen_atr_pct_max=5.5；T+2/50%×5槽、fmv≥100亿、不限换手不变。
 依据：155,520组合联合网格×三期 + 4段滚动前推 + 2015–22→23–26留出（docs/OPT_20261221_FULLCHAIN_VALIDATION.md）。D全历史2015-2026：385笔、胜率56.1%、均值+1.19%、PF1.90、CAGR20.64%、MDD-13.65%、Sharpe1.36、Calmar1.51（旧基线170笔、11.91%、-10.77%、1.15、1.11）；2021-26 230笔/CAGR22.69%/MDD-13.65%/Sharpe1.43；2015-20 153笔/17.63%/-11.18%/1.24；2023-26留出153笔/27.62%/-10.68%/1.62。
-风险：D为事后跨期筛选的固定候选，自动训练选参/前推均会过拟合，D在2022 -0.7%（基线+8.9%）、2026 26.4%（基线33.0%）落后，交易次数/回撤更高；先纸面/小仓。原46/12/25联合MDD恶化到-14.73%，不采用。
-代码/文案：quantdb默认、backtest_strategy/backtest_fast常量与ATR过滤、screener fallback、board/auction/reassess文案(top15规则/新回测数)、settings可编辑字段、sw v30。台账仍仅记竞价确认出手/谨慎出手。
+风险：D为事后跨期筛选的候选；后续用户质疑 topN 事前截断，最终采用 S3（见下）。
+
+【S3 采用 filter-first F1_jinji（2026-12-21 用户确认）】命名统一 S3/S4/S5…。主榜：全票池所有公式可买档先过质量/情绪过滤，再按（满仓优先, score_raw 降序, code）取每日第1；筛选榜 top15 仅展示、不截断主榜。S3 默认：screen_vr_min=2.0、screen_vr_max=6.0、screen_pos60_max=0.92、screen_amt_pct_min=56、screen_ret60_max=26、screen_atr_pct_max=4.5、screen_jinji_ma5_max=32.22（2021–25 90分位）；fmv≥100亿、不限换手、T+2、50%×5槽不变；竞价仍出手/谨慎出手。research_opt/opt_2026/REPORT.md 记录：2021–2026 358笔/胜率53.1%/均值+1.21%/PF1.85/CAGR46.69%/MDD-11.38%/Sharpe1.94/Calmar4.10；2026留出60.19%/-10.57%/2.09；逐年全正；0.3%费40.1%/1.72；DSR≈0.849未过显著性门槛，参数事后筛选，先纸面/小仓A/B。
+S3代码：screener.py filter-first + jinji gate；screen_picks 只保存每日第1（其余通过票仅展示）；screen_top.quality_pass=通过全部质量/情绪过滤（展示用），need_volume=只差全市场成交额分位；quantdb defaults/settings；board/auction/settings/README文案；backtest_strategy.py/backtest_fast.py 仍为历史 S2/D 回测口径（未改，研究以 research_opt/opt_2026/ 为准）；sw v32。台账仍仅记竞价确认出手/谨慎出手。

@@ -42,13 +42,14 @@ class TestV32Strategy(unittest.TestCase):
 
     def test_default_settings(self):
         ds = qdb.DEFAULT_SETTINGS
-        # v3.2.4（2026-12-21 用户确认采用全链路联合候选 D）
-        self.assertEqual(ds['screen_vr_min'], '1.8')
-        self.assertEqual(ds['screen_vr_max'], '3')
-        self.assertEqual(ds['screen_pos60_max'], '0.9')
-        self.assertEqual(ds['screen_amt_pct_min'], '50')
+        # S3（2026-12-21 用户确认采用 filter-first F1_jinji）
+        self.assertEqual(ds['screen_vr_min'], '2.0')
+        self.assertEqual(ds['screen_vr_max'], '6.0')
+        self.assertEqual(ds['screen_pos60_max'], '0.92')
+        self.assertEqual(ds['screen_amt_pct_min'], '56')
         self.assertEqual(ds['screen_ret60_max'], '26')
-        self.assertEqual(ds['screen_atr_pct_max'], '5.5')
+        self.assertEqual(ds['screen_atr_pct_max'], '4.5')
+        self.assertEqual(ds['screen_jinji_ma5_max'], '32.22')
         self.assertEqual(ds['screen_top_n'], '15')
         # 2026-12-20 晚用户口径：保留 fmv>=100亿（不炒小炒差），去掉换手限制
         self.assertEqual(ds['fmv_min'], '100')
@@ -56,7 +57,7 @@ class TestV32Strategy(unittest.TestCase):
         self.assertEqual(ds['turnover_max'], '100')
         self.assertEqual(ds['pos_full_pct'], '50')
         self.assertEqual(ds['pos_light_pct'], '50')
-        for k in ('screen_vr_max', 'screen_ret60_max', 'screen_atr_pct_max'):
+        for k in ('screen_vr_max', 'screen_ret60_max', 'screen_atr_pct_max', 'screen_jinji_ma5_max'):
             self.assertIn(k, qdb.SETTING_SPEC)
 
     def test_ret60_and_preliminary_level(self):
@@ -89,6 +90,14 @@ class TestV32Strategy(unittest.TestCase):
         self.assertAlmostEqual(v, 1.6, places=1)
         v2 = screener._mkt_amt_percentile(self.con, '2024-09-26')
         self.assertAlmostEqual(v2, 99.2, places=1)
+
+    def test_market_jinji_ma5(self):
+        if self.con is None:
+            self.skipTest('no DB')
+        v = screener._market_jinji_ma5(self.con, '2026-12-18')
+        self.assertIsNotNone(v)
+        self.assertGreater(v, 0)
+        self.assertLess(v, 100)
 
     def test_screen_top_roundtrip(self):
         con = sqlite3.connect(':memory:')
