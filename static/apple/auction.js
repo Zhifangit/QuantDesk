@@ -3,11 +3,18 @@ PAGES.auction = async function (app, refresh) {
   app.innerHTML = '<div class="loading">⏳ 加载中...</div>';
   const url = '/api/auction' + (refresh ? '?refresh=1' : '');
   let a, ov = {};
-  // 竞价判定与结论页三张表并行拉取：一张失败不影响另一张展示。
-  await Promise.all([
-    api(url, null, 90000).then(r => { a = r; }).catch(e => { throw e; }),
-    api('/api/overview').then(r => { ov = r || {}; }).catch(() => {})
-  ]);
+  if (refresh) {
+    // 主动刷新：先让后端现场拉取全市场新快照并重算竞价，再强制重读 overview，
+    // 避免并行请求读到旧 spot / 15秒 overview 旧缓存导致现价没变。
+    a = await api(url, null, 90000);
+    try { ov = await api('/api/overview?refresh=1') || {}; } catch (e) { ov = {}; }
+  } else {
+    // 首次进入：竞价判定与结论页三张表并行拉取，一张失败不影响另一张展示。
+    await Promise.all([
+      api(url, null, 90000).then(r => { a = r; }).catch(e => { throw e; }),
+      api('/api/overview').then(r => { ov = r || {}; }).catch(() => {})
+    ]);
+  }
   const rows = a.rows || [];
   const pickSet = new Set((ov.picks || []).map(p => p.code));
   const nOut = rows.filter(r => r.verdict === '出手').length;

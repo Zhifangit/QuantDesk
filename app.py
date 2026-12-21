@@ -1083,10 +1083,11 @@ def _attach_stock_meta(db, rows):
 
 
 @app.get('/api/overview')
-def overview():
+def overview(refresh: int = 0):
     # 进程内短缓存（15s）：仪表盘首屏要等 N+1 概念查询 ~0.38s，
     # 短时间内重复进页面直接命中，消除"汇总今日数据"的等待感。
-    _cached = _mem_cache_get('overview', 15)
+    # refresh=1：竞价页主动刷新后强制重读 spot（避免刚拉的新价被 15s 旧缓存盖住）。
+    _cached = None if refresh else _mem_cache_get('overview', 15)
     if _cached is not None:
         return JSONResponse(copy.deepcopy(_cached))
     with qdb.db_ctx() as db:
@@ -1308,6 +1309,12 @@ def auction_api(refresh: int = 0):
         return JSONResponse(dict(rows=[], now='', window_ok=False, window_msg='今日尚未拉取竞价快照',
                                  sentiment=None, cached=False))
     with qdb.db_ctx() as db:
+        # v3.2.5：主动刷新必须现场拉全市场快照并写回 spot；旧实现只重算判定，
+        # spot 表可能停在上一交易日/上一次快照，导致“刷新了但现价没变”。
+        try:
+            datalayer.spot_snapshot(db, timeout=45)
+        except Exception as e:
+            _logger.warning('auction refresh spot_snapshot failed: %s', str(e)[:200])
         try:
             rows, sentiment = auction_mod.check_auction(db)
         except Exception as e:
@@ -1321,6 +1328,7 @@ def auction_api(refresh: int = 0):
         # 不会把隔夜结果当盘中依据；但非竞价时段刷新后切走再回来仍能看到当天快照。
         # window_ok / window_msg 在读取缓存时会按当前时刻重算，提示是否竞价时段。
         _cache_put('auction', out)
+    _mem_cache_drop('overview')
     return JSONResponse(dict(out, cached=True))
 
 

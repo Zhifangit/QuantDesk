@@ -722,4 +722,6 @@ def spot_snapshot(db, timeout=45, min_interval=0):
         pass
     _LAST_SNAP['ts'] = _time.time()
     _LAST_SNAP['tag'] = tag
+    # 新快照写入后清掉 spot_map_cached 的进程内旧 map，否则 auction/reassess 仍会读旧现价。
+    _SNAP_MAP_CACHE.update({'ts': 0.0, 'map': None})
     return len(rows)

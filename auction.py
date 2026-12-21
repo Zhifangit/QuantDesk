@@ -182,8 +182,9 @@ def check_auction(db):
             sentiment['market_live'] = _live
     except Exception:
         pass
-    opens = _tencent_open([c['code'] for c in hot])
     valid = in_window()
+    # 竞价时段用今开（9:25 后即为竞价成交价）；非竞价时段刷新必须展示实时现价，不能用今开。
+    opens = _tencent_open([c['code'] for c in hot]) if valid else {}
     today = datetime.date.today().isoformat()
     thr_lo = qdb.get_number(db, 'auction_open_lo', 2.0)
     thr_hi = qdb.get_number(db, 'auction_open_hi', 7.0)
@@ -220,7 +221,8 @@ def check_auction(db):
             row['note'] = '快照无此标的（ETF/停牌？）'
             results.append(row)
             continue
-        px = opens.get(code) or s['price']
+        # 竞价窗口内用今开（竞价价）；窗口外“刷新竞价”用最新价，避免一直显示不变的今开。
+        px = (opens.get(code) or s['price']) if valid else s['price']
         gap = (px / base_px - 1) * 100 if base_px else 0
         # 竞价量能：vr = 今日竞价额 / 前日全天成交额（规格第2节口径）。
         # 同时把今日竞价额落库 auction_hist，供后续复盘。
@@ -307,7 +309,7 @@ def check_auction(db):
         row.update(auction_px=px, gap_pct=round(gap, 2), over_buy=int(over_buy),
                    vol_ratio=round(vr * 100, 2) if vr is not None else None,
                    amount=float(s.get('amount') or 0) if s else None,
-                   price_source='今开' if opens.get(code) else '最新价')
+                   price_source='今开' if (valid and opens.get(code)) else '最新价')
         # 竞价判定落库：供台账按"竞价确认"记账（仅竞价时段、买入档票）。
         # verdict 取映射后的动作词（出手/谨慎出手/观望/可试探），入场价用竞价价 px。
         if valid:
