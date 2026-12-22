@@ -165,7 +165,7 @@ async function loadRescreen(force) {
   // 保留 pos60/ret60/ATR/jinji 过滤，按实时分降序取前 top_n；只给轻仓/观望判断，不进主榜。
   const lights = d.light_rows || [];
   const lightBuys = lights.filter(r => r.level === '轻仓尝试').length;
-  html += `<div class="sec-title" style="margin-top:24px">轻仓候选榜（去量能限制） <small>去掉个股量比 2–6 与全市场成交额分位≥56% · 保留 pos60/ret60/ATR/jinji · 实时分数 top15（${lights.length}只，现价可轻仓 ${lightBuys}只）· 只作轻仓判断，不进主榜/竞价/台账</small></div>`;
+  html += `<div class="sec-title" style="margin-top:24px">轻仓候选榜（去量能限制） <small>去掉个股量比 2–6 与全市场成交额分位≥56% · 保留 pos60/ret60/ATR/jinji · 实时分数 top15（${lights.length}只，仅第1名可触发轻仓，当前 ${lightBuys}只可轻仓）· 其余仅备选观望，不进主榜/竞价/台账</small></div>`;
   if (!lights.length) html += `<div class="empty" style="padding:14px">当前无通过其余因子的轻仓候选（被 pos60 / ret60 / ATR / jinji 拦下）</div>`;
   for (const r of lights) { html += decisionCard(r, 'alt'); _rsAltRows[String(r.code)] = { buy_lo: num(r.buy_lo), buy_hi: num(r.buy_hi), sl: num(r.sl) }; }
   sec.innerHTML = html;

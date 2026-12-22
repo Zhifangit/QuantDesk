@@ -1460,7 +1460,7 @@ def rescreen_api(refresh: int = 0):
     today = datetime.date.today().isoformat()
     if not refresh:
         c = _cache_get('rescreen')
-        if c and c.get('v') == 4:
+        if c and c.get('v') == 5:
             return JSONResponse(dict(_live_px_overwrite(c), cached=True))
         return JSONResponse(dict(rows=[], light_rows=[], at='', date=today, bar_date=None, cached=False))
     # v2.4：盘中重筛 TTL 150s——refresh=1 时缓存文件 150s 内写过则直接复用，不重跑
@@ -1468,7 +1468,7 @@ def rescreen_api(refresh: int = 0):
         _cp = _cache_path('rescreen')
         if os.path.exists(_cp) and (time.time() - os.path.getmtime(_cp)) < 150:
             c = _cache_get('rescreen')
-            if c and c.get('v') == 4:
+            if c and c.get('v') == 5:
                 _log('盘中重筛：150s 内缓存复用')
                 return JSONResponse(dict(_live_px_overwrite(c), cached=True))
     except Exception:
@@ -1609,25 +1609,33 @@ def rescreen_api(refresh: int = 0):
                 out['detail'] += f'（深析失败 {str(e)[:40]}）'
             return out
 
-        def _light_deep(p):
+        def _light_deep(p, rank=1):
             """去量能限制轻仓候选：不再看个股量比和市场成交额分位，
             保留 pos60/ret60/ATR/jinji 过滤；最后用实时价按现行 price_verdict/盘中守卫判定，
-            最高只给“轻仓尝试”，不调用 LLM、不落 conclusions/主榜。"""
+            最高只给“轻仓尝试”，不调用 LLM、不落 conclusions/主榜。
+            2026-12-22 修复：该榜 15 只都是已通过公式可买档的候选，若每只都以“轻仓尝试”
+            起步就会几乎全榜轻仓；改为只有分数第 1 名可触发轻仓，第 2~15 名仅备选观望
+            （与主策略“每天只买排名第 1”一致）。"""
             f = p.get('f') or {}
             z = f.get('zones') or {}
             px = p.get('price')
             pctv = p.get('pct') if p.get('pct') is not None else 0.0
             score_raw = float(f.get('score_raw') or p.get('score') or 0)
             out = dict(code=p.get('code'), name=p.get('name'), score=round(score_raw, 1),
-                       px=px, pct=round(float(pctv or 0), 2), dup=0,
+                       rank=rank, px=px, pct=round(float(pctv or 0), 2), dup=0,
                        level='观望', action='观察（暂不参与）', view='', verdict='',
                        conf=None, risk=None,
                        buy_lo=z.get('buy_lo'), buy_hi=z.get('buy_hi'), sl=z.get('sl'), tp1=z.get('tp1'),
                        rr_now=z.get('rr_now'), score_raw=score_raw, score_adj=score_raw,
-                       rationale='去量能轻仓候选榜：已去掉个股量比与全市场成交额分位限制；保留 pos60/ret60/ATR/jinji；仅作轻仓判断，不进主榜/竞价/台账。',
+                       rationale='去量能轻仓候选榜：已去掉个股量比与全市场成交额分位限制；保留 pos60/ret60/ATR/jinji；仅第1名可触发轻仓，其余仅备选观察；不进主榜/竞价/台账。',
                        detail=_build_detail(p, flags_vol=True),
                        vol_ratio=p.get('vol_ratio'), pos_in_60d=p.get('pos_in_60d'),
                        ret60=p.get('ret60'), atr_pct=p.get('atr_pct'))
+            if rank > 1:
+                out['level'] = '观望'
+                out['action'] = f'备选#{rank}（非第1，仅观察）'
+                out['detail'] += ' · 仅分数第1名可触发轻仓，本只仅作备选观察'
+                return out
             try:
                 if not px or not z:
                     return out
@@ -1661,7 +1669,7 @@ def rescreen_api(refresh: int = 0):
 
         with _cf.ThreadPoolExecutor(max_workers=4) as ex:
             rows = list(ex.map(_deep, picks))
-        light_rows = [_light_deep(p) for p in light_live]
+        light_rows = [_light_deep(p, i + 1) for i, p in enumerate(light_live)]
         # v2.3 专家团：深析后按原始分降序重排，避免「82.4分排第6、70.9分排第10」倒挂
         rows.sort(key=lambda r: r.get('score_raw') or 0, reverse=True)
         # v3.2.2 用户口径：重筛=在候选里找“现价当下就有买入信号”的票（level 必须为满仓/轻仓）；
@@ -1702,10 +1710,10 @@ def rescreen_api(refresh: int = 0):
         except Exception:
             _mf_summary = dict(adj=0, why=[], mode='intraday')
         out = dict(rows=rows, light_rows=light_rows, at=at, date=today, dup_base=latest, bar_date=bar_date,
-                   market_factor=_mf_summary, v=4, fallback=fallback,
+                   market_factor=_mf_summary, v=5, fallback=fallback,
                    fallback_reason=fallback_reason, top_live_n=len(top_live), pick_n=len(picks),
                    light_n=len(light_rows),
-                   light_rule='去掉个股量比2-6与全市场成交额分位≥56；保留pos60/ret60/ATR/jinji；按分数top15；只作轻仓判断',
+                   light_rule='去掉个股量比2-6与全市场成交额分位≥56；保留pos60/ret60/ATR/jinji；按分数top15；仅第1名可触发轻仓，其余仅备选观望；不进主榜',
                    mode='buy_signals' if not fallback else 'fallback_watch')
     _cache_put('rescreen', out)
     # just_recomputed=True 标记本次是真正重算（非150s缓存复用），供前端提示
